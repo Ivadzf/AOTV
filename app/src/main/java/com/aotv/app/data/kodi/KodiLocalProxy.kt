@@ -370,6 +370,12 @@ object KodiLocalProxy {
      * (rede/DNS/TLS) — erro de programação não cai p/ (b). Qualquer
      * falha do (a) é registrada no diag (vira a 1ª linha; o resultado
      * do (b) vira a última) p/ o print mostrar os dois caminhos.
+     *
+     * Segurança: o (b) roda com verify=False, então SÓ aceita hosts
+     * `*.null-null.shop` (ver aotv_kodi._proxy_may_skip_tls_verify).
+     * Qualquer outro host que falhe no (a) — inclusive por certificado
+     * inválido (SSLHandshakeException é IOException) — falha de vez, em
+     * vez de cair num fetch sem verificação TLS (downgrade).
      */
     private fun openUpstream(target: Target, range: String?): Upstream {
         val t0 = System.currentTimeMillis()

@@ -50,6 +50,7 @@ import com.aotv.app.data.local.GamepadAction
 import com.aotv.app.data.local.GamepadCapture
 import com.aotv.app.data.local.GamepadManager
 import com.aotv.app.data.local.GamepadPresets
+import com.aotv.app.data.remote.LanPinGuard
 import com.aotv.app.data.remote.PlaybackHandoff
 import com.aotv.app.data.remote.RemoteActionRegistry
 import com.aotv.app.data.remote.RemoteControlClient
@@ -318,7 +319,7 @@ fun RemoteTvScreen(
         VpnPartySection("Servidor do controle remoto", anchor = SettingsAnchors.REMOTE_SERVER)
         RemoteTvCard {
             Text(
-                "O aparelho vira um controle remoto por QR: o celular mostra a tela como lista, aperta os botões e limpa o cache — e recebe chaves, addons e o filme que está tocando. Só na rede local, com PIN de 4 dígitos. Desliga ao sair desta página.",
+                "O aparelho vira um controle remoto por QR: o celular mostra a tela como lista, aperta os botões e limpa o cache — e recebe chaves, addons e o filme que está tocando. Só na rede local, com PIN (e espera de 1 minuto após 5 erros seguidos). Desliga ao sair desta página.",
                 fontSize = 14.sp, color = TextSecondary, lineHeight = 20.sp,
             )
             Spacer(Modifier.height(12.dp))
@@ -395,7 +396,7 @@ fun RemoteTvScreen(
                 )
                 Spacer(Modifier.width(8.dp))
                 OutlinedTextField(
-                    clientPin, { clientPin = it.filter { c -> c.isDigit() }.take(4); clientOk = false },
+                    clientPin, { clientPin = it.filter { c -> c.isDigit() }.take(LanPinGuard.PIN_INPUT_MAX); clientOk = false },
                     label = { Text("PIN") }, singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier.weight(1f),

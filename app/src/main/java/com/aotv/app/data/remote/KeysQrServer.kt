@@ -3,7 +3,9 @@ package com.aotv.app.data.remote
 import com.aotv.app.data.backup.BackupWifiServer
 import com.aotv.app.data.local.PlatformPrefs
 import fi.iki.elonen.NanoHTTPD
-import kotlin.random.Random
+
+/** Teto do corpo de um POST do formulário de chaves (são só 3 campos de texto). */
+private const val KEYS_MAX_BODY_BYTES = 64L * 1024L
 
 /**
  * Chaves pelo celular via QR + servidor local (v1.45.0, item 9 — ideia do
@@ -18,7 +20,8 @@ import kotlin.random.Random
  * nada no controle remoto/teclado da TV.
  *
  * - Escuta em `0.0.0.0` (precisa alcançar a LAN) numa porta efêmera, com
- *   PIN de 4 dígitos gerado na hora (mesmo desenho do BackupWifiServer).
+ *   PIN de 6 dígitos gerado na hora com SecureRandom, com espera após erros
+ *   seguidos (ver LanPinGuard).
  * - GET / → formulário simples (3 campos + PIN). GET /ping?pin= → ok.
  * - POST /save (PIN na query ou no campo do formulário) → grava nas
  *   prefs o que veio preenchido (campo vazio = mantém o valor atual) e
@@ -36,8 +39,11 @@ import kotlin.random.Random
 class KeysQrServer(
     private val prefs: PlatformPrefs,
 ) {
-    /** PIN de 4 dígitos, gerado na hora. Mostrado na tela junto do QR. */
-    val pin: String = "%04d".format(Random.nextInt(0, 10000))
+    /** PIN + bloqueio por tentativas (ver [LanPinGuard]). */
+    private val guard = LanPinGuard.withNewPin()
+
+    /** PIN de [LanPinGuard.PIN_LENGTH] dígitos (SecureRandom), gerado na hora. Mostrado na tela junto do QR. */
+    val pin: String get() = guard.pin
 
     private val server = object : NanoHTTPD("0.0.0.0", 0) {
         override fun serve(s: IHTTPSession): Response {
@@ -49,21 +55,23 @@ class KeysQrServer(
         }
 
         private fun route(s: IHTTPSession): Response {
+            // Em espera/travado por PINs errados: nem lê o corpo. Só o formulário segue aberto.
+            if (s.uri != "/" && guard.isLocked()) return guard.lockedResponse()
             val files = HashMap<String, String>()
             if (s.method == Method.POST) {
+                val length = s.headers["content-length"]?.toLongOrNull() ?: 0L
+                if (length > KEYS_MAX_BODY_BYTES) return text(Response.Status.PAYLOAD_TOO_LARGE, "Envio grande demais.")
                 runCatching { s.parseBody(files) }
                     .onFailure { return text(Response.Status.BAD_REQUEST, "Não foi possível ler o envio.") }
             }
-            val pinParam = s.parameters["pin"]?.firstOrNull().orEmpty()
+            // null = o PIN não veio (não conta como tentativa); veio e errou = conta.
+            val pinParam = s.parameters["pin"]?.firstOrNull()
             return when (s.uri) {
                 "/" -> htmlForm()
-                "/ping" -> {
-                    if (pinParam != pin) text(Response.Status.FORBIDDEN, "PIN errado.")
-                    else json("{\"ok\":true}")
-                }
+                "/ping" -> guard.rejection(pinParam, "PIN errado.") ?: json("{\"ok\":true}")
                 "/save" -> {
                     if (s.method != Method.POST) return text(Response.Status.METHOD_NOT_ALLOWED, "Use o formulário.")
-                    if (pinParam != pin) return text(Response.Status.FORBIDDEN, "PIN errado.")
+                    guard.rejection(pinParam, "PIN errado.")?.let { return it }
                     val applied = mutableListOf<String>()
                     val tmdb = s.parameters["tmdb"]?.firstOrNull().orEmpty().trim()
                     if (tmdb.isNotBlank()) {
@@ -109,7 +117,7 @@ class KeysQrServer(
             <h1>Chaves do AOTV</h1>
             <p>Digite as chaves aqui no celular — elas vão direto p/ o app na TV, sem digitar no controle remoto. Campo vazio mantém o valor atual.</p>
             <form method="post" action="/save">
-            <label>PIN (4 dígitos, mostrado na TV)<br>
+            <label>PIN (mostrado na TV)<br>
             <input name="pin" inputmode="numeric" autocomplete="off" required></label><br><br>
             <label>Chave TMDB<br>
             <input name="tmdb" autocomplete="off" style="width:100%"></label><br><br>

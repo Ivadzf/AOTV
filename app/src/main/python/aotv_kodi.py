@@ -1581,8 +1581,46 @@ class _ProxyFetchResult:
             pass
 
 
+# Fallback (b) do proxy local: ÚNICO lugar em que o app roda o requests com
+# verify=False (o addon faz o mesmo nos fetches dele). O motivo é específico:
+# o hostname punycode com underscore dos hosts *.null-null.shop é rejeitado
+# pela checagem de nome. Para QUALQUER outro host a verificação TLS NÃO pode
+# ser desligada aqui — senão um certificado inválido no caminho (a) (o Kotlin
+# trata SSLHandshakeException como IOException e cai p/ cá) viraria,
+# silenciosamente, um fetch sem TLS verificado: um downgrade que quem está na
+# mesma rede provoca de graça.
+_PROXY_NO_VERIFY_SUFFIX = ".null-null.shop"
+
+
+def _proxy_may_skip_tls_verify(url):
+    """True só se o host de `url` for *.null-null.shop (authority em formato estrito)."""
+    import re
+    from urllib.parse import urlsplit
+    try:
+        s = str(url)
+        parts = urlsplit(s)
+        netloc = parts.netloc.lower()
+        host = (parts.hostname or "").lower()
+    except Exception:
+        return False
+    # 1) Authority estrita: só hostname[:porta]. Sem "@" (userinfo), barra
+    #    invertida, espaço, colchetes (IPv6) etc.
+    if not re.fullmatch(r"[a-z0-9_.-]+(?::[0-9]{1,5})?", netloc):
+        return False
+    # 2) O urlsplit e o requests/urllib3 NÃO cortam o authority nos mesmos
+    #    caracteres: o urllib3 corta também na barra invertida, e o urlsplit
+    #    descarta tab/CR/LF antes de analisar. Num URL como
+    #    "https://evil.com\@x.null-null.shop/" cada um enxergaria um host
+    #    (parser differential) e a checagem seria enganada. Então o authority
+    #    CRU, cortado como o urllib3 corta, tem que ser idêntico ao do urlsplit.
+    rest = s.split("://", 1)[1] if "://" in s else ""
+    if re.split(r"[/?#\\]", rest, maxsplit=1)[0].lower() != netloc:
+        return False
+    return host.endswith(_PROXY_NO_VERIFY_SUFFIX)
+
+
 def proxy_fetch(url, headers, range_header=""):
-    """Busca o upstream do proxy local via requests (verify=False).
+    """Busca o upstream do proxy local via requests (verify=False, só p/ *.null-null.shop).
 
     v1.2.9 — fallback (b) do KodiLocalProxy: o fetch Java
     (HttpsURLConnection) falha no celular com IllegalArgumentException
@@ -1611,7 +1649,10 @@ def proxy_fetch(url, headers, range_header=""):
     (30, 60), igual aos fetches do addon; mais tempo, não menos.
     verify=False: o addon usa em tudo; o cert é válido p/
     *.null-null.shop, só o hostname é rejeitado — e aqui nem há
-    check de hostname. Accept-Encoding: identity — o requests
+    check de hostname. SÓ p/ esse domínio (ver
+    _proxy_may_skip_tls_verify): host fora dele — na URL inicial ou
+    num redirect — é recusado com ValueError (o Kotlin cai p/ o 502
+    e registra no diag). Accept-Encoding: identity — o requests
     anuncia gzip por padrão, e o corpo cru (raw) chegaria
     comprimido; o proxy serve os bytes como vieram e reescreve
     .m3u8 como texto, então o upstream não pode comprimir.
@@ -1652,6 +1693,9 @@ def proxy_fetch(url, headers, range_header=""):
         cur_url = str(url)
         resp = None
         for _ in range(6):  # 1 tentativa + até 5 redirects
+            if not _proxy_may_skip_tls_verify(cur_url):
+                raise ValueError(
+                    "fetch sem verificação TLS recusado: host fora de *.null-null.shop")
             resp = session.get(cur_url, headers=hdrs, stream=True,
                                timeout=(10, 30), verify=False,
                                allow_redirects=False)

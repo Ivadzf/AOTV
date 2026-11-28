@@ -1,5 +1,9 @@
 package com.aotv.app.data.backup
 
+import com.aotv.app.data.remote.LanPinGuard
+import com.aotv.app.data.remote.lanErrorMessage
+import com.aotv.app.data.remote.lockedResponse
+import com.aotv.app.data.remote.rejection
 import fi.iki.elonen.NanoHTTPD
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -12,7 +16,6 @@ import org.json.JSONObject
 import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.util.concurrent.TimeUnit
-import kotlin.random.Random
 
 /**
  * Servidor Wi-Fi temporário do backup (v1.13.0), no desenho do JOTV 1.0.19:
@@ -20,7 +23,8 @@ import kotlin.random.Random
  * direto no navegador da rede local.
  *
  * - Escuta em `0.0.0.0` (NÃO 127.0.0.1 como o TorrentStreamer: precisa
- *   alcançar a LAN) numa porta efêmera, com PIN de 4 dígitos gerado na hora.
+ *   alcançar a LAN) numa porta efêmera, com PIN de 6 dígitos gerado na hora
+ *   (SecureRandom, com espera após erros seguidos — ver LanPinGuard).
  * - GET / → página simples (baixar com PIN + enviar arquivo com PIN).
  * - GET /backup?pin=XXXX → baixa o backup (.json, limite de 8 MB).
  * - POST /upload (PIN na query, no header `X-AOTV-PIN` ou no campo do
@@ -39,8 +43,11 @@ class BackupWifiServer(
     /** Recebe o JSON enviado p/ cá e devolve a mensagem de resultado. Roda na thread do servidor. */
     private val onUpload: (String) -> String,
 ) {
-    /** PIN de 4 dígitos, gerado na hora. Mostrado na tela junto do QR. */
-    val pin: String = "%04d".format(Random.nextInt(0, 10000))
+    /** PIN + bloqueio por tentativas (ver [LanPinGuard]). */
+    private val guard = LanPinGuard.withNewPin()
+
+    /** PIN de [LanPinGuard.PIN_LENGTH] dígitos (SecureRandom), gerado na hora. Mostrado na tela junto do QR. */
+    val pin: String get() = guard.pin
 
     private val server = object : NanoHTTPD("0.0.0.0", 0) {
         override fun serve(s: IHTTPSession): Response {
@@ -52,6 +59,10 @@ class BackupWifiServer(
         }
 
         private fun route(s: IHTTPSession): Response {
+            val path = s.uri.trimEnd('/')
+            val isPage = path.isEmpty() || path == "/"
+            // Em espera/travado por PINs errados: não lê (nem grava em disco) o corpo do POST. Só a página inicial segue aberta.
+            if (!isPage && guard.isLocked()) return guard.lockedResponse()
             // POST precisa do parseBody antes de ler os parâmetros (formulário/multipart).
             val files = HashMap<String, String>()
             if (s.method == Method.POST) {
@@ -59,9 +70,8 @@ class BackupWifiServer(
                 if (length > AotvBackup.MAX_BACKUP_BYTES) return text(Response.Status.PAYLOAD_TOO_LARGE, "Backup grande demais (limite de 8 MB)")
                 runCatching { s.parseBody(files) }.onFailure { return text(Response.Status.BAD_REQUEST, "Não foi possível ler o envio.") }
             }
-            val path = s.uri.trimEnd('/')
-            if (path.isEmpty() || path == "/") return htmlPage()
-            if (!pinOk(s)) return text(Response.Status.FORBIDDEN, "PIN inválido.")
+            if (isPage) return htmlPage()
+            guard.rejection(pinFrom(s), "PIN inválido.")?.let { return it }
             return when (path) {
                 "/ping" -> json(JSONObject().put("ok", true).toString())
                 "/backup" -> {
@@ -85,13 +95,9 @@ class BackupWifiServer(
             }
         }
 
-        /** PIN na query, no header X-AOTV-PIN ou no campo do formulário. */
-        private fun pinOk(s: IHTTPSession): Boolean {
-            val pin = s.parameters["pin"]?.firstOrNull()
-                ?: s.headers["x-aotv-pin"]
-                ?: return false
-            return pin == this@BackupWifiServer.pin
-        }
+        /** PIN na query, no header X-AOTV-PIN ou no campo do formulário (null = não veio). */
+        private fun pinFrom(s: IHTTPSession): String? =
+            s.parameters["pin"]?.firstOrNull() ?: s.headers["x-aotv-pin"]
 
         /** Corpo do upload: arquivo do formulário, campo de texto ou JSON cru. */
         private fun readUpload(s: IHTTPSession, files: Map<String, String>): String? {
@@ -181,9 +187,7 @@ class BackupWifiServer(
                     ?: throw IllegalArgumentException("Endereço inválido.")
                 val req = Request.Builder().url(url).get().build()
                 lanClient.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) throw IllegalStateException(
-                        if (resp.code == 403) "PIN inválido." else "O outro aparelho respondeu ${resp.code}.",
-                    )
+                    if (!resp.isSuccessful) throw IllegalStateException(lanErrorMessage(resp.code))
                     val bytes = resp.body?.bytes() ?: throw IllegalStateException("Resposta vazia.")
                     if (bytes.size > AotvBackup.MAX_BACKUP_BYTES) throw IllegalStateException("Backup grande demais (limite de 8 MB)")
                     String(bytes, Charsets.UTF_8)
@@ -200,9 +204,7 @@ class BackupWifiServer(
                 val req = Request.Builder().url(url).post(body).build()
                 lanClient.newCall(req).execute().use { resp ->
                     val text = resp.body?.string().orEmpty()
-                    if (!resp.isSuccessful) throw IllegalStateException(
-                        if (resp.code == 403) "PIN inválido." else "O outro aparelho respondeu ${resp.code}.",
-                    )
+                    if (!resp.isSuccessful) throw IllegalStateException(lanErrorMessage(resp.code))
                     runCatching { JSONObject(text).optString("message") }.getOrNull()
                         ?.takeIf { it.isNotBlank() } ?: "Backup enviado."
                 }

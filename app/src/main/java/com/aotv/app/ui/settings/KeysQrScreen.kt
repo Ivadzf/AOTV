@@ -91,7 +91,7 @@ fun KeysQrScreen(
         VpnPartySection("Servidor de chaves", anchor = SettingsAnchors.KEYS_QR)
         Column(Modifier.padding(horizontal = 16.dp)) {
             Text(
-                "O celular abre uma página servida pelo próprio app (só na rede local, com PIN de 4 dígitos) e digita as chaves lá — sem digitar no controle remoto. O servidor desliga ao sair desta página.",
+                "O celular abre uma página servida pelo próprio app (só na rede local, com PIN) e digita as chaves lá — sem digitar no controle remoto. O servidor desliga ao sair desta página.",
                 fontSize = 14.sp, color = TextSecondary, lineHeight = 20.sp,
             )
             Spacer(Modifier.height(12.dp))

@@ -65,6 +65,7 @@ import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.aotv.app.data.backup.AotvBackup
+import com.aotv.app.data.remote.LanPinGuard
 import com.aotv.app.ui.common.AotvButton
 import com.aotv.app.ui.common.LocalIsTv
 import com.aotv.app.ui.common.PageHeader
@@ -546,7 +547,7 @@ private fun WifiDeviceDialog(title: String, okLabel: String, onClose: () -> Unit
     var port by remember { mutableStateOf("") }
     var pin by remember { mutableStateOf("") }
     val portNumber = port.toIntOrNull()
-    val valid = host.isNotBlank() && portNumber != null && portNumber in 1..65535 && pin.length == 4 && pin.all(Char::isDigit)
+    val valid = host.isNotBlank() && portNumber != null && portNumber in 1..65535 && pin.length in LanPinGuard.PIN_INPUT_MIN..LanPinGuard.PIN_INPUT_MAX && pin.all(Char::isDigit)
     AlertDialog(
         onDismissRequest = onClose,
         title = { Text(title, color = TextPrimary) },
@@ -554,7 +555,7 @@ private fun WifiDeviceDialog(title: String, okLabel: String, onClose: () -> Unit
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedTextField(host, { host = it.trim().take(64) }, label = { Text("IP do outro aparelho (ex.: 192.168.1.10)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(port, { port = it.filter(Char::isDigit).take(5) }, label = { Text("Porta") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(pin, { pin = it.filter(Char::isDigit).take(4) }, label = { Text("PIN de 4 dígitos") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(pin, { pin = it.filter(Char::isDigit).take(LanPinGuard.PIN_INPUT_MAX) }, label = { Text("PIN (mostrado no outro aparelho)") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
                 Text("O IP, a porta e o PIN aparecem na tela de Backup do outro aparelho.", color = TextSecondary, fontSize = 13.sp)
             }
         },

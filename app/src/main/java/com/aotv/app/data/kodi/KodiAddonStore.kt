@@ -11,11 +11,22 @@ import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
 import java.io.File
 import java.io.FileInputStream
+import java.io.InputStream
+import java.io.OutputStream
 import java.util.concurrent.TimeUnit
 import java.util.zip.GZIPInputStream
 import java.util.zip.ZipInputStream
 import javax.inject.Inject
 import javax.inject.Singleton
+
+/** Teto de entradas de um ZIP de addon (zip-bomb por excesso de arquivos). */
+private const val MAX_ZIP_ENTRIES = 50_000
+
+/**
+ * Teto do total DESCOMPACTADO de um ZIP de addon. O download já é limitado
+ * (256 MB), mas um ZIP expande muito mais que isso (zip-bomb).
+ */
+private const val MAX_EXTRACTED_BYTES = 1024L * 1024L * 1024L
 
 /**
  * Loja de addons Kodi (v1.1, Fase 1).
@@ -254,26 +265,56 @@ class KodiAddonStore @Inject constructor(
         }
     }
 
-    /** Extrai um ZIP p/ um diretório, com proteção contra zip-slip. */
+    /**
+     * Extrai um ZIP p/ um diretório, com proteção contra zip-slip e contra
+     * zip-bomb (teto de entradas e de bytes descompactados).
+     */
     private fun extractZipTo(zipFile: File, dest: File) {
         dest.mkdirs()
+        val destPath = dest.canonicalPath
+        // Com o separador no fim: "…/extracted" NÃO pode "casar" com a pasta
+        // irmã "…/extracted-evil" (o startsWith puro deixava passar).
+        val destPrefix = destPath + File.separator
+        var entries = 0
+        var written = 0L
         ZipInputStream(FileInputStream(zipFile)).use { zip ->
             var entry = zip.nextEntry
             while (entry != null) {
+                entries++
+                require(entries <= MAX_ZIP_ENTRIES) { "ZIP com entradas demais (limite de $MAX_ZIP_ENTRIES)." }
                 val out = File(dest, entry.name)
-                require(out.canonicalPath.startsWith(dest.canonicalPath)) {
+                val outPath = out.canonicalPath
+                require(outPath == destPath || outPath.startsWith(destPrefix)) {
                     "Entrada inválida no ZIP: ${entry.name}"
                 }
                 if (entry.isDirectory) {
                     out.mkdirs()
                 } else {
                     out.parentFile?.mkdirs()
-                    out.outputStream().use { output -> zip.copyTo(output) }
+                    out.outputStream().use { output ->
+                        written += copyWithLimit(zip, output, MAX_EXTRACTED_BYTES - written)
+                    }
                 }
                 zip.closeEntry()
                 entry = zip.nextEntry
             }
         }
+    }
+
+    /** Copia no máximo [limit] bytes; passar disso é zip-bomb e cancela a instalação. Devolve o total copiado. */
+    private fun copyWithLimit(input: InputStream, output: OutputStream, limit: Long): Long {
+        val buf = ByteArray(16 * 1024)
+        var total = 0L
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            total += n
+            require(total <= limit) {
+                "O ZIP descompacta p/ mais de ${MAX_EXTRACTED_BYTES / (1024 * 1024)} MB — instalação cancelada."
+            }
+            output.write(buf, 0, n)
+        }
+        return total
     }
 
     /**

@@ -26,6 +26,22 @@ data class ExternalSub(val url: String, val lang: String, val label: String,
 private const val MAX_SUBS_PER_LANG = 8
 private const val MAX_SUBS_TOTAL = 60
 
+/** Legenda de verdade tem poucos KB; 8 MB já é folga. Teto p/ zip-bomb (ZIP pequeno que expande p/ GBs). */
+private const val MAX_SUBTITLE_ENTRY_BYTES = 8 * 1024 * 1024
+
+/** Lê o resto do stream até [limit] bytes; null se passar disso (a entrada é descartada). */
+private fun java.io.InputStream.readBytesUpTo(limit: Int): ByteArray? {
+    val out = java.io.ByteArrayOutputStream()
+    val buf = ByteArray(16 * 1024)
+    while (true) {
+        val n = read(buf)
+        if (n < 0) break
+        if (out.size() + n > limit) return null
+        out.write(buf, 0, n)
+    }
+    return out.toByteArray()
+}
+
 private data class SubResponse(val subtitles: List<SubDto> = emptyList())
 private data class SubDto(
     @SerializedName("url") val url: String? = null,
@@ -118,8 +134,9 @@ class SubtitleService @Inject constructor(
     /**
      * Extrai o primeiro arquivo de legenda de dentro de um ZIP (.srt preferido,
      * depois .vtt, depois .ass). Null quando o ZIP não tem nenhuma entrada de
-     * legenda. O corpo já está todo em memória (bytes do HTTP), então a leitura
-     * é limitada pelo tamanho do download.
+     * legenda. O ZIP já está todo em memória (bytes do HTTP), mas ele pode
+     * expandir muito mais que o download: cada entrada é lida com teto
+     * ([MAX_SUBTITLE_ENTRY_BYTES]) e a que passar disso é ignorada.
      */
     private fun unzipFirstSubtitle(bytes: ByteArray): ByteArray? = runCatching {
         java.util.zip.ZipInputStream(java.io.ByteArrayInputStream(bytes)).use { zip ->
@@ -135,9 +152,12 @@ class SubtitleService @Inject constructor(
                         else -> -1
                     }
                     if (rank in 0 until bestRank) {
-                        best = zip.readBytes()
-                        bestRank = rank
-                        if (rank == 0) break // .srt é o preferido; achou, para
+                        val data = zip.readBytesUpTo(MAX_SUBTITLE_ENTRY_BYTES)
+                        if (data != null) {
+                            best = data
+                            bestRank = rank
+                            if (rank == 0) break // .srt é o preferido; achou, para
+                        }
                     }
                 }
                 entry = zip.nextEntry

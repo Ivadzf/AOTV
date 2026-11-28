@@ -11,13 +11,15 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
-import kotlin.random.Random
+
+/** Teto do corpo de um POST do controle remoto (JSON de botão, chaves, addon ou handoff). */
+private const val REMOTE_MAX_BODY_BYTES = 256L * 1024L
 
 /**
  * Controle remoto por LAN (Lote 22, v1.32.0, item 1).
  *
  * O aparelho expõe um servidor HTTP leve (NanoHTTPD, mesmo desenho do
- * BackupWifiServer da v1.13.0) na rede local, com PIN de 4 dígitos gerado
+ * BackupWifiServer da v1.13.0) na rede local, com PIN de 6 dígitos (SecureRandom, com espera após erros) gerado
  * na hora. O outro aparelho mostra um QR (só a URL da página — o PIN é
  * digitado à parte, como no backup) e controla este aparelho:
  *
@@ -202,8 +204,11 @@ interface RemoteControlHost {
 class RemoteControlServer(
     private val host: RemoteControlHost,
 ) {
-    /** PIN de 4 dígitos, gerado na hora. Mostrado na tela junto do QR. */
-    val pin: String = "%04d".format(Random.nextInt(0, 10000))
+    /** PIN + bloqueio por tentativas (ver [LanPinGuard]). */
+    private val guard = LanPinGuard.withNewPin()
+
+    /** PIN de [LanPinGuard.PIN_LENGTH] dígitos (SecureRandom), gerado na hora. Mostrado na tela junto do QR. */
+    val pin: String get() = guard.pin
 
     private val server = object : NanoHTTPD("0.0.0.0", 0) {
         override fun serve(s: IHTTPSession): Response {
@@ -218,15 +223,20 @@ class RemoteControlServer(
         }
 
         private fun route(s: IHTTPSession): Response {
+            val path = s.uri.trimEnd('/')
+            val isPage = path.isEmpty() || path == "/"
+            // Em espera/travado por PINs errados: nem lê o corpo. Só a página inicial segue aberta.
+            if (!isPage && guard.isLocked()) return guard.lockedResponse()
             val files = HashMap<String, String>()
             if (s.method == Method.POST) {
+                val length = s.headers["content-length"]?.toLongOrNull() ?: 0L
+                if (length > REMOTE_MAX_BODY_BYTES) return text(Response.Status.PAYLOAD_TOO_LARGE, "Envio grande demais.")
                 runCatching { s.parseBody(files) }.onFailure {
                     return text(Response.Status.BAD_REQUEST, "Não foi possível ler o envio.")
                 }
             }
-            val path = s.uri.trimEnd('/')
-            if (path.isEmpty() || path == "/") return htmlPage()
-            if (!pinOk(s)) return text(Response.Status.FORBIDDEN, "PIN inválido.")
+            if (isPage) return htmlPage()
+            guard.rejection(pinFrom(s), "PIN inválido.")?.let { return it }
             return when (path) {
                 "/ping" -> json(JSONObject().put("ok", true).toString())
                 "/log" -> json(JSONObject().put("lines", JSONArray(RemoteLog.tail())).toString())
@@ -279,13 +289,9 @@ class RemoteControlServer(
             }
         }
 
-        /** PIN na query, no header X-AOTV-PIN ou no campo do formulário. */
-        private fun pinOk(s: IHTTPSession): Boolean {
-            val pin = s.parameters["pin"]?.firstOrNull()
-                ?: s.headers["x-aotv-pin"]
-                ?: return false
-            return pin == this@RemoteControlServer.pin
-        }
+        /** PIN na query, no header X-AOTV-PIN ou no campo do formulário (null = não veio). */
+        private fun pinFrom(s: IHTTPSession): String? =
+            s.parameters["pin"]?.firstOrNull() ?: s.headers["x-aotv-pin"]
 
         /** Corpo do POST: campo de formulário, campo de texto ou JSON cru. */
         private fun bodyParam(s: IHTTPSession, files: Map<String, String>, key: String): String? {
@@ -340,7 +346,7 @@ class RemoteControlServer(
             <h1>Controle remoto do AOTV</h1>
             <p>Este aparelho está pronto para ser controlado pela rede local. Tudo fica entre os seus aparelhos.</p>
             <p><a href="/screen?pin=">Ver a tela</a> · <a href="/log?pin=">Ver o log</a> · <a href="/backup?pin=">Baixar backup</a> · <a href="/handoff?pin=">O que está tocando</a></p>
-            <p>Os links pedem o PIN de 4 dígitos (mostrado na tela do aparelho).</p>
+            <p>Os links pedem o PIN (mostrado na tela do aparelho). Depois de 5 erros seguidos há uma espera de 1 minuto.</p>
             <h2>Pressionar um botão</h2>
             <form method="post" action="/press">
             <label>PIN <input name="pin" inputmode="numeric" autocomplete="off" required></label><br><br>
@@ -389,9 +395,7 @@ object RemoteControlClient {
                 val req = Request.Builder().url(url(host, port, path, pin)).get().build()
                 lanClient.newCall(req).execute().use { resp ->
                     val text = resp.body?.string().orEmpty()
-                    if (!resp.isSuccessful) throw IllegalStateException(
-                        if (resp.code == 403) "PIN inválido." else "O outro aparelho respondeu ${resp.code}.",
-                    )
+                    if (!resp.isSuccessful) throw IllegalStateException(lanErrorMessage(resp.code))
                     text
                 }
             }
@@ -404,9 +408,7 @@ object RemoteControlClient {
                 val req = Request.Builder().url(url(host, port, path, pin)).post(body).build()
                 lanClient.newCall(req).execute().use { resp ->
                     val text = resp.body?.string().orEmpty()
-                    if (!resp.isSuccessful) throw IllegalStateException(
-                        if (resp.code == 403) "PIN inválido." else "O outro aparelho respondeu ${resp.code}.",
-                    )
+                    if (!resp.isSuccessful) throw IllegalStateException(lanErrorMessage(resp.code))
                     text
                 }
             }
