@@ -1,0 +1,79 @@
+# Gerar Gradle Wrapper — roda UMA vez, manualmente.
+#
+# Por que existe: o repositório não tem o gradle-wrapper.jar (é binário e o
+# fluxo de envio era só texto), então `./gradlew` não funciona num clone limpo.
+# Este workflow gera o wrapper oficial do Gradle 8.14.1 e faz um commit com ele.
+#
+# Como usar: aba Actions → "Gerar Gradle Wrapper" → Run workflow (na main).
+# Depois do commit, este arquivo pode ser apagado.
+#
+# O que faz:
+#  1. Busca o checksum oficial da distribuição em services.gradle.org e gera o
+#     wrapper num diretório vazio. Não configura o projeto Android, então não
+#     precisa de SDK.
+#  2. Copia gradlew, gradlew.bat e gradle/wrapper/ (o jar e o .properties, agora
+#     com o SHA-256 da distribuição) para o repositório e comita.
+#
+# O jar comitado é conferido a cada build por gradle/actions/wrapper-validation
+# (ver build.yml).
+
+name: Gerar Gradle Wrapper
+
+"on":
+  workflow_dispatch:
+
+# Precisa escrever: este workflow faz commit e push.
+permissions:
+  contents: write
+
+jobs:
+  wrapper:
+    name: Gerar e comitar o wrapper
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: JDK 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Gradle 8.14.1
+        uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: "8.14.1"
+
+      - name: Gerar o wrapper num diretório vazio
+        run: |
+          set -euo pipefail
+          VERSAO="8.14.1"
+          SOMA="$(curl -fsSL "https://services.gradle.org/distributions/gradle-${VERSAO}-bin.zip.sha256" | awk '{print $1}')"
+          if ! printf '%s' "$SOMA" | grep -Eq '^[0-9a-f]{64}$'; then
+            echo "Checksum inesperado vindo do services.gradle.org: '$SOMA'" >&2
+            exit 1
+          fi
+          mkdir -p /tmp/wrapper-gen
+          cd /tmp/wrapper-gen
+          : > settings.gradle
+          gradle wrapper --gradle-version "$VERSAO" --distribution-type bin --gradle-distribution-sha256-sum "$SOMA"
+          cd "$GITHUB_WORKSPACE"
+          mkdir -p gradle/wrapper
+          cp /tmp/wrapper-gen/gradle/wrapper/gradle-wrapper.jar gradle/wrapper/
+          cp /tmp/wrapper-gen/gradle/wrapper/gradle-wrapper.properties gradle/wrapper/
+          cp /tmp/wrapper-gen/gradlew /tmp/wrapper-gen/gradlew.bat .
+          chmod +x gradlew
+
+      - name: Comitar o wrapper
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add gradlew gradlew.bat gradle/wrapper
+          if git diff --cached --quiet; then
+            echo "O wrapper já estava igual; nada para comitar."
+          else
+            git commit -m "Adiciona o Gradle Wrapper 8.14.1 (gerado pelo workflow Gerar Gradle Wrapper)"
+            # Refspec explícito: funciona mesmo que a branch local não tenha upstream configurado.
+            git push origin "HEAD:${GITHUB_REF_NAME}"
+          fi
