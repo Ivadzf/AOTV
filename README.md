@@ -275,13 +275,22 @@ UI (Jetpack Compose)  →  ViewModel (Hilt)  →  Repository  →  Room / Retrof
 <summary><b>Como compilar</b></summary>
 
 Precisa do **JDK 17** (ou do JBR do Android Studio), do Android SDK (API 35) e do Gradle **8.14.1**.
-O `gradle-wrapper.jar` não é versionado neste repositório; por isso, os comandos abaixo usam uma
-instalação local do Gradle em vez de `./gradlew`. O workflow do GitHub Actions instala essa versão
+Também precisa do **Python 3.11** (o Chaquopy exige o Python 3.11 no build —
+`buildPython("python3.11")`). O workflow do GitHub Actions instala o JDK, o Gradle e o Python
 automaticamente. Crie um `local.properties` na raiz, que não entra no Git,
 
 ```properties
 sdk.dir=/caminho/para/o/Android/Sdk
 ```
+
+O repositório não traz dois arquivos binários, e o build local precisa deles:
+
+1. **A fonte Plus Jakarta Sans.** Rode uma vez `bash scripts/baixar-fonte.sh`: ele baixa do
+   `google/fonts` e confere o SHA-256. Sem a fonte o build falha com
+   `Unresolved reference: plus_jakarta_sans`.
+2. **O `gradle-wrapper.jar`.** Na aba **Actions** do GitHub, rode o workflow **Gerar Gradle Wrapper**:
+   ele comita o wrapper oficial do Gradle 8.14.1. Se preferir, use um Gradle 8.14.1 instalado e troque
+   `./gradlew` por `gradle` nos comandos abaixo.
 
 A chave do TMDB pode ir no `~/.gradle/gradle.properties` como `TMDB_API_KEY`. Depois,
 
@@ -289,8 +298,13 @@ A chave do TMDB pode ir no `~/.gradle/gradle.properties` como `TMDB_API_KEY`. De
 gradle installDebug             # instala num aparelho conectado
 gradle assembleDebug            # gera o APK debug
 gradle testDebugUnitTest         # testes unitários
-gradle assembleRelease           # APK de release em app/build/outputs/apk/release/
+gradle assembleRelease           # release em app/build/outputs/apk/release/ (sem assinatura se não houver keystore.properties um nível acima da raiz)
 ```
+
+Cada push na `main` gera o APK debug no GitHub Actions (artefato `aotv-debug`) e depois roda os testes
+unitários. Para conferir também o release (R8/minify), rode o workflow **Build AOTV** manualmente
+marcando `release_check`. O `libkodi.so`, um shim para addons Kodi com módulo nativo, só é gerado no CI
+(veja `.github/workflows/build.yml`): sem ele o app compila, mas esses addons não carregam.
 
 Sem a `TMDB_API_KEY` o app abre pedindo a sua chave do TMDB em Configurações. O AOTV nunca vem
 com chave embutida: cada pessoa usa a própria chave. A sincronia com o

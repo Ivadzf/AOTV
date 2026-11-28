@@ -14,3 +14,9 @@ local.properties
 *.jks
 *.keystore
 keystore.properties
+
+# Fonte baixada por scripts/baixar-fonte.sh (binário; o script confere o SHA-256)
+/app/src/main/res/font/plus_jakarta_sans.ttf
+
+# Shim gerado só no CI (ver .github/workflows/build.yml)
+/app/src/main/jniLibs/*/libkodi.so
