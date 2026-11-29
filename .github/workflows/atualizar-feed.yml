@@ -1,0 +1,50 @@
+# AOTV — atualização automática do updates.json (feed do atualizador)
+#
+# Dispara quando uma release é PUBLICADA: baixa os assets .apk, calcula o
+# SHA-256 e o tamanho de cada um e grava em updates.json (latest + versions),
+# commitando na main. É o mesmo trabalho que era feito à mão a cada release —
+# sem ele, o feed fica desatualizado e o app cai para a API de releases,
+# que não devolve sha256 (aí a conferência é só de tamanho).
+#
+# version/versionCode vêm de app/build.gradle.kts (a fonte da verdade do
+# build), não da tag. Se a tag publicada for mais antiga que o `latest`
+# atual, o `latest` fica como está (só a entrada em `versions` muda).
+# A release precisa de ao menos um asset .apk, senão o job falha de propósito.
+
+name: Atualizar feed de atualizações
+
+"on":
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: feed-${{ github.event.release.tag_name }}
+  cancel-in-progress: false
+
+jobs:
+  atualizar-feed:
+    name: updates.json a partir da release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Gravar a release nova no feed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/atualizar-feed.py "${{ github.event.release.tag_name }}"
+
+      - name: Commit e push
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add updates.json
+          git diff --cached --quiet || git commit -m "updates.json: release ${{ github.event.release.tag_name }}"
+          git push

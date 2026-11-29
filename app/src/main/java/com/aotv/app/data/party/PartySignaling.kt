@@ -171,7 +171,12 @@ class PartyLanServer(
                 val stored = env.copy(seq = nextSeq++)
                 mailbox.addLast(stored)
                 while (mailbox.size > MAX_MAILBOX) mailbox.removeFirst()
-                if (env.kind == "hello") peers[env.from] = env.payload
+                if (env.kind == "hello") {
+                    peers[env.from] = env.payload
+                    // Sinalizações da sessão anterior p/ este peer morrem aqui:
+                    // um aparelho que volta com o mesmo id não recebe nada velho.
+                    mailbox.removeAll { it.to == env.from && it.seq < stored.seq }
+                }
                 stored.seq
             }
             return json(JSONObject().put("ok", true).put("seq", seq).toString())
