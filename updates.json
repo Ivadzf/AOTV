@@ -2,18 +2,32 @@
   "latest": {
     "assets": {
       "universal": {
-        "sha256": "1d20bae8604c4b842c07ab41b03e52f5045ed0a4d3150698483611a782cb2b26",
-        "size": 123735812,
-        "url": "https://github.com/Ivadzf/AOTV/releases/download/v1.47.2/AOTV-v1.47.2.apk"
+        "sha256": "98ffd25eca56d4291aa52c76b9b489a01edc7b89c1c980d1f04d6cd9aa19b4e8",
+        "size": 123751220,
+        "url": "https://github.com/Ivadzf/AOTV/releases/download/v1.47.3/AOTV-v1.47.3.apk"
       }
     },
-    "changelog": "v1.47.2 — segurança, atualizador e Watch Party:\n\n- Perfis independentes: cada perfil com seus próprios addons, plugins e debrid (v1.46.0)\n- Importar todos os perfis do Nuvio de uma vez (v1.46.0)\n- Download em lote e download inteligente (só baixa ao marcar como assistido) (v1.46.0)\n- Correção do crash ao abrir perfil e da duplicação de perfis na importação (v1.46.1)\n- Pesquisa por addon, addons no Ao vivo, medidor de quadros, Hero sem o Continuar assistindo, aba Esportes estilo Nuvio+IPTV e tema \"Vidro\" (v1.47.0)\n- Foto do perfil do Nuvio, episódios maiores, prévia do seek sem travar a tela, brilho restaurado ao sair do player (v1.47.1)\n- Segurança: PIN de 6 dígitos com bloqueio nos servidores da rede local, proteção contra ZIP malicioso e TLS do proxy Kodi restrito (v1.47.2)\n- Atualizador: escolhe o APK certo pela ABI do aparelho, não mistura parcial de outra release e confere o SHA-256 quando o feed traz o hash\n- Watch Party: cada peer tem um segredo próprio — ninguém fala como outro aparelho na sala\n- Feed de atualização automático a cada release\n\nAvisos: o herói da TV ainda toca o trailer sozinho (residual conhecido). Nada de ffmpeg neste lote.\n\nSHA-256: 1d20bae8604c4b842c07ab41b03e52f5045ed0a4d3150698483611a782cb2b26\n",
-    "published_at": "2026-11-29T12:44:19Z",
-    "tag": "v1.47.2",
-    "version": "1.47.2",
-    "versionCode": 89
+    "changelog": "v1.47.3 — correções de experiência, live e esportes:\n\n- Botão \"Ver fontes\" agora abre com 1 fonte achada, sem esperar os addons terminarem; a folha de fontes não trava mais ao carregar.\n- Live: buffer próprio (30–60 s), watchdog que retoma a stream após ~12 s travada e ENDED tratado como erro; live por addon agora lê os proxyHeaders e tenta o próximo stream quando o 1º falha.\n- Canal do jogo: a emissora mais relevante vence (Premiere antes da Band no Brasileirão).\n- Início: queda de quadros reduzida.\n- Player: botão \"Por que falhou?\" com explicação simples + dados técnicos; pílula inferior só com ícones.\n- Enviar p/ TV: mDNS agora acha TVs que só respondem com PTR; certificado do Chromecast com pinning na 1ª conexão.\n- VPN: perfis OpenVPN com tcp-client conectam como TCP de verdade.\n- Feed de atualizações: se reconcilia sozinho a cada 6 h e pode ser rodado à mão.\n\nSHA-256: 98ffd25eca56d4291aa52c76b9b489a01edc7b89c1c980d1f04d6cd9aa19b4e8",
+    "published_at": "2026-11-29T13:43:04Z",
+    "tag": "v1.47.3",
+    "version": "1.47.3",
+    "versionCode": 90
   },
   "versions": [
+    {
+      "assets": {
+        "universal": {
+          "sha256": "98ffd25eca56d4291aa52c76b9b489a01edc7b89c1c980d1f04d6cd9aa19b4e8",
+          "size": 123751220,
+          "url": "https://github.com/Ivadzf/AOTV/releases/download/v1.47.3/AOTV-v1.47.3.apk"
+        }
+      },
+      "changelog": "v1.47.3 — correções de experiência, live e esportes:\n\n- Botão \"Ver fontes\" agora abre com 1 fonte achada, sem esperar os addons terminarem; a folha de fontes não trava mais ao carregar.\n- Live: buffer próprio (30–60 s), watchdog que retoma a stream após ~12 s travada e ENDED tratado como erro; live por addon agora lê os proxyHeaders e tenta o próximo stream quando o 1º falha.\n- Canal do jogo: a emissora mais relevante vence (Premiere antes da Band no Brasileirão).\n- Início: queda de quadros reduzida.\n- Player: botão \"Por que falhou?\" com explicação simples + dados técnicos; pílula inferior só com ícones.\n- Enviar p/ TV: mDNS agora acha TVs que só respondem com PTR; certificado do Chromecast com pinning na 1ª conexão.\n- VPN: perfis OpenVPN com tcp-client conectam como TCP de verdade.\n- Feed de atualizações: se reconcilia sozinho a cada 6 h e pode ser rodado à mão.\n\nSHA-256: 98ffd25eca56d4291aa52c76b9b489a01edc7b89c1c980d1f04d6cd9aa19b4e8",
+      "published_at": "2026-11-29T13:43:04Z",
+      "tag": "v1.47.3",
+      "version": "1.47.3",
+      "versionCode": 90
+    },
     {
       "assets": {
         "universal": {
