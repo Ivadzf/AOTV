@@ -95,6 +95,8 @@ private sealed class MoviesRoute(val route: String) {
     }
     object AddonStore : MoviesRoute("movies_addon_store")
     object MinhaLista : MoviesRoute("movies_minha_lista")
+    /** Calendário de lançamentos (Lote v1.47.3): visão mês/semana das estreias. */
+    object ReleaseCalendar : MoviesRoute("movies_release_calendar")
     object Descobrir : MoviesRoute("movies_descobrir")
     // Lote 25 (v1.35.0) — Frente D, item 10: tela Streaming (títulos por provedor).
     object Streaming : MoviesRoute("movies_streaming")
@@ -682,6 +684,21 @@ fun MoviesNavigation(
                             backdropUrl = item.backdropUrl,
                             season = season, episode = episode, episodeTotal = epTotal,
                         )
+                    },
+                    // Calendário de lançamentos (Lote v1.47.3): botão do mês na seção do calendário.
+                    onCalendarClick = { navController.navigate(MoviesRoute.ReleaseCalendar.route) },
+                )
+            }
+
+            // Calendário de lançamentos (Lote v1.47.3): visão mês/semana do que o
+            // perfil acompanha. Tocar num lançamento abre o título (mesmo caminho
+            // da Biblioteca, com o cache de MovieItem).
+            composable(MoviesRoute.ReleaseCalendar.route) {
+                com.aotv.app.ui.movies.ReleaseCalendarScreen(
+                    onBack = { navController.popBackStack() },
+                    onOpenTitle = { item ->
+                        movieCache[cacheKey(item.tmdbId, item.type, item.embedId)] = item
+                        navController.navigate(MoviesRoute.Detail.create(item.embedId, item.tmdbId, item.type))
                     },
                 )
             }
@@ -1783,6 +1800,8 @@ private fun MinhaListaScreen(
     onPlayEpisode: (MovieItem, Int, Int, Int) -> Unit = { _, _, _, _ -> },
     /** Estatísticas (Lote 23, v1.33.0): abre a tela de consumo + recap. */
     onStatsClick: () -> Unit = {},
+    /** Calendário de lançamentos (Lote v1.47.3): abre a visão mês/semana. */
+    onCalendarClick: () -> Unit = {},
 ) {
     val vm: com.aotv.app.ui.movies.MinhaListaViewModel =
         androidx.hilt.navigation.compose.hiltViewModel()
@@ -2078,6 +2097,14 @@ private fun MinhaListaScreen(
                                 horizontalArrangement = Arrangement.spacedBy(2.dp),
                             ) {
                                 CountPill(calendar.entries.size)
+                                // Calendário de lançamentos (Lote v1.47.3): abre a visão mês/semana.
+                                IconButton(onClick = onCalendarClick) {
+                                    Icon(
+                                        Icons.Default.CalendarMonth, "Ver no mês",
+                                        tint = com.aotv.app.ui.theme.TextTertiary,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
                                 IconButton(onClick = { vm.loadCalendar(force = true) }) {
                                     Icon(
                                         Icons.Default.Refresh, "Atualizar datas",

@@ -170,6 +170,8 @@ internal val SCOPED_KEYS = listOf(
     // Lote 13 (v1.23.0): auto-add do calendário via trackers + "Não hoje"
     // dos episódios novos (mapa tmdbId -> data do dispenso).
     "calendar_auto_add_trackers", "not_today_v1",
+    // Lote v1.47.3: avisos manuais de estreia do calendário (por perfil).
+    "calendar_manual_v1",
     // v1.13.0 — Backup: títulos removidos do Continuar assistindo (por perfil).
     "hidden_continue_v1",
     // Fase D — trackers, Discord e servidores de mídia (por perfil, como o Trakt).
@@ -4593,6 +4595,29 @@ class PlatformPrefs @Inject constructor(
 
     /** A série está abandonada neste perfil? */
     fun isSeriesDropped(tmdbId: Int): Boolean = tmdbId in droppedSeries
+
+    // Lote v1.47.3 — Calendário de lançamentos: avisos MANUAIS de estreia,
+    // pedidos no detalhe do título (botão só aparece quando ele ainda vai
+    // lançar). Formato "MOVIE:123" / "SERIES:456" — o resto (título, pôster,
+    // data) vem do detalhe no TMDB quando o calendário carrega, então aqui
+    // só o id + tipo bastam. Por perfil (SCOPED_KEYS).
+    private val _calendarManualFlow = MutableStateFlow(readStringList("calendar_manual_v1").toSet())
+
+    /** Avisos manuais do calendário no perfil ativo. */
+    val calendarManualFlow: StateFlow<Set<String>> = _calendarManualFlow.asStateFlow()
+
+    var calendarManual: Set<String>
+        get() = readStringList("calendar_manual_v1").toSet()
+        set(value) { writeStringList("calendar_manual_v1", value.toList()); _calendarManualFlow.value = value }
+
+    /** Marca "avisar estreia" no calendário ("MOVIE:123" / "SERIES:456"). */
+    fun addCalendarManual(key: String) { calendarManual = calendarManual + key }
+
+    /** Tira o aviso de estreia do calendário. */
+    fun removeCalendarManual(key: String) { calendarManual = calendarManual - key }
+
+    /** O título tem aviso manual de estreia neste perfil? */
+    fun isCalendarManual(key: String): Boolean = key in calendarManual
 
     private val _watchedElsewhereFlow = MutableStateFlow(readStringList("watched_elsewhere_v1").mapNotNull { it.toIntOrNull() }.toSet())
     /** Títulos assistidos em outro lugar no perfil ativo, que avisam quem observa. */

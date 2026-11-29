@@ -739,9 +739,11 @@ internal fun ChannelRow(
             } else if (c.group.isNotBlank()) {
                 // Limpeza de prefixo ("BR | ") só na exibição, quando ligada.
                 val groupText = if (cleanGroups) LiveTvViewModel.groupNames(c, true).joinToString(" · ") else LiveTvViewModel.groupLabel(c)
-                // Lote 15 (v1.25.0, Bloco 2): canal de addon não tem EPG —
-                // mostra o estado honesto, sem inventar programa.
-                val suffix = if (com.aotv.app.data.remote.AddonTvCatalogs.isAddonTvChannelId(c.id)) " · Sem guia" else ""
+                // Lote 15 (v1.25.0, Bloco 2): mostra o estado honesto, sem
+                // inventar programa. Lote v1.47.3 — canal de addon COM guia
+                // derivado do meta não é mais "Sem guia": o selo só fica
+                // quando nem agora nem a seguir há programa.
+                val suffix = if (com.aotv.app.data.remote.AddonTvCatalogs.isAddonTvChannelId(c.id) && row.now == null && row.next == null) " · Sem guia" else ""
                 Text(groupText + suffix, color = TextTertiary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             row.next?.let { nx ->

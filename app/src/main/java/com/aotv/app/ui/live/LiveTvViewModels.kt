@@ -17,6 +17,7 @@ import com.aotv.app.data.remote.AddonTvCatalogLoader
 import com.aotv.app.data.remote.AddonTvCatalogs
 import com.aotv.app.data.remote.AddonTvChannel
 import com.aotv.app.data.remote.AddonTvDiag
+import com.aotv.app.data.remote.epgFromMeta
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -257,14 +258,17 @@ class LiveTvViewModel @Inject constructor(
         if (addonTv.value.loading) return
         if (prefs.addons.value.none { it.enabled }) {
             // Sem addon ligado não há catálogo de TV — a aba some se não
-            // houver M3U/Xtream (o cache não fica mentindo).
+            // houver M3U/Xtream (o cache não fica mentindo) e o guia
+            // derivado dos metas também não vale mais.
             repo.setAddonTvAvailable(false)
+            repo.setAddonEpg(emptyMap())
             return
         }
         addonTv.update { it.copy(loading = true, error = null, diag = emptyList()) }
         viewModelScope.launch {
             val result = tvCatalogs.loadCatalogs()
-            val channels = coroutineScope {
+            val now = System.currentTimeMillis()
+            val perCatalog = coroutineScope {
                 result.catalogs.map { catalog ->
                     async {
                         // Lote 20 (v1.30.0): 2ª página do catálogo (skip=100 —
@@ -277,16 +281,31 @@ class LiveTvViewModel @Inject constructor(
                             val second = async { tvCatalogs.loadChannels(catalog, 100).orEmpty() }
                             (first.await() + second.await()).distinctBy { it.id }
                         }
-                        metas.take(MAX_ADDON_TV_CHANNELS_PER_CATALOG).mapNotNull { meta ->
-                            if (meta.id.isBlank() || meta.name.isBlank()) null
-                            else AddonTvChannel(
+                        val channels = ArrayList<LiveChannel>(metas.size)
+                        val epg = LinkedHashMap<String, List<LiveProgram>>()
+                        // Lote v1.47.3 — EPG por meta de addon: só o que o meta
+                        // trouxer de REAL (videos[] com startTime/endTime ou
+                        // linhas "HH:MM - Título" da descrição); sem guia no
+                        // meta o canal continua "Sem guia".
+                        for (meta in metas.take(MAX_ADDON_TV_CHANNELS_PER_CATALOG)) {
+                            if (meta.id.isBlank() || meta.name.isBlank()) continue
+                            val ch = AddonTvChannel(
                                 catalog, meta.id, meta.name,
                                 meta.poster.ifBlank { meta.background },
                             ).toLiveChannel()
+                            channels += ch
+                            val programs = runCatching { epgFromMeta(meta, now) }.getOrNull().orEmpty()
+                            if (programs.isNotEmpty()) epg[ch.id] = programs
                         }
+                        channels to epg
                     }
-                }.awaitAll().flatten()
-            }.distinctBy { it.id }
+                }.awaitAll()
+            }
+            val channels = perCatalog.flatMap { it.first }.distinctBy { it.id }
+            val addonEpg = LinkedHashMap<String, List<LiveProgram>>()
+            perCatalog.forEach { addonEpg.putAll(it.second) }
+            // Antes do update do addonTv: o combine reage a ele e lê o guia já preenchido.
+            repo.setAddonEpg(addonEpg)
             addonTv.update {
                 it.copy(
                     channels = channels,

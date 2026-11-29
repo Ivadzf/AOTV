@@ -12,6 +12,13 @@ import com.aotv.app.data.remote.dto.TmdbSeriesDetailDto
  * [CALENDAR_MAX_SERIES] séries. NÃO busca air dates do catálogo inteiro:
  * série fora da lista não aparece, mesmo que esteja estreando.
  *
+ * Lote v1.47.3 — Calendário de lançamentos: agora também FILMES que o
+ * perfil acompanha (Minha Lista + histórico + aviso manual do detalhe):
+ * a estreia vem da data de lançamento do TMDB (o `release_date` do
+ * `movie/{id}`, que o TMDB pega das `release_dates` do país principal)
+ * e SÓ entra quando ainda vai lançar (hoje ou depois) — filme que já
+ * estreou não é lançamento. Mesmo teto de [CALENDAR_MAX_SERIES].
+ *
  * CONTEÚDO por série (no máximo 2 linhas):
  * - o PRÓXIMO episódio a ir ao ar (`next_episode_to_air`), sem limite de
  *   distância — estreia daqui a 3 meses aparece, ordenada por data;
@@ -24,7 +31,8 @@ import com.aotv.app.data.remote.dto.TmdbSeriesDetailDto
  * - 1 chamada `tv/{id}` por série acompanhada, no máximo — e o detalhe vem
  *   do [com.aotv.app.data.remote.SeriesDetailCache], o mesmo cache em memória
  *   (TTL 6h) da fileira "Novos episódios": a série que a Início já buscou
- *   NÃO é buscada de novo ao abrir a Biblioteca;
+ *   NÃO é buscada de novo ao abrir a Biblioteca (o filme usa o mesmo
+ *   padrão, no [com.aotv.app.data.remote.MovieReleaseCache]);
  * - a MinhaListaViewModel só recarrega quando o conjunto de séries muda
  *   (ou no "Atualizar" da seção): abrir a Biblioteca 2x seguidas não refaz
  *   nada;
@@ -52,9 +60,11 @@ data class CalendarEntry(
     val atMs: Long,
     /** true = episódio que JÁ foi ao ar (o último); false = próximo a estrear. */
     val isLastAired: Boolean,
+    /** Lote v1.47.3: estreia de FILME (sem T/E — season/episode valem 0). */
+    val isMovie: Boolean = false,
 ) {
-    /** "T2 E5" p/ a linha. */
-    val seLabel get() = "T$season E$episode"
+    /** "T2 E5" p/ a linha; filme não tem (vazio). */
+    val seLabel get() = if (isMovie) "" else "T$season E$episode"
 
     /** Já foi ao ar (data anterior à de hoje). Episódio de hoje NÃO conta como exibido. */
     fun isAired(todayMs: Long): Boolean = atMs < todayMs
@@ -67,9 +77,11 @@ data class CalendarEntry(
         else -> "em ${((atMs - todayMs) / DAY_MS).toInt()} dias"
     }
 
-    /** Linha de texto: "T2 E5 · estreia 17/11/2026" ou "T2 E4 · foi ao ar 10/11/2026". */
+    /** Linha de texto: "T2 E5 · estreia 17/11/2026", "T2 E4 · foi ao ar 10/11/2026"
+     * ou, no filme, "estreia 17/11/2026". */
     fun describe(): String =
-        "$seLabel · ${if (isLastAired) "foi ao ar" else "estreia"} ${formatBrDate(airDate)}"
+        (if (seLabel.isBlank()) "" else "$seLabel · ") +
+            "${if (isLastAired) "foi ao ar" else "estreia"} ${formatBrDate(airDate)}"
 }
 
 /** "2026-11-17" → "17/11/2026". Sem traços, devolve como veio. */
@@ -124,3 +136,14 @@ fun sortCalendarEntries(list: List<CalendarEntry>): List<CalendarEntry> =
 
 /** Início de hoje em ms (meio-dia UTC, mesma base do [airDateMs]). */
 fun todayMs(): Long = airDateMs(dayString()) ?: System.currentTimeMillis()
+
+/**
+ * Linha de ESTREIA de filme p/ o calendário (Lote v1.47.3): só quando o
+ * título AINDA vai lançar — data de hoje ou futura. Lançado, sem data no
+ * TMDB ou data sem traços ("2026"), não vira linha (a data nunca é inventada).
+ */
+fun movieEntryOf(tmdbId: Int, title: String, posterUrl: String, releaseDate: String, now: Long): CalendarEntry? {
+    val at = airDateMs(releaseDate) ?: return null
+    if (at < now) return null
+    return CalendarEntry(tmdbId, title, posterUrl, 0, 0, releaseDate, at, false, isMovie = true)
+}

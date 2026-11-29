@@ -1,7 +1,9 @@
 package com.aotv.app.ui.movies
 
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import dagger.hilt.android.qualifiers.ApplicationContext
 import com.aotv.app.data.kodi.KodiAddonStore
 import com.aotv.app.data.local.PlatformPrefs
 import com.aotv.app.data.ratings.EpisodeRatingsResolver
@@ -48,6 +50,7 @@ data class DetailSourceRating(val source: String, val score100: Int)
 
 @HiltViewModel
 class MovieDetailViewModel @Inject constructor(
+    @ApplicationContext private val appContext: Context,
     private val tmdb: TmdbApiService,
     private val prefs: PlatformPrefs,
     private val library: LibraryRepository,
@@ -1040,6 +1043,34 @@ class MovieDetailViewModel @Inject constructor(
 
     /** Autoplay do trailer só no Wi-Fi (padrão: sim). */
     fun trailerAutoplayWifiOnly(): Boolean = prefs.trailerAutoplayWifiOnly
+
+    // ── Lote v1.47.3 — aviso de estreia no calendário ──────────────────────
+    // Botão do detalhe que aparece quando o título AINDA vai lançar (filme:
+    // release_date futura; série: próximo episódio futuro). A data em si não
+    // vive aqui: o calendário de lançamentos relê do TMDB (cache de 6 h).
+
+    private val _releaseReminder = MutableStateFlow(false)
+
+    /** O título aberto tem aviso de estreia no calendário? */
+    val releaseReminder: kotlinx.coroutines.flow.StateFlow<Boolean> = _releaseReminder.asStateFlow()
+
+    /** Sincroniza o estado do aviso com a pref (quando o detalhe abre). */
+    fun syncReleaseReminder(tmdbId: Int, type: String) {
+        _releaseReminder.value = prefs.isCalendarManual("$type:$tmdbId")
+    }
+
+    /** Liga/desliga o aviso de estreia no calendário. */
+    fun toggleReleaseReminder(tmdbId: Int, type: String) {
+        val key = "$type:$tmdbId"
+        if (prefs.isCalendarManual(key)) prefs.removeCalendarManual(key) else prefs.addCalendarManual(key)
+        _releaseReminder.value = prefs.isCalendarManual(key)
+        // Lote v1.47.4: o vigia de 2º plano segue os avisos manuais — o
+        // 1º "Avisar" liga o trabalho periódico; tirar o último desliga.
+        com.aotv.app.data.recordings.WorkScheduler.syncReleaseCalendarWatch(
+            appContext,
+            prefs.calendarManual.isNotEmpty(),
+        )
+    }
 
     /** 👍 neste título (tira o 👎 se houver). */
     fun toggleTasteLike() {

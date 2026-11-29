@@ -1,6 +1,8 @@
 package com.aotv.app.data.recordings
 
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import androidx.work.CoroutineWorker
@@ -17,9 +19,20 @@ import com.aotv.app.ui.movies.CalendarEntry
 import com.aotv.app.data.sports.SportsGame
 import com.aotv.app.data.remote.AppRelease
 import com.aotv.app.data.remote.AppUpdateService
+import com.aotv.app.data.remote.WatchNextSync
+import com.aotv.app.MainActivity
+import com.aotv.app.ui.movies.ReleaseCalendarLoader
+import com.aotv.app.ui.movies.releaseNotifyKey
+import com.aotv.app.ui.movies.releasesDueToday
+import dagger.hilt.EntryPoint
+import dagger.hilt.InstallIn
+import dagger.hilt.android.EntryPointAccessors
+import dagger.hilt.components.SingletonComponent
 import okhttp3.OkHttpClient
 import org.json.JSONObject
 import java.io.File
+import java.time.LocalDate
+import java.time.ZoneId
 
 /**
  * Workers do WorkManager (Lote 13, v1.23.0): o que dispara com o app fechado.
@@ -397,4 +410,68 @@ class UpdateDownloadWorker(appContext: Context, params: WorkerParameters) : Coro
         }
         return Result.success()
     }
+}
+
+/**
+ * Calendário de lançamentos em 2º plano (Lote v1.47.4): trabalho PERIÓDICO
+ * (6 h, rede conectada — ver [WorkScheduler.syncReleaseCalendarWatch]) que
+ * revalida as datas no TMDB (reaproveitando os MESMOS caches de 6 h do
+ * calendário — [ReleaseCalendarLoader]) e avisa os lançamentos DO DIA.
+ *
+ * Regras:
+ * - Só títulos com o toggle "Avisar" do detalhe ligado (pref
+ *   `calendar_manual_v1`): o calendário da tela inclui Minha Lista e
+ *   histórico, mas o aviso em 2º plano respeita o pedido explícito — é o
+ *   toggle de avisos que já existe no detalhe.
+ * - 1 aviso por lançamento: a chave ([com.aotv.app.ui.movies.releaseNotifyKey])
+ *   vai no MESMO registro de "já avisado" dos lembretes ([RecordingStore]) —
+ *   repetir a rodada no mesmo dia não notifica 2x (a data está na chave).
+ * - A notificação abre o DETALHE do título, pelos MESMOS extras do Watch
+ *   Next do launcher (MainActivity oferece, MoviesNavigation consome).
+ *
+ * Honestidade: sem pedido de aviso, sem permissão de notificação ou sem
+ * rede, sucesso sem fazer nada (nunca inventa lançamento). Doze pode
+ * atrasar a rodada — lançamento cujo dia passou não é avisado atrasado.
+ */
+class ReleaseCalendarWorker(appContext: Context, params: WorkerParameters) : CoroutineWorker(appContext, params) {
+
+    override suspend fun doWork(): Result {
+        val ctx = applicationContext
+        val entry = EntryPointAccessors.fromApplication(ctx, ReleaseCalendarEntryPoint::class.java)
+        val prefs = entry.prefs()
+        if (prefs.calendarManual.isEmpty()) return Result.success()
+        if (!LocalNotifications.hasPermission(ctx)) return Result.success()
+        val loaded = entry.releaseCalendarLoader().load(force = true) ?: return Result.success()
+        val due = releasesDueToday(loaded.entries, prefs.calendarManual, LocalDate.now(), ZoneId.systemDefault())
+        val store = entry.recordingStore()
+        due.forEach { e ->
+            val key = releaseNotifyKey(e)
+            if (store.wasNotified(key)) return@forEach
+            val text = if (e.isMovie) "Estreia hoje: ${e.title}" else "${e.title} — ${e.seLabel} estreia hoje"
+            val intent = Intent(ctx, MainActivity::class.java).apply {
+                putExtra(WatchNextSync.EXTRA_TMDB_ID, e.tmdbId)
+                putExtra(WatchNextSync.EXTRA_TYPE, if (e.isMovie) "MOVIE" else "SERIES")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            }
+            val contentIntent = PendingIntent.getActivity(
+                ctx, key.hashCode(), intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            LocalNotifications.notify(
+                ctx, LocalNotifications.CHANNEL_REMINDERS,
+                key.hashCode(), "Lançamento de hoje", text, contentIntent,
+            )
+            store.markNotified(key)
+        }
+        return Result.success()
+    }
+}
+
+/** Singletons do grafo Hilt que o worker do calendário precisa fora de um componente Hilt. */
+@EntryPoint
+@InstallIn(SingletonComponent::class)
+interface ReleaseCalendarEntryPoint {
+    fun prefs(): PlatformPrefs
+    fun releaseCalendarLoader(): ReleaseCalendarLoader
+    fun recordingStore(): RecordingStore
 }
