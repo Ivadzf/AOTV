@@ -132,7 +132,7 @@ jobs:
           retention-days: 14
           if-no-files-found: ignore
 
-           - name: Decodificar keystore de release — só quando pedido ao rodar manualmente
+      - name: Decodificar keystore de release — só quando pedido ao rodar manualmente
         if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.release_check }}
         run: |
           echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > app/release.keystore
