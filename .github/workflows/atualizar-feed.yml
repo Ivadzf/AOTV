@@ -103,7 +103,12 @@ jobs:
         if: steps.tag.outputs.tag != '' && steps.emdia.outputs.stale != 'false'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 main-src/scripts/atualizar-feed.py "${{ steps.tag.outputs.tag }}" "tag-src/app/build.gradle.kts"
+        # Roda DENTRO de main-src (o script lê/escreve updates.json relativo ao
+        # cwd): o caminho do script é scripts/… e o gradle da TAG é ../tag-src/…
+        # — v1.47.3: antes estava main-src/scripts/… + tag-src/… com
+        # working-directory main-src, os dois caminhos dobravam e o passo não
+        # achava nada.
+        run: python3 scripts/atualizar-feed.py "${{ steps.tag.outputs.tag }}" "../tag-src/app/build.gradle.kts"
         working-directory: main-src
 
       - name: Commit e push
