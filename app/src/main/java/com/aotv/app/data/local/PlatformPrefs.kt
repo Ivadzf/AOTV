@@ -3887,7 +3887,11 @@ class PlatformPrefs @Inject constructor(
     /** Configurações de todos os plugins (id -> mapa chave/valor, do onSettings()). */
     var pluginSettingsMap: Map<String, Map<String, Any?>>
         get() = runCatching {
-            val o = org.json.JSONObject(prefs.getString(KEY_PLUGIN_SETTINGS, null) ?: "{}")
+            // Segredo cifrado em repouso (Lote 19): decifra na leitura — o
+            // restore grava via writeRawGlobalPref, que cifra. O legado em
+            // texto puro volta como está (o decrypt não mexe no sem prefixo).
+            val raw = prefs.getString(KEY_PLUGIN_SETTINGS, null) ?: "{}"
+            val o = org.json.JSONObject(SecureStore.decrypt(raw) ?: "{}")
             o.keys().asSequence().associateWith { id ->
                 val inner = o.optJSONObject(id) ?: org.json.JSONObject()
                 inner.keys().asSequence().associateWith { k -> inner.opt(k) as Any? }
@@ -3908,7 +3912,7 @@ class PlatformPrefs @Inject constructor(
                 }
                 o.put(id, inner)
             }
-            prefs.edit().putString(KEY_PLUGIN_SETTINGS, o.toString()).apply()
+            prefs.edit().putString(KEY_PLUGIN_SETTINGS, SecureStore.encryptIfPlain(o.toString())).apply()
         }
 
     /** Configurações de um plugin (vazio = usar os padrões do onSettings()). */

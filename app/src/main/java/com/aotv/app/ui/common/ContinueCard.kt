@@ -102,13 +102,15 @@ fun ContinueCard(
     // com scrim p/ legibilidade — em vez de só translúcido. Abaixo do Android 12
     // ou sem arte, fica o vidro fosco de antes.
     val blurEffect = rememberPanelBlurEffect(14f)
-    Row(
+    // O fundo desfocado é IRMÃO da Row (filho do Box de tamanho fixo): como
+    // filho primeiro de uma Row ele media com a largura máxima e a consumia
+    // inteira — a miniatura e o texto ficavam sem espaço e o clip cortava.
+    Box(
         Modifier.width(width).height(height).clip(shape)
             .background(if (realBlur) Color.Transparent else frostedColor(frosted, BackgroundCard))
             .border(if (focused) 2.dp else 1.dp, if (focused) Color.White else Border, shape)
             .onFocusChanged { focused = it.isFocused }
             .combinedClickable(role = Role.Button, onClick = onClick, onLongClick = onLongClick),
-        verticalAlignment = Alignment.CenterVertically,
     ) {
         if (realBlur && image.isNotBlank()) {
             Box(Modifier.fillMaxSize()) {
@@ -120,6 +122,10 @@ fun ContinueCard(
                 Box(Modifier.matchParentSize().background(BackgroundCard.copy(alpha = 0.55f)))
             }
         }
+        Row(
+            Modifier.fillMaxSize(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
         // Miniatura: still do episódio (série) ou backdrop/pôster (filme).
         AsyncImage(
             image, null,
@@ -160,6 +166,7 @@ fun ContinueCard(
                 pctText, color = TextSecondary, fontSize = 11.sp, lineHeight = 14.sp,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
+        }
         }
     }
 }
