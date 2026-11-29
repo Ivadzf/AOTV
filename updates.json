@@ -2,18 +2,32 @@
   "latest": {
     "assets": {
       "universal": {
-        "sha256": "67657759e8231d0ed33b463dc252528e88b6f5b82f21d2355838662c195daba9",
-        "size": 123543020,
-        "url": "https://github.com/Ivadzf/AOTV/releases/download/v1.46.0/AOTV-v1.46.0.apk"
+        "sha256": "1d20bae8604c4b842c07ab41b03e52f5045ed0a4d3150698483611a782cb2b26",
+        "size": 123735812,
+        "url": "https://github.com/Ivadzf/AOTV/releases/download/v1.47.2/AOTV-v1.47.2.apk"
       }
     },
-    "changelog": "v1.46.0 — Lote 1: perfis independentes (addons, plugins e debrid por perfil, com herança do perfil principal), importar todos os perfis do Nuvio de uma vez, download em lote de vários episódios ou da temporada inteira, download inteligente (baixa os próximos episódios e apaga ao assistir, desligado por padrão), correções vindas do JOTV 1.0.23 e correção do BestCine (os canais de TV viraram VIP: o app agora avisa quando a lista vem vazia e quando uma fileira ligada não carrega mais). Obs.: o download inteligente dispara ao marcar o episódio como assistido no diálogo; a temporada inteira baixa episódio a episódio ao abrir a folha de fontes de cada um.",
-    "published_at": "2026-11-26T13:07:46Z",
-    "tag": "v1.46.0",
-    "version": "1.46.0",
-    "versionCode": 85
+    "changelog": "v1.47.2 — segurança, atualizador e Watch Party:\n\n- Perfis independentes: cada perfil com seus próprios addons, plugins e debrid (v1.46.0)\n- Importar todos os perfis do Nuvio de uma vez (v1.46.0)\n- Download em lote e download inteligente (só baixa ao marcar como assistido) (v1.46.0)\n- Correção do crash ao abrir perfil e da duplicação de perfis na importação (v1.46.1)\n- Pesquisa por addon, addons no Ao vivo, medidor de quadros, Hero sem o Continuar assistindo, aba Esportes estilo Nuvio+IPTV e tema \"Vidro\" (v1.47.0)\n- Foto do perfil do Nuvio, episódios maiores, prévia do seek sem travar a tela, brilho restaurado ao sair do player (v1.47.1)\n- Segurança: PIN de 6 dígitos com bloqueio nos servidores da rede local, proteção contra ZIP malicioso e TLS do proxy Kodi restrito (v1.47.2)\n- Atualizador: escolhe o APK certo pela ABI do aparelho, não mistura parcial de outra release e confere o SHA-256 quando o feed traz o hash\n- Watch Party: cada peer tem um segredo próprio — ninguém fala como outro aparelho na sala\n- Feed de atualização automático a cada release\n\nAvisos: o herói da TV ainda toca o trailer sozinho (residual conhecido). Nada de ffmpeg neste lote.\n\nSHA-256: 1d20bae8604c4b842c07ab41b03e52f5045ed0a4d3150698483611a782cb2b26\n",
+    "published_at": "2026-11-29T12:44:19Z",
+    "tag": "v1.47.2",
+    "version": "1.47.2",
+    "versionCode": 89
   },
   "versions": [
+    {
+      "assets": {
+        "universal": {
+          "sha256": "1d20bae8604c4b842c07ab41b03e52f5045ed0a4d3150698483611a782cb2b26",
+          "size": 123735812,
+          "url": "https://github.com/Ivadzf/AOTV/releases/download/v1.47.2/AOTV-v1.47.2.apk"
+        }
+      },
+      "changelog": "v1.47.2 — segurança, atualizador e Watch Party:\n\n- Perfis independentes: cada perfil com seus próprios addons, plugins e debrid (v1.46.0)\n- Importar todos os perfis do Nuvio de uma vez (v1.46.0)\n- Download em lote e download inteligente (só baixa ao marcar como assistido) (v1.46.0)\n- Correção do crash ao abrir perfil e da duplicação de perfis na importação (v1.46.1)\n- Pesquisa por addon, addons no Ao vivo, medidor de quadros, Hero sem o Continuar assistindo, aba Esportes estilo Nuvio+IPTV e tema \"Vidro\" (v1.47.0)\n- Foto do perfil do Nuvio, episódios maiores, prévia do seek sem travar a tela, brilho restaurado ao sair do player (v1.47.1)\n- Segurança: PIN de 6 dígitos com bloqueio nos servidores da rede local, proteção contra ZIP malicioso e TLS do proxy Kodi restrito (v1.47.2)\n- Atualizador: escolhe o APK certo pela ABI do aparelho, não mistura parcial de outra release e confere o SHA-256 quando o feed traz o hash\n- Watch Party: cada peer tem um segredo próprio — ninguém fala como outro aparelho na sala\n- Feed de atualização automático a cada release\n\nAvisos: o herói da TV ainda toca o trailer sozinho (residual conhecido). Nada de ffmpeg neste lote.\n\nSHA-256: 1d20bae8604c4b842c07ab41b03e52f5045ed0a4d3150698483611a782cb2b26\n",
+      "published_at": "2026-11-29T12:44:19Z",
+      "tag": "v1.47.2",
+      "version": "1.47.2",
+      "versionCode": 89
+    },
     {
       "assets": {
         "universal": {
