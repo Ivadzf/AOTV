@@ -89,11 +89,14 @@ class MovieDetailViewModel @Inject constructor(
     /** Trakt configurado p/ a nota dos episódios (só o Client ID — sem login). A tela avisa quando falta. */
     val traktConfigured: Boolean get() = episodeRatings.traktConfigured
 
-    /** Aplica [apply] no UiState depois de 300 ms sem outra chamada (cancela a anterior). */
+    /** Aplica [apply] no UiState depois de 800 ms sem outra chamada (cancela a anterior).
+     * Teste da v1.47.1: 300 ms deixava a folha de fontes re-derivando a cada
+     * resposta de addon — com a derivação fora da Main (Lote v1.47.2), o
+     * debounce maior agrupa as respostas que chegam em rajada. */
     private fun updateStreamsDebounced(apply: (UiState) -> UiState) {
         streamDebounceJob?.cancel()
         streamDebounceJob = viewModelScope.launch {
-            delay(300)
+            delay(800)
             _uiState.update(apply)
         }
     }

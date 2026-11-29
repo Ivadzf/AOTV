@@ -12,18 +12,35 @@
 # publicada for mais antiga que o `latest` atual, o `latest` fica como está
 # (só a entrada em `versions` muda). A release precisa de ao menos um asset
 # .apk, senão o job falha de propósito.
+#
+# REDES DE SEGURANÇA (v1.47.3): o GitHub tem um bug antigo em que release
+# SALVA COMO RASCUNHO e publicada depois NÃO dispara o `release: published`
+# (o webhook chega, mas o workflow não roda — foi o que aconteceu com a
+# v1.47.2, que precisou ser atualizada à mão). Por isso o feed também se
+# reconcilia sozinho: a cada 6 h confere se o `latest` do updates.json é o da
+# última release publicada e só mexe quando não é (nada de baixar APK de
+# novo quando já está em dia). O workflow_dispatch força uma tag à mão
+# (Actions → Atualizar feed de atualizações → Run workflow).
 
 name: Atualizar feed de atualizações
 
 "on":
   release:
     types: [published]
+  schedule:
+    - cron: "23 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag da release (vazio = última publicada)"
+        required: false
+        default: ""
 
 permissions:
   contents: write
 
 concurrency:
-  group: feed-${{ github.event.release.tag_name }}
+  group: feed-${{ github.event.release.tag_name || 'main' }}
   cancel-in-progress: false
 
 jobs:
@@ -31,33 +48,74 @@ jobs:
     name: updates.json a partir da release
     runs-on: ubuntu-latest
     steps:
-      # Dois checkouts: a TAG (fonte da versão — build.gradle.kts de como o APK
-      # foi compilado) e a main (onde o feed é commitado).
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.release.tag_name }}
-          path: tag-src
-
       - uses: actions/checkout@v4
         with:
           path: main-src
 
+      # Tag alvo: a do evento da release, o input do dispatch, ou a última
+      # release publicada (reconciliação agendada).
+      - name: Resolver a tag da release
+        id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_INPUT: ${{ inputs.tag }}
+          TAG_EVENTO: ${{ github.event.release.tag_name }}
+        run: |
+          if [ -n "$TAG_EVENTO" ]; then
+            TAG="$TAG_EVENTO"
+          elif [ -n "$TAG_INPUT" ]; then
+            TAG="$TAG_INPUT"
+          else
+            TAG="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>/dev/null || true)"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      # No agendado: se o feed já aponta pra essa release, encerra sem
+      # baixar APK nem commitar (a conferência é só do campo tag).
+      - name: O feed já está em dia? (só p/ o agendado)
+        id: emdia
+        if: github.event_name == 'schedule'
+        run: |
+          ATUAL="$(python3 -c "import json;print(json.load(open('main-src/updates.json'))['latest']['tag'])")"
+          if [ "$ATUAL" = "${{ steps.tag.outputs.tag }}" ]; then
+            echo "Feed já aponta $ATUAL — em dia."
+            echo "stale=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Feed em $ATUAL, release atual ${{ steps.tag.outputs.tag }} — atualizando."
+            echo "stale=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Dois checkouts: a TAG (fonte da versão — build.gradle.kts de como o
+      # APK foi compilado) e a main (onde o feed é commitado).
+      - uses: actions/checkout@v4
+        if: steps.tag.outputs.tag != '' && steps.emdia.outputs.stale != 'false'
+        with:
+          ref: ${{ steps.tag.outputs.tag }}
+          path: tag-src
+
       - name: Python 3.11
+        if: steps.tag.outputs.tag != '' && steps.emdia.outputs.stale != 'false'
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
 
-      - name: Gravar a release nova no feed
+      - name: Gravar a release no feed
+        if: steps.tag.outputs.tag != '' && steps.emdia.outputs.stale != 'false'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 main-src/scripts/atualizar-feed.py "${{ github.event.release.tag_name }}" "tag-src/app/build.gradle.kts"
+        run: python3 main-src/scripts/atualizar-feed.py "${{ steps.tag.outputs.tag }}" "tag-src/app/build.gradle.kts"
         working-directory: main-src
 
       - name: Commit e push
+        if: steps.tag.outputs.tag != '' && steps.emdia.outputs.stale != 'false'
         working-directory: main-src
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add updates.json
-          git diff --cached --quiet || git commit -m "updates.json: release ${{ github.event.release.tag_name }}"
-          git push
+          if git diff --cached --quiet; then
+            echo "Feed já estava em dia — nada a commitar."
+          else
+            git commit -m "updates.json: release ${{ steps.tag.outputs.tag }}"
+            git push
+          fi

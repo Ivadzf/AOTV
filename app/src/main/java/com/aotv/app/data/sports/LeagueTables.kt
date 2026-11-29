@@ -750,6 +750,27 @@ fun leagueChannels(league: SportsLeague, channels: List<LiveChannel>): List<Live
     }
 }
 
+/**
+ * Prioridade da emissora na hora de escolher o canal do jogo (Lote v1.47.2
+ * item 5). O [SportsLeague.networkKeywords] já lista as emissoras na ordem
+ * que costuma passar o jogo da liga (bra1: premiere → sportv → globo →
+ * record → cazetv → amazon → prime video → band). Antes, [leagueChannels]
+ * filtrava mantendo a ordem da playlist do usuário e o resolveChannel pegava
+ * o primeiro — a Band ganhava do Premiere só por vir antes na lista do
+ * usuário (Fluminense x Cruzeiro abriu 2x na Band com 42 canais Premiere).
+ * Menor valor = mais prioridade; quem casa com uma emissora mais cedo na
+ * lista ganha; quem só casa com o nome da liga (nenhuma keyword) fica no fim.
+ */
+fun networkPriority(league: SportsLeague, channel: LiveChannel): Int {
+    val hay = normalizeSportsName(channel.name + " " + channel.group)
+    var best = Int.MAX_VALUE
+    league.networkKeywords.forEachIndexed { i, kw ->
+        val k = normalizeSportsName(kw)
+        if (k.isNotBlank() && k in hay) best = minOf(best, i)
+    }
+    return best
+}
+
 /** Construtores de URL + parsers puros da ESPN (sem rede — testáveis por marcadores). */
 object EspnSportsApi {
     private const val API_ROOT = "https://site.api.espn.com/apis/site/v2/sports"

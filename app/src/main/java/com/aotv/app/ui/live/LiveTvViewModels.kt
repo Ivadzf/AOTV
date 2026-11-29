@@ -17,6 +17,7 @@ import com.aotv.app.data.remote.AddonTvCatalogLoader
 import com.aotv.app.data.remote.AddonTvCatalogs
 import com.aotv.app.data.remote.AddonTvChannel
 import com.aotv.app.data.remote.AddonTvDiag
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -26,6 +27,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -213,7 +215,7 @@ class LiveTvViewModel @Inject constructor(
                 )
             },
         )
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), View())
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), View())
 
     init {
         viewModelScope.launch { repo.refreshIfStale() }
@@ -320,10 +322,22 @@ class LiveTvViewModel @Inject constructor(
         if (addonTv.value.resolvingId != null) return
         addonTv.update { it.copy(resolvingId = channelId, resolveError = null) }
         viewModelScope.launch {
-            val url = tvCatalogs.resolveStreamUrl(ref.base, ref.metaId, ref.type)
+            // Lote v1.47.2 item 4: leva TODOS os streams http (o 1º toca; os
+            // outros viram alternativa quando ele dá erro) e os proxyHeaders do
+            // addon (Referer/User-Agent que o host exige — o Nuvio aplica e o
+            // AOTV não, por isso o live por addon dava erro de fonte).
+            val streams = tvCatalogs.resolveStreams(ref.base, ref.metaId, ref.type)
             val channel = addonTv.value.channels.firstOrNull { it.id == channelId }
-            if (url != null && channel != null) {
-                repo.registerAddonChannel(channel.copy(url = url))
+            if (streams.isNotEmpty() && channel != null) {
+                val first = streams.first()
+                repo.registerAddonChannel(
+                    channel.copy(
+                        url = first.url,
+                        headers = channel.headers + first.proxyHeaders,
+                        altUrls = streams.drop(1).map { it.url },
+                        altHeaders = streams.drop(1).map { channel.headers + it.proxyHeaders },
+                    ),
+                )
                 addonTv.update { it.copy(resolvingId = null) }
                 onReady(channelId)
             } else {
@@ -792,7 +806,7 @@ class OnDemandViewModel @Inject constructor(
             error = d.error,
             detail = det,
         )
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), View())
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), View())
 
     init { load() }
 

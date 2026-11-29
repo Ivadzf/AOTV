@@ -51,6 +51,7 @@ import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -110,6 +111,9 @@ fun LivePlayerScreen(
     var failed by remember { mutableStateOf(false) }
     var buffering by remember { mutableStateOf(true) }
     var retries by remember { mutableIntStateOf(0) }
+    // Lote v1.47.2 item 4: alternativa de stream do addon em uso (0 = URL principal;
+    // 1… = índice em LiveChannel.altUrls já tentado pelo retry).
+    var altTried by remember { mutableIntStateOf(0) }
     // Lote 8 (v1.18.0): canal reserva em uso (1 tentativa), detalhe do erro
     // real do player, seletor de faixa de áudio e a quem a faixa lembrada
     // já foi aplicada nesta sessão.
@@ -153,11 +157,26 @@ fun LivePlayerScreen(
     var prevLiveColorState by remember { mutableStateOf(liveColorState) }
 
     val activity = context as? android.app.Activity
+    // Lote v1.47.2 item 3: a live tem LoadControl próprio. A TV ao vivo
+    // depende de vazão contínua e o padrão do ExoPlayer esvazia em segundos
+    // quando a rede oscila (imagem congela sem spinner e o áudio para —
+    // o teste da v1.47.1). Buffer maior p/ live (30–60 s) e rebuffer mais
+    // tolerante; a pref `pref_player_buffer` continua NÃO valendo aqui
+    // (Lote 5 item 1, v1.14.0) — o ajuste dela segue só p/ filmes e episódios.
     val player = remember {
-        // Buffer da pref `pref_player_buffer` NÃO vale aqui (Lote 5 item 1,
-        // v1.14.0): a TV ao vivo tem o próprio player, sem LoadControl
-        // configurado — o ajuste só vale p/ filmes e episódios.
-        ExoPlayer.Builder(context).build().apply { playWhenReady = true }
+        ExoPlayer.Builder(context)
+            .setLoadControl(
+                DefaultLoadControl.Builder()
+                    .setBufferDurationsMs(
+                        /* minBufferMs = */ 30_000,
+                        /* maxBufferMs = */ 60_000,
+                        /* bufferForPlaybackMs = */ 4_000,
+                        /* bufferForPlaybackAfterRebufferMs = */ 8_000,
+                    )
+                    .setPrioritizeTimeOverSizeThresholds(true)
+                    .build(),
+            )
+            .build().apply { playWhenReady = true }
     }
     // Duração do programa p/ o slider de catch-up (o player ainda não sabe: usa o programa).
     val durationMs = player.duration.takeIf { it > 0 } ?: catchupDurationMs
@@ -280,11 +299,22 @@ fun LivePlayerScreen(
         prevLiveColorState = liveColorState
     }
 
+    // Lido dentro do listener (criado 1x): ENDED só é erro na live, não no catch-up.
+    val latestInCatchup by rememberUpdatedState(inCatchup)
     DisposableEffect(player) {
         val l = object : Player.Listener {
             override fun onPlaybackStateChanged(state: Int) {
                 buffering = state == Player.STATE_BUFFERING
                 if (state == Player.STATE_READY) { failed = false; retries = 0; applySavedAudioIfNeeded() }
+                // Lote v1.47.2 item 3: ENDED na live não é fim de verdade — a
+                // fonte cortou a vazão e o buffer esvaziou (o teste mostrou a
+                // imagem voltando sozinha em ~1 min). Trata como erro p/ entrar
+                // na retomada em vez de preto sem explicação. No catch-up,
+                // ENDED é o fim real do programa.
+                if (state == Player.STATE_ENDED && !latestInCatchup) {
+                    failed = true
+                    failDetail = "A transmissão terminou na fonte (queda de vazão do stream ao vivo)"
+                }
             }
             override fun onPlayerError(error: PlaybackException) {
                 failed = true
@@ -301,21 +331,26 @@ fun LivePlayerScreen(
         failDetail = null
         buffering = true
         audioAppliedFor = null
+        // Lote v1.47.2 item 4: depois de falhar, o retry avança altTried e toca
+        // o próximo stream que o addon trouxe, com os cabeçalhos dele (os da
+        // lista + proxyHeaders do addon).
+        val liveUrl = if (altTried in 1..c.altUrls.size) c.altUrls[altTried - 1] else c.url
+        val liveHeaders = if (altTried in 1..c.altUrls.size) c.altHeaders.getOrNull(altTried - 1) ?: c.headers else c.headers
         // Catch-up: resolve a URL da gravação; sem ela, toca o ao vivo e avisa.
         val targetUrl = if (inCatchup) {
             val resolved = viewModel.getCatchupUrl(c, catchupStart, catchupStop)
             if (resolved == null) {
                 showCatchupUnavailable = true
-                c.url
+                liveUrl
             } else resolved
-        } else c.url
+        } else liveUrl
         // Medição de streaming em dados móveis (Lote 18 item 7, v1.28.0):
         // mesmo medidor do player de filmes (ver StreamingDataMeter).
         val http = com.aotv.app.data.local.StreamingDataMeter(context.applicationContext)
             .meteredFactory(
                 OkHttpDataSource.Factory(com.aotv.app.data.remote.AppDns.mediaClient)
-                    .setDefaultRequestProperties(c.headers)
-                    .setUserAgent(c.headers["User-Agent"] ?: "Mozilla/5.0 (Linux; Android) AOTV"),
+                    .setDefaultRequestProperties(liveHeaders)
+                    .setUserAgent(liveHeaders["User-Agent"] ?: "Mozilla/5.0 (Linux; Android) AOTV"),
             )
         val item = MediaItem.Builder().setUri(targetUrl).apply {
             val path = targetUrl.substringBefore('?').lowercase()
@@ -379,13 +414,17 @@ fun LivePlayerScreen(
     // controles escondidos; sem placar no texto, sem chip na tela.
     val pinned = channel?.let { viewModel.pinnedScore(it.id, now) }
 
-    LaunchedEffect(channel?.id) { channel?.let { play(it) } }
+    LaunchedEffect(channel?.id) { altTried = 0; channel?.let { play(it) } }
     // Canal caiu. Tenta de novo duas vezes; depois, com o canal reserva
     // ligado, tenta UMA vez outro canal com o mesmo nome de outra fonte
     // (Lote 8, v1.18.0); se ele também falhar, mostra o erro real.
     LaunchedEffect(failed) {
         if (!failed || channel == null) return@LaunchedEffect
-        if (retries < 2) {
+        // Lote v1.47.2 item 4: antes de repetir a mesma URL, tenta o próximo
+        // stream que o addon trouxe (o 1º acabou de dar erro).
+        if (altTried < channel.altUrls.size) {
+            delay(1_000); altTried++; play(channel)
+        } else if (retries < 2) {
             delay(2_500); retries++; play(channel)
         } else if (backupId == null && viewModel.backupEnabled) {
             val backup = viewModel.backupChannel(channel)
@@ -393,6 +432,35 @@ fun LivePlayerScreen(
                 backupId = backup.id
                 retries = 0
                 currentId = backup.id
+            }
+        }
+    }
+    // Lote v1.47.2 item 3: watchdog de trava. O congelamento silencioso
+    // (state READY, posição parada, sem spinner) não dispara nem buffering
+    // nem onPlayerError — só volta sozinho quando a fonte recupera a vazão.
+    // ~12 s sem avanço de posição re-prepara o player na borda ao vivo
+    // (voltar já era o que acontecia; agora é imediato). No catch-up não
+    // vale: posição parada e ENDED são legítimos lá.
+    var watchdogPos by remember { mutableLongStateOf(Long.MIN_VALUE) }
+    var watchdogStuck by remember { mutableIntStateOf(0) }
+    LaunchedEffect(player, inCatchup) {
+        if (inCatchup) return@LaunchedEffect
+        while (true) {
+            delay(4_000)
+            if (failed || player.playbackState == Player.STATE_BUFFERING) continue
+            val pos = player.currentPosition
+            if (pos == watchdogPos) {
+                watchdogStuck++
+                if (watchdogStuck >= 3) {
+                    buffering = true
+                    player.seekToDefaultPosition()
+                    player.prepare()
+                    watchdogStuck = 0
+                    watchdogPos = Long.MIN_VALUE
+                }
+            } else {
+                watchdogStuck = 0
+                watchdogPos = pos
             }
         }
     }

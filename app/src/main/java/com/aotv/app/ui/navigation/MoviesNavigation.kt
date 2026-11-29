@@ -34,6 +34,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
 import androidx.compose.material.icons.filled.Home
@@ -1745,20 +1746,19 @@ private fun MoviesBottomBarItem(
     showWhatsNewDot: Boolean = false,
 ) {
     // Remodel v1.44.0 (Frente 3): itens maiores e mais confortáveis —
-    // 56dp de altura (antes 46dp), ícones/avatar de 24dp (antes 20dp),
-    // rótulos de 11sp (antes 9sp).
+    // 56dp de altura (antes 46dp), ícones/avatar de 24dp (antes 20dp).
+    // Lote v1.47.2 item 11: sem rótulo visível (a pílula ficava apertada) —
+    // o nome vira contentDescription do item, e o Icon fica sem o dele
+    // (para de anunciar duas vezes).
     Column(modifier.heightIn(min = 56.dp).clip(MaterialTheme.shapes.large)
         .background(if (selected) com.aotv.app.ui.theme.Accent else androidx.compose.ui.graphics.Color.Transparent)
-        .semantics { this.selected = selected }
+        .semantics { this.selected = selected; contentDescription = label }
         .clickable(role = androidx.compose.ui.semantics.Role.Tab, onClick = onClick)
         .padding(horizontal = 2.dp, vertical = 8.dp),
-        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
         val fg = if (selected) com.aotv.app.ui.theme.TextOnLight else com.aotv.app.ui.theme.TextSecondary
         if (profile != null) com.aotv.app.ui.settings.ProfileAvatar(profile, 24.dp, showDot = showWhatsNewDot)
-        else if (icon != null) Icon(icon, label, tint = fg, modifier = Modifier.size(24.dp))
-        Text(label, color = fg,
-            fontSize = 11.sp, lineHeight = 13.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
-            fontFamily = com.aotv.app.ui.theme.Inter, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+        else if (icon != null) Icon(icon, null, tint = fg, modifier = Modifier.size(24.dp))
     }
 }
 

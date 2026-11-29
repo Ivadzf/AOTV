@@ -275,7 +275,9 @@ fun RemoteTvScreen(
         }
         scope.launch {
             tvMsg = "Enviando \"${playing.title}\" p/ ${device.name}…"
-            val result = SendToTv.connectAndPlay(device, playing.sourceUrl, playing.title, playing.positionMs)
+            // Lote v1.47.2 item 17: o contexto liga o pinning do certificado do
+            // Chromecast (1ª conexão guarda o fingerprint; mudança = erro).
+            val result = SendToTv.connectAndPlay(device, playing.sourceUrl, playing.title, playing.positionMs, context.applicationContext)
             result.onSuccess { session ->
                 SendToTvSessionManager.set(session)
                 activeSession = session

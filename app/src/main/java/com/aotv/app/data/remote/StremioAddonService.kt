@@ -54,6 +54,10 @@ data class StremioStream(
     val releaseText: String = "",
     val fileName: String = "",
     val fileSize: Long = 0,
+    /** behaviorHints.proxyHeaders do addon (Referer/User-Agent que o host exige).
+     * Lote v1.47.2 item 4: antes nunca era lido e o live por addon dava erro
+     * de fonte — o Nuvio aplica esses cabeçalhos, agora o AOTV também. */
+    val proxyHeaders: Map<String, String> = emptyMap(),
 )
 
 private data class StremioStreamDto(
@@ -242,6 +246,7 @@ class StremioAddonService @Inject constructor(
                 hdr = hasHdr(full), dolbyVision = hasDolbyVision(full), atmos = hasAtmos(full), ptAudio = ptAudio(full),
                 releaseText = full, fileName = file.take(512),
                 fileSize = hint(s.behaviorHints, "videoSize")?.toLongOrNull()?.coerceAtLeast(0) ?: 0,
+                proxyHeaders = proxyHeadersOf(s.behaviorHints),
             )
         }.sortedByDescending { it.qualityRank } // 4K primeiro, depois 1080p, 720p…
     } }
@@ -250,6 +255,20 @@ class StremioAddonService @Inject constructor(
 
     private fun hint(hints: com.google.gson.JsonElement?, key: String): String? =
         hints?.takeIf { it.isJsonObject }?.asJsonObject?.get(key)?.takeIf { it.isJsonPrimitive }?.asString
+
+    /** behaviorHints.proxyHeaders do stream ({"Referer": …, "User-Agent": …}).
+     * Entrada estranha (não-string) não derruba as outras. */
+    private fun proxyHeadersOf(hints: com.google.gson.JsonElement?): Map<String, String> {
+        val obj = hints?.takeIf { it.isJsonObject }?.asJsonObject
+            ?.get("proxyHeaders")?.takeIf { it.isJsonObject }?.asJsonObject
+            ?: return emptyMap()
+        val out = LinkedHashMap<String, String>()
+        for (k in obj.keySet()) {
+            val v = obj.get(k)?.takeIf { it.isJsonPrimitive }?.asString ?: continue
+            if (k.isNotBlank() && v.isNotBlank()) out[k] = v
+        }
+        return out
+    }
 
     /**
      * GET do endpoint de stream. UMA repetição quando o host devolve 502/503/504, que é o

@@ -379,6 +379,10 @@ object SendToTvDiscovery {
             }
             val deadline = System.currentTimeMillis() + timeoutMs
             val instances = mutableMapOf<String, MdnsInstance>()
+            // Follow-up (Lote v1.47.2 item 13): instância nova descoberta →
+            // pergunta SRV/TXT/A dela (QTYPE ANY) porque tem responder que só
+            // manda o PTR e espera a pergunta dos detalhes.
+            val queried = mutableSetOf<String>()
             while (System.currentTimeMillis() < deadline) {
                 val buf = ByteArray(8192)
                 val packet = DatagramPacket(buf, buf.size)
@@ -388,6 +392,11 @@ object SendToTvDiscovery {
                     break
                 }
                 parseMdnsResponse(buf.copyOf(packet.length), instances)
+                for ((key, _) in instances) {
+                    if (!queried.add(key)) continue
+                    val q = buildMdnsQuery(key, 255)
+                    runCatching { socket.send(DatagramPacket(q, q.size, group, MDNS_PORT)) }
+                }
             }
             for ((_, inst) in instances) {
                 val ip = inst.ip ?: continue
@@ -428,7 +437,8 @@ object SendToTvDiscovery {
         var targetHost: String = "",
     )
 
-    private fun buildMdnsQuery(service: String): ByteArray {
+    /** Query mDNS p/ um nome ([qtype]: 12 = PTR p/ o serviço, 255 = ANY p/ os detalhes da instância). */
+    private fun buildMdnsQuery(service: String, qtype: Int = 12): ByteArray {
         val out = ByteArrayOutputStream()
         val data = DataOutputStream(out)
         data.writeShort(0) // ID
@@ -443,7 +453,7 @@ object SendToTvDiscovery {
             data.write(bytes)
         }
         data.writeByte(0)
-        data.writeShort(12) // QTYPE PTR
+        data.writeShort(qtype)
         data.writeShort(1) // QCLASS IN
         data.flush()
         return out.toByteArray()
@@ -454,13 +464,22 @@ object SendToTvDiscovery {
         fun u16(off: Int): Int = ((bytes[off].toInt() and 0xFF) shl 8) or (bytes[off + 1].toInt() and 0xFF)
         val qdCount = u16(4)
         val anCount = u16(6)
+        val nsCount = u16(8)
+        val arCount = u16(10)
         var off = 12
         // Pula as perguntas.
         repeat(qdCount) {
             val (_, next) = readMdnsName(bytes, off)
             off = next + 4
         }
-        repeat(anCount) {
+        // Lote v1.47.2 item 13: respostas mDNS padrão trazem SRV/TXT/A na
+        // seção ADICIONAL (ARCOUNT) — antes só a resposta (ANCOUNT) era lida,
+        // a instância ficava sem IP e a TV sumia da lista. Autoridade
+        // (NSCOUNT) e adicional (ARCOUNT) passam pelo MESMO when de registros.
+        // Os A podem chegar antes do SRV, então os IPs ficam num mapa por
+        // nome e são casados nos dois sentidos (A→SRV e SRV→A).
+        val ipsByName = mutableMapOf<String, String>()
+        repeat(anCount + nsCount + arCount) {
             if (off + 10 > bytes.size) return
             val (name, afterName) = readMdnsName(bytes, off)
             off = afterName
@@ -481,7 +500,7 @@ object SendToTvDiscovery {
                         val port = u16(rdataStart + 4)
                         val (target, _) = readMdnsName(bytes, rdataStart + 6)
                         val inst = instances[name]
-                        inst?.let { it.port = port; it.targetHost = target }
+                        inst?.let { it.port = port; it.targetHost = target; it.ip = it.ip ?: ipsByName[target] }
                     }
                 }
                 16 -> { // TXT: fn= (nome amigável), md= (modelo)
@@ -501,11 +520,12 @@ object SendToTvDiscovery {
                         fields["md"]?.takeIf { v -> v.isNotBlank() }?.let { v -> it.model = v }
                     }
                 }
-                1 -> { // A: IPv4 do alvo (o dono é o host alvo do SRV)
+                1 -> { // A: IPv4 do dono — o host alvo do SRV ou a própria instância.
                     if (rdataEnd - rdataStart >= 4) {
                         val ip = (0 until 4).joinToString(".") { (bytes[rdataStart + it].toInt() and 0xFF).toString() }
-                        val inst = instances.values.firstOrNull { it.targetHost == name }
-                        inst?.let { it.ip = ip }
+                        ipsByName[name] = ip
+                        instances.values.firstOrNull { it.targetHost == name }?.let { it.ip = ip }
+                        instances[name]?.let { it.ip = it.ip ?: ip }
                     }
                 }
             }
@@ -573,7 +593,12 @@ object DialClient {
  * p/ a conexão com o aparelho na LAN (porta 8009), nunca p/ HTTPS de
  * internet (que continua no OkHttp com o trust store do sistema).
  */
-class CastV2Client(private val host: String) : TvTransport {
+class CastV2Client(
+    private val host: String,
+    /** Prefs onde o fingerprint do certificado fica guardado (TOFU).
+     * null = sem pinning (comportamento antigo). */
+    private val pinStore: android.content.SharedPreferences? = null,
+) : TvTransport {
     private var socket: SSLSocket? = null
     private var out: java.io.OutputStream? = null
     private var readerThread: Thread? = null
@@ -594,6 +619,31 @@ class CastV2Client(private val host: String) : TvTransport {
         val sock = factory.createSocket(host, 8009) as SSLSocket
         sock.soTimeout = 10000
         sock.startHandshake()
+        // Lote v1.47.2 item 17: pinning do certificado na 1ª conexão (TOFU).
+        // O trust-all continua precisando p/ ABRIR (o certificado do
+        // Chromecast é autoassinado), mas o fingerprint SHA-256 fica guardado
+        // e as conexões seguintes exigem o MESMO certificado — um MITM na
+        // rede que apresente outro certificado é rejeitado aqui.
+        pinStore?.let { store ->
+            val fp = (sock.session.peerCertificates.firstOrNull() as? X509Certificate)?.let { cert ->
+                java.security.MessageDigest.getInstance("SHA-256").digest(cert.encoded)
+                    .joinToString("") { "%02x".format(it) }
+            }.orEmpty()
+            if (fp.isNotBlank()) {
+                val key = "cast_pin_$host"
+                val saved = store.getString(key, null)
+                when {
+                    saved == null -> store.edit().putString(key, fp).apply()
+                    saved != fp -> {
+                        runCatching { sock.close() }
+                        throw IllegalStateException(
+                            "O certificado da TV em $host mudou desde a 1ª conexão (possível interceptação na rede). " +
+                                "Se você restaurou ou trocou o aparelho, limpe os dados do AOTV p/ aceitar o novo.",
+                        )
+                    }
+                }
+            }
+        }
         socket = sock
         out = sock.getOutputStream()
         readerThread = Thread({ readLoop(sock) }, "aotv-castv2").apply { isDaemon = true; start() }
@@ -891,6 +941,9 @@ object SendToTv {
         url: String,
         title: String,
         positionMs: Long = 0,
+        /** Contexto da aplicação (opcional): p/ guardar o pin do certificado do
+         * Chromecast (Lote v1.47.2 item 17). null = sem pinning. */
+        appContext: Context? = null,
     ): Result<SendToTvSession> = withContext(Dispatchers.IO) {
         runCatching {
             if (!device.videoSupported) {
@@ -900,7 +953,10 @@ object SendToTv {
                 TvTargetKind.CHROMECAST -> {
                     val dialBase = device.dialBaseUrl.ifBlank { "http://${device.host}:8008" }
                     DialClient.launchApp(dialBase, "CC1AD845").getOrThrow()
-                    CastV2Client(device.host)
+                    CastV2Client(
+                        device.host,
+                        appContext?.getSharedPreferences("aotv_cast_pins", Context.MODE_PRIVATE),
+                    )
                 }
                 TvTargetKind.DLNA -> {
                     if (device.avTransportUrl.isBlank()) {
