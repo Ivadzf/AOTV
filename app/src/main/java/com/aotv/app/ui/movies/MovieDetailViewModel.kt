@@ -1,7 +1,9 @@
 package com.aotv.app.ui.movies
 
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import dagger.hilt.android.qualifiers.ApplicationContext
 import com.aotv.app.data.kodi.KodiAddonStore
 import com.aotv.app.data.local.PlatformPrefs
 import com.aotv.app.data.ratings.EpisodeRatingsResolver
@@ -48,6 +50,7 @@ data class DetailSourceRating(val source: String, val score100: Int)
 
 @HiltViewModel
 class MovieDetailViewModel @Inject constructor(
+    @ApplicationContext private val appContext: Context,
     private val tmdb: TmdbApiService,
     private val prefs: PlatformPrefs,
     private val library: LibraryRepository,
@@ -1061,6 +1064,12 @@ class MovieDetailViewModel @Inject constructor(
         val key = "$type:$tmdbId"
         if (prefs.isCalendarManual(key)) prefs.removeCalendarManual(key) else prefs.addCalendarManual(key)
         _releaseReminder.value = prefs.isCalendarManual(key)
+        // Lote v1.47.4: o vigia de 2º plano segue os avisos manuais — o
+        // 1º "Avisar" liga o trabalho periódico; tirar o último desliga.
+        com.aotv.app.data.recordings.WorkScheduler.syncReleaseCalendarWatch(
+            appContext,
+            prefs.calendarManual.isNotEmpty(),
+        )
     }
 
     /** 👍 neste título (tira o 👎 se houver). */

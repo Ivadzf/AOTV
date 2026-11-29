@@ -80,4 +80,28 @@ class ReleaseCalendarTest {
         assertFalse(e.isMovie)
         assertEquals("T2 E5 · estreia 10/11/2026", e.describe())
     }
+
+    @Test
+    fun `aviso do dia pega so lancamento de hoje com o toggle ligado`() {
+        val hoje = listOf(entry(13, 11), entry(13, 11, lastAired = true), entry(14, 11), entry(13, 11, movie = true))
+            .map { it.copy(tmdbId = if (it.isMovie) 7 else 1) }
+        val manual = setOf("SERIES:1", "MOVIE:7", "MOVIE:999")
+        val due = releasesDueToday(hoje, manual, LocalDate.of(2026, 11, 13), zone)
+        // "foi ao ar", dia seguinte e título sem o toggle ficam de fora; série e filme de hoje entram.
+        assertEquals(2, due.size)
+        assertTrue(due.any { !it.isMovie && it.season == 2 && it.episode == 5 })
+        assertTrue(due.any { it.isMovie && it.tmdbId == 7 })
+    }
+
+    @Test
+    fun `chaves do aviso distinguem titulo e dia`() {
+        val serie = entry(13, 11)
+        val filme = entry(13, 11, movie = true).copy(tmdbId = 7)
+        assertEquals("SERIES:1", manualReminderKey(serie))
+        assertEquals("MOVIE:7", manualReminderKey(filme))
+        assertEquals("rel:SERIES:1:2:5:2026-11-13", releaseNotifyKey(serie))
+        assertEquals("rel:MOVIE:7:0:0:2026-11-13", releaseNotifyKey(filme))
+        // Próximo episódio novo (data diferente) = chave diferente = avisa de novo.
+        assertTrue(releaseNotifyKey(serie) != releaseNotifyKey(serie.copy(airDate = "2026-11-20")))
+    }
 }

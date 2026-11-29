@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
@@ -54,8 +55,19 @@ object LocalNotifications {
         )
     }
 
-    /** Posta a notificação. Sem permissão, não faz nada (nunca trava a gravação). */
-    fun notify(context: Context, channelId: String, id: Int, title: String, text: String) {
+    /**
+     * Posta a notificação. Sem permissão, não faz nada (nunca trava a gravação).
+     * [contentIntent] (opcional): abre algo ao tocar — o calendário de
+     * lançamentos usa p/ abrir o detalhe do título (Lote v1.47.4).
+     */
+    fun notify(
+        context: Context,
+        channelId: String,
+        id: Int,
+        title: String,
+        text: String,
+        contentIntent: PendingIntent? = null,
+    ) {
         if (!hasPermission(context)) return
         ensureChannels(context)
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
@@ -66,6 +78,7 @@ object LocalNotifications {
             Notification.Builder(context)
         }.setContentTitle(title).setContentText(text)
             .setSmallIcon(android.R.drawable.ic_media_play)
+            .apply { if (contentIntent != null) setContentIntent(contentIntent) }
             .setAutoCancel(true).build()
         runCatching { manager.notify(id, notification) }
     }

@@ -37,6 +37,16 @@ class AotvApplication : Application(), ImageLoaderFactory {
         // abertura: se o sistema ainda não autorizou, fica pendente p/ a
         // tela da VPN (ver VpnAutoConnect).
         runCatching { com.aotv.app.data.vpn.VpnAutoConnect.maybeConnectOnOpen(this) }
+        // Lote v1.47.4: vigia do calendário de lançamentos — reajusta o
+        // trabalho periódico (6 h) conforme os avisos manuais do perfil
+        // ativo (ligado só quando há título com o toggle "Avisar" do
+        // detalhe). Sem travar a abertura.
+        runCatching {
+            com.aotv.app.data.recordings.WorkScheduler.syncReleaseCalendarWatch(
+                this,
+                com.aotv.app.data.local.PlatformPrefs(this).calendarManual.isNotEmpty(),
+            )
+        }
     }
 
     // ImageLoader afinado para TV box / aparelhos fracos (Android 9+):

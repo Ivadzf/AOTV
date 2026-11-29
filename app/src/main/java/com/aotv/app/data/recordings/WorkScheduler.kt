@@ -68,6 +68,12 @@ object WorkScheduler {
     /** Nome do trabalho periódico de fim de jogo / placar. */
     const val UNIQUE_GAME_SCORES = "aotv-game-scores"
 
+    /** Nome do trabalho periódico do calendário de lançamentos (Lote v1.47.4). */
+    const val UNIQUE_RELEASE_CALENDAR = "aotv-release-calendar"
+
+    /** Intervalo do calendário de lançamentos: 6 h (o mesmo TTL dos caches de data). */
+    const val RELEASE_CALENDAR_INTERVAL_HOURS = 6L
+
     /** Nome do trabalho único de download da atualização em 2º plano. */
     const val UNIQUE_UPDATE_DOWNLOAD = "aotv-update-download"
 
@@ -228,6 +234,32 @@ object WorkScheduler {
                 .addTag("aotv-game-scores")
                 .build()
             wm.enqueueUniquePeriodicWork(UNIQUE_GAME_SCORES, ExistingPeriodicWorkPolicy.KEEP, req)
+        }
+        true
+    }.getOrDefault(false)
+
+    /**
+     * Liga/desliga o vigia do calendário de lançamentos (Lote v1.47.4):
+     * trabalho periódico único (6 h, rede conectada) que revalida as datas
+     * no TMDB e avisa os lançamentos do dia. Ligado só quando há título com
+     * o toggle "Avisar" do detalhe (pref `calendar_manual_v1`) — sem pedido,
+     * sem trabalho. O worker em si também checa a pref e não faz nada sem
+     * pedido (defesa em 2 camadas, como o [GameScoreWorker]).
+     */
+    fun syncReleaseCalendarWatch(context: Context, enabled: Boolean): Boolean = runCatching {
+        val wm = WorkManager.getInstance(context.applicationContext)
+        if (!enabled) {
+            wm.cancelUniqueWork(UNIQUE_RELEASE_CALENDAR)
+        } else {
+            val req = PeriodicWorkRequestBuilder<ReleaseCalendarWorker>(
+                RELEASE_CALENDAR_INTERVAL_HOURS, TimeUnit.HOURS,
+            )
+                .setConstraints(
+                    Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build(),
+                )
+                .addTag("aotv-release-calendar")
+                .build()
+            wm.enqueueUniquePeriodicWork(UNIQUE_RELEASE_CALENDAR, ExistingPeriodicWorkPolicy.KEEP, req)
         }
         true
     }.getOrDefault(false)
