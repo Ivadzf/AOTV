@@ -1,6 +1,7 @@
 package com.aotv.app.data.remote
 
 import com.aotv.app.data.live.LiveChannel
+import com.aotv.app.data.live.LiveProgram
 import com.google.gson.JsonParser
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -135,6 +136,53 @@ object AddonTvCatalogs {
     }
 }
 
+/** Linha "14:30 - Jornal" (também "14h30 – Jornal") da descrição do meta do canal. */
+private val LINHA_EPG_DESC = Regex("(\\d{1,2})[:h](\\d{2})\\s*[-–—]\\s*(\\S.*)")
+
+/**
+ * Guia do canal de addon derivado do PRÓPRIO meta que o catálogo de TV já
+ * baixou (Lote v1.47.3 — EPG por meta de addon). Antes todo canal de addon
+ * aparecia como "Sem guia". Vale a regra do app de nunca inventar guia —
+ * entra só dado REAL:
+ * - o array videos[] do meta, com startTime E endTime (janela fechada);
+ * - as linhas "HH:MM - Título" da descrição, que têm hora de verdade: viram
+ *   programas de hoje (fuso [zone]), cada um acabando quando o próximo
+ *   começa; o ÚLTIMO, sem hora de fim, fica de fora — não há como saber
+ *   quando acaba.
+ * "AGORA: … / A SEGUIR: …" sem hora é aproximação de propósito — NÃO entra
+ * (nada de slot de 30 min inventado, como o JOTV faz).
+ * [now] em ms; vídeos e descrição nunca se misturam (o addon mandou um, vale um).
+ */
+fun epgFromMeta(
+    meta: AddonMeta,
+    now: Long = System.currentTimeMillis(),
+    zone: java.time.ZoneId = java.time.ZoneId.systemDefault(),
+): List<LiveProgram> {
+    if (meta.videos.isNotEmpty())
+        return meta.videos.sortedBy { it.start }
+            .filter { it.stop > it.start }
+            .map { LiveProgram(it.start, it.stop, it.title, it.description, it.image) }
+    if (meta.description.isBlank()) return emptyList()
+    val today = java.time.Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+    data class Slot(val startMs: Long, val title: String)
+    val slots = ArrayList<Slot>()
+    for (raw in meta.description.lines()) {
+        val m = LINHA_EPG_DESC.matchEntire(raw.trim()) ?: continue
+        val h = m.groupValues[1].toIntOrNull()?.takeIf { it in 0..23 } ?: continue
+        val min = m.groupValues[2].toIntOrNull()?.takeIf { it in 0..59 } ?: continue
+        val title = m.groupValues[3].trim()
+        if (title.isBlank()) continue
+        slots += Slot(today.atTime(h, min).atZone(zone).toInstant().toEpochMilli(), title)
+    }
+    slots.sortBy { it.startMs }
+    val out = ArrayList<LiveProgram>(slots.size)
+    for (i in slots.indices) {
+        val end = slots.getOrNull(i + 1)?.startMs ?: continue
+        if (end > slots[i].startMs) out += LiveProgram(slots[i].startMs, end, slots[i].title)
+    }
+    return out
+}
+
 /**
  * Loader dos catálogos de TV dos addons ligados (Lote 15, Bloco 2, v1.25.0;
  * Lote 16, v1.26.0: type "tv" ou "channel").
@@ -143,7 +191,8 @@ object AddonTvCatalogs {
  * type do catálogo) e resolve o stream do canal no toque
  * (/stream/{type}/{id}.json).
  * Um addon morto/lento não segura os outros (paralelo + timeout curto, sem
- * repetição). Canais de addon NÃO entram no guia/EPG — só o stream.
+ * repetição). EPG dos canais de addon: derivado do meta do canal ([epgFromMeta])
+ * quando ele traz programação — sem guia no meta, continua "Sem guia".
  */
 @Singleton
 class AddonTvCatalogLoader @Inject constructor(

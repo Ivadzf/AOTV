@@ -106,6 +106,20 @@ class LiveTvRepository @Inject constructor(
         synchronized(addonChannels) { addonChannels[channel.id] = channel }
     }
 
+    // Lote v1.47.3 — EPG dos canais de addon, derivado do meta do canal que o
+    // catálogo de TV já baixou (ver epgFromMeta em AddonTvCatalogs). Só em
+    // memória, separado do [State.epg]: o refreshEpg substitui o mapa das
+    // listas INTEIRO e não pode apagar o dos addons (ids "addon-tv:...").
+    private val addonEpg = LinkedHashMap<String, List<LiveProgram>>()
+
+    /** Guia dos canais de addon (mapa id → programas). Substitui o anterior. */
+    fun setAddonEpg(epg: Map<String, List<LiveProgram>>) {
+        synchronized(addonEpg) {
+            addonEpg.clear()
+            addonEpg.putAll(epg)
+        }
+    }
+
     /** Canais de addon registrados (com o stream resolvido). */
     fun addonChannels(): List<LiveChannel> =
         synchronized(addonChannels) { addonChannels.values.toList() }
@@ -700,7 +714,9 @@ class LiveTvRepository @Inject constructor(
     fun epgForChannel(channelId: String): List<LiveProgram> {
         // O Assign EPG já vale no download (ver refreshEpg): o guia
         // associado chega guardado sob o id deste canal. Aqui só desloca.
-        val base = _state.value.epg[channelId].orEmpty()
+        // Canal de addon (id "addon-tv:...") lê o guia derivado do meta.
+        val base = _state.value.epg[channelId]
+            ?: synchronized(addonEpg) { addonEpg[channelId] }.orEmpty()
         val shift = platformPrefs.liveEpgShift[channelId] ?: 0
         if (shift == 0) return base
         val delta = shift * 3_600_000L

@@ -29,6 +29,17 @@ data class AddonManifest(
     val catalogs: List<AddonCatalog> = emptyList(),
 )
 
+/** Vídeo/programação de um meta de canal de TV de addon (Lote v1.47.3 — EPG por meta).
+ * Só janela REAL startTime→endTime: sem as duas pontas, ou com stop ≤ start,
+ * o vídeo não vira programa do guia (regra do app de nunca inventar horário). */
+data class AddonMetaVideo(
+    val title: String,
+    val start: Long,
+    val stop: Long,
+    val description: String = "",
+    val image: String = "",
+)
+
 /** Item de um catálogo de addon, ainda com o id do Stremio (tt... ou tmdb:...). */
 data class AddonMeta(
     val id: String,
@@ -38,6 +49,8 @@ data class AddonMeta(
     val year: String,
     val description: String,
     val rating: Double,
+    /** Programação que o meta do canal de TV trouxe (vazio = sem guia no meta). */
+    val videos: List<AddonMetaVideo> = emptyList(),
 )
 
 /** Stream HTTP resolvido de um addon Stremio (toca direto no ExoPlayer). */
@@ -256,20 +269,6 @@ class StremioAddonService @Inject constructor(
     private fun hint(hints: com.google.gson.JsonElement?, key: String): String? =
         hints?.takeIf { it.isJsonObject }?.asJsonObject?.get(key)?.takeIf { it.isJsonPrimitive }?.asString
 
-    /** behaviorHints.proxyHeaders do stream ({"Referer": …, "User-Agent": …}).
-     * Entrada estranha (não-string) não derruba as outras. */
-    private fun proxyHeadersOf(hints: com.google.gson.JsonElement?): Map<String, String> {
-        val obj = hints?.takeIf { it.isJsonObject }?.asJsonObject
-            ?.get("proxyHeaders")?.takeIf { it.isJsonObject }?.asJsonObject
-            ?: return emptyMap()
-        val out = LinkedHashMap<String, String>()
-        for (k in obj.keySet()) {
-            val v = obj.get(k)?.takeIf { it.isJsonPrimitive }?.asString ?: continue
-            if (k.isNotBlank() && v.isNotBlank()) out[k] = v
-        }
-        return out
-    }
-
     /**
      * GET do endpoint de stream. UMA repetição quando o host devolve 502/503/504, que é o
      * cold start de hospedagem grátis (UnioFlix no baby-beamup responde 504 na 1ª chamada e
@@ -394,6 +393,7 @@ class StremioAddonService @Inject constructor(
                     year = str("releaseInfo").ifBlank { str("year") }.take(4),
                     description = str("description"),
                     rating = str("imdbRating").toDoubleOrNull() ?: 0.0,
+                    videos = videosOf(m),
                 )
             }
         }.getOrNull()
@@ -428,5 +428,61 @@ class StremioAddonService @Inject constructor(
 
     private companion object {
         const val COMMUNITY_CATALOG = "https://stremio-addons.net/api/addon_catalog/all/stremio-addons.net.json"
+    }
+}
+
+/** behaviorHints.proxyHeaders do stream. Formato documentado do Stremio aninha os headers
+ * da requisição em {"request": {"Referer": …, "User-Agent": …}} (o Nuvio lê o request);
+ * alguns addons mandam também o formato plano {"Referer": …} direto. Aceitamos os dois:
+ * começa pelas chaves planas e o objeto request entra por cima. Vale pra filmes, séries
+ * e ao vivo — sem isso o player pede a playlist sem Referer/Origin/UA e o host nega (403).
+ * Entrada estranha (não-string) não derruba as outras. Função de nível de arquivo p/ o teste JVM. */
+internal fun proxyHeadersOf(hints: com.google.gson.JsonElement?): Map<String, String> {
+    val obj = hints?.takeIf { it.isJsonObject }?.asJsonObject
+        ?.get("proxyHeaders")?.takeIf { it.isJsonObject }?.asJsonObject
+        ?: return emptyMap()
+    val out = LinkedHashMap<String, String>()
+    for (k in obj.keySet()) {
+        val v = obj.get(k)?.takeIf { it.isJsonPrimitive }?.asString ?: continue
+        if (k.isNotBlank() && v.isNotBlank()) out[k] = v
+    }
+    obj.get("request")?.takeIf { it.isJsonObject }?.asJsonObject?.let { req ->
+        for (k in req.keySet()) {
+            val v = req.get(k)?.takeIf { it.isJsonPrimitive }?.asString ?: continue
+            if (k.isNotBlank() && v.isNotBlank()) out[k] = v
+        }
+    }
+    return out
+}
+
+/** Epoch ms de startTime/endTime de um vídeo do meta: número em segundos ou ms,
+ * string numérica ou ISO-8601 ("2026-02-10T00:00:00Z", com offset também).
+ * null = não dá pra interpretar — e aí o vídeo não vira programa do guia. */
+private fun epochMsOf(el: com.google.gson.JsonElement?): Long? {
+    val p = el?.takeIf { it.isJsonPrimitive } ?: return null
+    val asNumber = if (p.isNumber) p.asDouble else p.asString.trim().toDoubleOrNull()
+    if (asNumber != null && asNumber.isFinite())
+        return if (asNumber > 1e12) asNumber.toLong() else (asNumber * 1000).toLong()
+    val t = p.asString.trim()
+    if (t.isBlank()) return null
+    return runCatching { java.time.OffsetDateTime.parse(t).toInstant().toEpochMilli() }.getOrNull()
+        ?: runCatching { java.time.Instant.parse(t).toEpochMilli() }.getOrNull()
+}
+
+/** Array videos[] de um meta de canal de TV. Só vira programa o vídeo com
+ * startTime E endTime reais (stop > start) e título; imagem só quando http. */
+private fun videosOf(m: com.google.gson.JsonObject): List<AddonMetaVideo> {
+    val arr = m.get("videos")?.takeIf { it.isJsonArray }?.asJsonArray ?: return emptyList()
+    return arr.mapNotNull { v ->
+        val o = v.takeIf { it.isJsonObject }?.asJsonObject ?: return@mapNotNull null
+        fun s(k: String) = o.get(k)?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+        val start = epochMsOf(o.get("startTime")) ?: return@mapNotNull null
+        val stop = epochMsOf(o.get("endTime")) ?: return@mapNotNull null
+        if (stop <= start) return@mapNotNull null
+        val title = s("name").ifBlank { s("title") }.trim()
+        if (title.isBlank()) return@mapNotNull null
+        val img = listOf("thumbnail", "icon", "poster")
+            .map { s(it) }.firstOrNull { it.startsWith("http", true) }.orEmpty()
+        AddonMetaVideo(title, start, stop, s("description").ifBlank { s("overview") }, img)
     }
 }
