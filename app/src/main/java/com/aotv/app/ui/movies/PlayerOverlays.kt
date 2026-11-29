@@ -281,13 +281,101 @@ internal fun NextEpisodeCard(isSeason: Boolean, line: String, countdown: Int, on
     }
 }
 
+/**
+ * Traduz o erro técnico do player p/ uma frase que diz o que aconteceu (Lote
+ * v1.47.2 item 8). [playerError] já traz o código do ExoPlayer + a causa raiz
+ * (ver shortPlayerError); o mapeamento casa por pedaço do texto — cobre os
+ * erros de rede/HTTP/formato e o do mpv. Segundo valor = o erro cru, p/ a
+ * folha mostrar como dado técnico.
+ */
+internal fun explainPlayerError(playerError: String?): Pair<String, String> {
+    val e = playerError.orEmpty()
+    val headline = when {
+        e.contains("PARSING_CONTAINER", true) || e.contains("CONTAINER_UNSUPPORTED", true) || e.contains("parsing", true) ->
+            "O link não levou a um vídeo: o servidor devolveu algo que o player não consegue abrir (página de erro, HTML ou formato não suportado)."
+        e.contains("TIMEOUT", true) || e.contains("esgotado", true) ->
+            "O servidor não respondeu a tempo (provavelmente sobrecarregado ou fora do ar)."
+        e.contains("403", true) || e.contains("404", true) || e.contains("HTTP_STATUS", true) || e.contains("expirad", true) ->
+            "O link expirou ou foi bloqueado pelo servidor. Links de addon costumam ter validade curta — tente outra fonte."
+        e.contains("SSL", true) || e.contains("TLS", true) || e.contains("certificate", true) ->
+            "Falha de segurança na conexão com o servidor (TLS/SSL)."
+        e.contains("UnknownHost", true) || e.contains("NETWORK", true) || e.contains("Connection", true) ->
+            "Não foi possível conectar ao servidor (sem internet ou servidor fora do ar)."
+        e.contains("Libmpv", true) || e.contains("mpv", true) ->
+            "O motor alternativo (mpv) não conseguiu abrir esta fonte."
+        e.isBlank() ->
+            "Nenhuma fonte conseguiu entregar o vídeo agora (rede, servidor ou todos os links fora do ar)."
+        else ->
+            "A reprodução falhou no servidor ou no formato do vídeo — os dados técnicos abaixo dizem o quê."
+    }
+    return headline to e
+}
+
+/**
+ * Folha "Por que falhou?" (Lote v1.47.2 item 8): explicação simples em cima
+ * e dados técnicos embaixo — fonte (nome do addon/servidor), código do
+ * ExoPlayer, host da URL (SEM query/token) e o erro completo.
+ */
+@Composable
+private fun WhyFailedSheet(
+    headline: String,
+    playerError: String?,
+    provider: String,
+    host: String,
+    onDismiss: () -> Unit,
+) {
+    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.86f)).clickable(onClick = onDismiss), contentAlignment = Alignment.Center) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp)
+                .clip(RoundedCornerShape(18.dp)).background(Color(0xF5141414)).border(1.dp, Border, RoundedCornerShape(18.dp))
+                .clickable(
+                    interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                    indication = null,
+                ) { }.padding(18.dp),
+        ) {
+            Text("Por que falhou?", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, fontFamily = Inter)
+            Text(headline, color = TextSecondary, fontSize = 15.sp, lineHeight = 20.sp)
+            // Dados técnicos (p/ reportar): sem token — o host vem sem query.
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 220.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color.White.copy(alpha = 0.08f))
+                    .verticalScroll(rememberScrollState())
+                    .padding(12.dp),
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (provider.isNotBlank()) TechLine("Fonte", provider)
+                    if (!playerError.isNullOrBlank()) {
+                        TechLine("Código do player", playerError.substringBefore(" — ").take(80))
+                        TechLine("Erro completo", playerError.take(400))
+                    }
+                    if (host.isNotBlank()) TechLine("Host", host)
+                }
+            }
+            com.aotv.app.ui.common.AotvButton("Entendi", onDismiss, tone = com.aotv.app.ui.common.ButtonTone.PRIMARY, compact = true)
+        }
+    }
+}
+
+/** Linha "rótulo: valor" dos dados técnicos da folha. */
+@Composable
+private fun TechLine(label: String, value: String) {
+    Text(label, color = TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.Bold, fontFamily = Inter)
+    Text(value, color = Color.White, fontSize = 12.sp, lineHeight = 16.sp)
+}
+
 /** Nenhuma fonte serviu (.pl-fail). O player volta ao detalhe sozinho —
  *  exceto no play Kodi (v1.2.7, `diag` não vazio), que fica na tela p/ o
  *  Davi ler o diagnóstico e voltar pelo botão "Voltar" — e, desde a v1.13.0,
  *  exceto quando há ação a oferecer ([onRetry]/[onChooseSource]): aí fica na
  *  tela até o usuário escolher, porque 2,5 s não dá tempo de ler e tocar.
  *  `playerError` é o erro do ExoPlayer (código + mensagem + causa raiz);
- *  `diag` é o diagnóstico do dispatch Kodi (resolveu= + http:). */
+ *  `diag` é o diagnóstico do dispatch Kodi (resolveu= + http:).
+ *  Lote v1.47.2 item 8: a tela agora também tem o botão "Por que falhou?". */
 @Composable
 internal fun SourceFailedOverlay(
     diag: String = "",
@@ -295,7 +383,12 @@ internal fun SourceFailedOverlay(
     onBack: (() -> Unit)? = null,
     onRetry: (() -> Unit)? = null,
     onChooseSource: (() -> Unit)? = null,
+    /** Nome curto da fonte que falhou ("FrostStream · Servidor Neon · Dublado"). */
+    whyProvider: String = "",
+    /** Host da URL que falhou, SEM query/token. */
+    whyHost: String = "",
 ) {
+    var showWhy by remember { mutableStateOf(false) }
     Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.86f)), contentAlignment = Alignment.Center) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -347,9 +440,16 @@ internal fun SourceFailedOverlay(
                     }
                 }
             }
+            // Lote v1.47.2 item 8: explicação honesta do erro (folha com frase
+            // simples + dados técnicos p/ reportar).
+            com.aotv.app.ui.common.AotvButton("Por que falhou?", { showWhy = true }, compact = true)
             if (onBack != null) {
                 com.aotv.app.ui.common.AotvButton("Voltar", onBack)
             }
         }
+    }
+    if (showWhy) {
+        val (headline, _) = explainPlayerError(playerError)
+        WhyFailedSheet(headline, playerError, whyProvider, whyHost, onDismiss = { showWhy = false })
     }
 }

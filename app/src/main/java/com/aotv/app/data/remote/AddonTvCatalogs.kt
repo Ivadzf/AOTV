@@ -180,16 +180,18 @@ class AddonTvCatalogLoader @Inject constructor(
         runCatching { stremio.catalogMetas(catalog.base, catalog.type, catalog.id, skip) }.getOrNull()
 
     /**
-     * Primeira URL http do stream do canal ({base}/stream/{type}/{metaId}.json),
-     * ou null quando o addon não trouxe stream direto. Magnet/torrent não
-     * conta: canal ao vivo toca por http (.m3u8) no player. [type] é o type
-     * do catálogo ("tv" ou "channel"); o padrão "tv" mantém o comportamento
+     * Streams http do canal ({base}/stream/{type}/{metaId}.json), na ordem do
+     * addon (melhor qualidade primeiro). Lote v1.47.2 item 4: antes só a
+     * primeira URL era usada e as demais descartadas — agora quem chama leva
+     * todas p/ ter alternativa quando a 1ª dá erro. Magnet/torrent não conta:
+     * canal ao vivo toca por http (.m3u8) no player. [type] é o type do
+     * catálogo ("tv" ou "channel"); o padrão "tv" mantém o comportamento
      * antigo de quem chama sem ele.
      */
-    suspend fun resolveStreamUrl(base: String, metaId: String, type: String = "tv"): String? {
-        if (base.isBlank() || metaId.isBlank()) return null
+    suspend fun resolveStreams(base: String, metaId: String, type: String = "tv"): List<com.aotv.app.data.remote.StremioStream> {
+        if (base.isBlank() || metaId.isBlank()) return emptyList()
         val streams = runCatching { stremio.getStreams(base, type.ifBlank { "tv" }, metaId) }.getOrDefault(emptyList())
-        return streams.firstOrNull { it.url.startsWith("http", true) }?.url
+        return streams.filter { it.url.startsWith("http", true) }
     }
 
     /** O que a leitura do manifest de um addon rendeu (null = não respondeu ou não é manifest). */

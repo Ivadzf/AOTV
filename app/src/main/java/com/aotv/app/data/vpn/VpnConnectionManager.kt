@@ -424,21 +424,37 @@ class VpnConnectionManager @Inject constructor(
     /**
      * Extrai `remote <host> <porta> <proto>` do .ovpn (p/ o [OpenVPNConfig];
      * o texto bruto continua sendo o que o motor recebe). Padrões:
-     * porta 1194, proto udp.
+     * porta 1194, proto udp. Lote v1.47.2 item 14: aceita as variantes do
+     * proto (`tcp-client`, `tcp4`, `udp6-client`… — antes só "tcp"/"udp"
+     * exatos e o `remote host 1194 tcp-client` subia como udp-client) e lê a
+     * diretiva `proto` solta quando o `remote` não traz o proto no fim.
      */
     internal fun parseOvpnRemote(rawConfig: String): Triple<String, Int, String> {
+        var looseProto = ""
         for (raw in rawConfig.lines()) {
             val line = raw.trim()
             if (line.isEmpty() || line.startsWith("#") || line.startsWith(";")) continue
             val parts = line.split(Regex("\\s+"))
+            if (parts.size >= 2 && parts[0].equals("proto", ignoreCase = true) && looseProto.isEmpty()) {
+                looseProto = normalizeOvpnProto(parts[1])
+                continue
+            }
             if (parts.size >= 2 && parts[0].equals("remote", ignoreCase = true)) {
                 val host = parts[1]
                 val port = parts.getOrNull(2)?.toIntOrNull()?.takeIf { it in 1..65535 } ?: 1194
-                val proto = parts.getOrNull(3)?.lowercase()?.takeIf { it == "tcp" || it == "udp" } ?: "udp"
+                val proto = normalizeOvpnProto(parts.getOrNull(3).orEmpty())
+                    .ifBlank { looseProto.ifBlank { "udp" } }
                 return Triple(host, port, proto)
             }
         }
         return Triple("", 1194, "udp")
+    }
+
+    /** Família do proto do OpenVPN: qualquer `tcp*` → "tcp", qualquer `udp*` → "udp"; vazio = desconhecido. */
+    private fun normalizeOvpnProto(v: String): String = when {
+        v.trim().lowercase().startsWith("tcp") -> "tcp"
+        v.trim().lowercase().startsWith("udp") -> "udp"
+        else -> ""
     }
 
     /**

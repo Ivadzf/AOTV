@@ -66,6 +66,7 @@ import com.aotv.app.data.sports.LeagueTable
 import com.aotv.app.data.sports.SPORTS_LEAGUES
 import com.aotv.app.data.sports.SportsLeague
 import com.aotv.app.data.sports.leagueChannels
+import com.aotv.app.data.sports.networkPriority
 import com.aotv.app.data.sports.normalizeSportsName
 import com.aotv.app.data.sports.resolveFixedChannel
 import com.aotv.app.ui.theme.Accent
@@ -334,7 +335,9 @@ class SportsTabViewModel @Inject constructor(
         if (fix != null) {
             channels.firstOrNull { it.id == fix.channelId }?.let { return it }
         }
-        return networkChannels(league).firstOrNull()
+        // Lote v1.47.2 item 5: a emissora mais relevante vence (o networkKeywords
+        // da liga já vem em ordem de prioridade) — não o 1º da playlist do usuário.
+        return networkChannels(league).minByOrNull { networkPriority(league, it) }
     }
 }
 

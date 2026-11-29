@@ -40,6 +40,11 @@ data class LiveChannel(
     val catchupSource: String = "",
     /** `catchup-template` do #EXTINF (com `{utc}`, `{utcend}`, `{Y}`, `{m}`, `{d}`, `{hh}`, `{duration}`). */
     val catchupTemplate: String = "",
+    /** Streams alternativos do canal de addon (Lote v1.47.2 item 4): o 2º, 3º…
+     * stream http que o addon trouxe. Só em memória (ver repo). Vazio = só [url]. */
+    val altUrls: List<String> = emptyList(),
+    /** Cabeçalhos de cada alternativa (mesma ordem de [altUrls]): os da lista + proxyHeaders do addon. */
+    val altHeaders: List<Map<String, String>> = emptyList(),
 )
 
 /** Programa do guia. Horários em epoch ms. [image] é o pôster do programa quando o XMLTV traz `<icon src>` — vazio sem imagem (nunca inventada). */

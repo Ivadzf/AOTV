@@ -2527,6 +2527,10 @@ private fun PlayerScreenContent(s: PlayerSession, partyVm: WatchPartyViewModel) 
             diag = kodiDiag + proxyDiagLine(), playerError = playerError, onBack = onBack,
             onRetry = if (isLocalPlayback || currentSources.getOrNull(currentSourceIdx) != null) ({ retryCurrentSource() }) else null,
             onChooseSource = if (currentSources.size > 1) ({ sourceFailed = false; openDpadPanel("sources") }) else null,
+            // Lote v1.47.2 item 8: dados técnicos da folha "Por que falhou?"
+            // (fonte + host SEM query/token — a URL completa nunca aparece).
+            whyProvider = currentSources.getOrNull(currentSourceIdx)?.let { extName(it, title) }.orEmpty(),
+            whyHost = streamUrl?.let { u -> runCatching { java.net.URI(u).host }.getOrNull().orEmpty() }.orEmpty(),
         )
 
         // Barra de sincronia do som (Lote 14 item 3): renderiza também p/ o áudio

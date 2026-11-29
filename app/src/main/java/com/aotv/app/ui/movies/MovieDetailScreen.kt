@@ -1195,7 +1195,9 @@ fun MovieDetailScreen(
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(BackgroundCard)
                                 .border(1.dp, Border, RoundedCornerShape(14.dp))
-                                .clickable(enabled = primary.enabled) { movieSourcesOpen = true }
+                                // Libera com >=1 fonte achada: não espera os addons Stremio
+                                // terminarem (a folha continua buscando com ela aberta).
+                                .clickable(enabled = sourceCount >= 1) { movieSourcesOpen = true }
                                 .padding(horizontal = 14.dp, vertical = 14.dp),
                             contentAlignment = Alignment.Center,
                         ) {
@@ -2723,83 +2725,39 @@ private fun rememberSourceListData(
     }
     val rankedByUrl = remember(ranked) { ranked.associateBy { it.fact.url } }
     val frozenIndex = remember(frozenOrder) { frozenOrder.withIndex().associate { it.value to it.index } }
-    val groups = remember(streams) { groupReleases(streams) }
-    // Tudo abaixo é derivado com remember: antes, cada emissão do UiState
-    // (um probe, um addon) re-derivava as listas e criava listas novas, o
-    // que inutilizava até o remember(streams) do groupReleases.
-    val byUrl = remember(facts) { facts.associateBy { it.url } }
-    fun fact(s: com.aotv.app.data.remote.StremioStream) = byUrl[s.url]
-        ?: com.aotv.app.data.remote.SourceFacts(s.url, s.addon, s.releaseText.ifBlank { s.label }, s.qualityRank)
-    val wrongCount = remember(groups, facts) { groups.count { g -> g.members.all { fact(it).wrongTitle } } }
-    val visible = remember(groups, facts, showWrong) { groups.filter { g -> showWrong || g.members.any { !fact(it).wrongTitle } } }
-    val counts = remember(visible, facts) { SRC_FILTERS.associate { (k, _, fn) -> k to visible.count { g -> g.members.any { fn(fact(it)) } } } }
-    val predicate = remember(filter) { SRC_FILTERS.firstOrNull { it.first == filter }?.third ?: { true } }
-    // Filtro de idioma (Lote 17 item 5): vale por grupo — basta UM membro no
-    // idioma. "Original" = sem marca de dublado nem legendado no rótulo.
-    val langPredicate: (com.aotv.app.data.remote.SourceFacts) -> Boolean = remember(langFilter) {
-        when (langFilter) {
-            "dub" -> { f -> f.lang == "dub" }
-            "leg" -> { f -> f.lang == "leg" }
-            "original" -> { f -> f.lang.isEmpty() }
-            else -> { _ -> true }
+    // Ordem das fixadas (Fase C): índice na lista de fixadas; quem não está fixado vai depois.
+    val pinIndex = remember(pinned) { pinned.withIndex().associate { it.value to it.index } }
+    // ── Teste da v1.47.1: a folha travava ao carregar ── Antes, cada emissão do
+    // UiState (um probe, um addon) re-derivava TODAS as listas na Main (o
+    // remember por lista não segurava porque as entradas mudavam a cada vez).
+    // Agora a derivação inteira roda no Dispatchers.Default (produceState): a
+    // composição recebe as listas prontas e o initialValue vazio deixa a folha
+    // abrir na hora — a primeira leva preenche em seguida.
+    val derived by androidx.compose.runtime.produceState(
+        initialValue = EMPTY_DERIVED_SOURCE_LISTS,
+        streams, facts, filter, showWrong, sourceFilter, query, langFilter, pinIndex, frozenIndex, limit,
+    ) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            deriveSourceLists(streams, facts, filter, showWrong, sourceFilter, query, langFilter, pinIndex, frozenIndex, limit)
         }
     }
-    val langFiltered = remember(visible, facts, predicate, langPredicate) {
-        visible.filter { g -> g.members.any { predicate(fact(it)) && langPredicate(fact(it)) } }
-    }
-    // Fonte que vai tocar em cada versão (a viva, fora as de outro filme). O grupo pode ter o
-    // mesmo arquivo em mais de um addon — a seção é o addon dessa fonte.
-    // Lote v1.46.0 item 5: o jogável PREFERE o addon do filtro — antes era sempre o 1º vivo,
-    // então filtrar por um addon sumia com o grupo quando o jogável era de outro addon.
-    // Sem filtro, igual a antes; com filtro, só cai p/ outro addon quando o filtrado não tem
-    // versão viva (nesse caso o filtro por addonOf tira o grupo da lista, como antes).
+    val groups = derived.groups
+    fun fact(s: com.aotv.app.data.remote.StremioStream) = derived.byUrl[s.url]
+        ?: com.aotv.app.data.remote.SourceFacts(s.url, s.addon, s.releaseText.ifBlank { s.label }, s.qualityRank)
     fun memberAddon(s: com.aotv.app.data.remote.StremioStream) =
         fact(s).addon.ifBlank { s.addon }.ifBlank { "Outras fontes" }
     fun playable(group: ReleaseGroup) =
         group.members.firstOrNull { !fact(it).dead && !fact(it).wrongTitle && (sourceFilter.isEmpty() || memberAddon(it) == sourceFilter) }
             ?: group.members.firstOrNull { !fact(it).dead && !fact(it).wrongTitle } ?: group.lead
     fun addonOf(group: ReleaseGroup) = memberAddon(playable(group))
-    // Ordem das fixadas (Fase C): índice na lista de fixadas; quem não está fixado vai depois.
-    val pinIndex = remember(pinned) { pinned.withIndex().associate { it.value to it.index } }
-    // Fontes presentes (dentro do filtro de idioma), ordenadas pelo melhor stream.
-    // Fixadas primeiro, na ordem escolhida; o resto segue por rank como antes.
-    val sources = remember(langFiltered, facts, pinIndex) {
-        langFiltered.groupBy(::addonOf).entries
-            .sortedWith(compareBy({ pinIndex[it.key] ?: Int.MAX_VALUE }, { -it.value.maxOf { g -> fact(playable(g)).rank } }))
-            .map { it.key to it.value.size }
-    }
-    val filtered = remember(langFiltered, facts, sourceFilter, query, pinIndex, frozenIndex) {
-        val bySource = if (sourceFilter.isEmpty()) langFiltered
-        else langFiltered.filter { addonOf(it) == sourceFilter }
-        val words = query.trim().split(Regex("\\s+")).filter { it.isNotBlank() }.map(::normBusca)
-        val byQuery = if (words.isEmpty()) bySource else bySource.filter { groupMatchesQuery(it, words, ::fact) }
-        // Ordem congelada por ranking (Lote 17 item 8): o que chegou primeiro
-        // fica primeiro; fixadas primeiro, na ordem escolhida. Ordenação
-        // estável: o resto mantém a ordem congelada, e as fixadas sobrevivem
-        // ao corte do "Mostrar mais".
-        byQuery.sortedWith(
-            compareBy({ pinIndex[addonOf(it)] ?: Int.MAX_VALUE },
-                { playable(it).url.let { u -> frozenIndex[u] ?: Int.MAX_VALUE } }),
-        )
-    }
-    // Seções por reprodutor (addon), ordenadas pelo melhor stream de cada uma (maior rank).
-    // Fixadas primeiro, na ordem escolhida. O limite ("Mostrar mais") corta antes de
-    // agrupar, então ele continua valendo no total.
-    val shown = remember(filtered, limit) { filtered.take(limit) }
-    val sections = remember(shown, facts, pinIndex, frozenIndex) {
-        shown.groupBy(::addonOf).entries.sortedWith(
-            compareBy({ pinIndex[it.key] ?: Int.MAX_VALUE },
-                { it.value.minOf { g -> frozenIndex[playable(g).url] ?: Int.MAX_VALUE } }),
-        )
-    }
     val best = remember(ranked, facts) {
         ranked.firstOrNull()?.fact?.url
             ?: facts.getOrNull(com.aotv.app.data.remote.bestIndex(facts))?.url
     }
     return SourceListData(
-        groups = groups, streamCount = streams.size, wrongCount = wrongCount,
-        visible = visible, counts = counts, sources = sources,
-        filtered = filtered, shown = shown, sections = sections, best = best,
+        groups = groups, streamCount = streams.size, wrongCount = derived.wrongCount,
+        visible = derived.visible, counts = derived.counts, sources = derived.sources,
+        filtered = derived.filtered, shown = derived.shown, sections = derived.sections, best = best,
         filter = filter, onFilterChange = { filter = it },
         showWrong = showWrong, onShowWrongChange = { showWrong = it },
         sourceFilter = sourceFilter, onSourceFilterChange = { sourceFilter = it },
@@ -2813,6 +2771,106 @@ private fun rememberSourceListData(
         rankedByUrl = rankedByUrl,
         langFilter = langFilter, onLangFilterChange = { langFilter = it },
         diagnosis = diagnosis, lastPick = lastPick,
+    )
+}
+
+/**
+ * Listas derivadas da folha de fontes (Lote v1.47.2 item 2): calculadas fora da
+ * Main por [deriveSourceLists] e entregues prontas para a composição.
+ */
+private class DerivedSourceLists(
+    val groups: List<ReleaseGroup>,
+    /** Fatos por URL (o mesmo mapa que alimentava o fact() na composição). */
+    val byUrl: Map<String, com.aotv.app.data.remote.SourceFacts>,
+    val wrongCount: Int,
+    val visible: List<ReleaseGroup>,
+    val counts: Map<String, Int>,
+    /** Fontes presentes (nome, nº de grupos), na ordem das seções. */
+    val sources: List<Pair<String, Int>>,
+    val filtered: List<ReleaseGroup>,
+    val shown: List<ReleaseGroup>,
+    val sections: List<Map.Entry<String, List<ReleaseGroup>>>,
+)
+
+/** Primeira composição, antes do produceState terminar: folha abre vazia. */
+private val EMPTY_DERIVED_SOURCE_LISTS = DerivedSourceLists(
+    groups = emptyList(), byUrl = emptyMap(), wrongCount = 0, visible = emptyList(),
+    counts = emptyMap(), sources = emptyList(), filtered = emptyList(),
+    shown = emptyList(), sections = emptyList(),
+)
+
+/**
+ * Deriva todas as listas da folha de fontes (Lote v1.47.2 item 2). Função pura,
+ * sem estado do Compose: roda no Dispatchers.Default dentro do produceState de
+ * [rememberSourceListData] — antes, cada resposta de addon/probe re-derivava
+ * tudo na Main e a folha travava com muitas fontes (161 no teste).
+ */
+private fun deriveSourceLists(
+    streams: List<com.aotv.app.data.remote.StremioStream>,
+    facts: List<com.aotv.app.data.remote.SourceFacts>,
+    filter: String,
+    showWrong: Boolean,
+    sourceFilter: String,
+    query: String,
+    langFilter: String,
+    /** Ordem das fixadas (Fase C): índice na lista de fixadas. */
+    pinIndex: Map<String, Int>,
+    /** Ordem congelada por ranking (Lote 17 item 8): índice por URL. */
+    frozenIndex: Map<String, Int>,
+    /** Limite do "Mostrar mais". */
+    limit: Int,
+): DerivedSourceLists {
+    val byUrl = facts.associateBy { it.url }
+    fun fact(s: com.aotv.app.data.remote.StremioStream) = byUrl[s.url]
+        ?: com.aotv.app.data.remote.SourceFacts(s.url, s.addon, s.releaseText.ifBlank { s.label }, s.qualityRank)
+    fun memberAddon(s: com.aotv.app.data.remote.StremioStream) =
+        fact(s).addon.ifBlank { s.addon }.ifBlank { "Outras fontes" }
+    fun playable(group: ReleaseGroup) =
+        group.members.firstOrNull { !fact(it).dead && !fact(it).wrongTitle && (sourceFilter.isEmpty() || memberAddon(it) == sourceFilter) }
+            ?: group.members.firstOrNull { !fact(it).dead && !fact(it).wrongTitle } ?: group.lead
+    fun addonOf(group: ReleaseGroup) = memberAddon(playable(group))
+
+    val groups = groupReleases(streams)
+    val wrongCount = groups.count { g -> g.members.all { fact(it).wrongTitle } }
+    val visible = groups.filter { g -> showWrong || g.members.any { !fact(it).wrongTitle } }
+    val counts = SRC_FILTERS.associate { (k, _, fn) -> k to visible.count { g -> g.members.any { fn(fact(it)) } } }
+    val predicate = SRC_FILTERS.firstOrNull { it.first == filter }?.third ?: { true }
+    // Filtro de idioma (Lote 17 item 5): vale por grupo — basta UM membro no
+    // idioma. "Original" = sem marca de dublado nem legendado no rótulo.
+    val langPredicate: (com.aotv.app.data.remote.SourceFacts) -> Boolean = when (langFilter) {
+        "dub" -> { f -> f.lang == "dub" }
+        "leg" -> { f -> f.lang == "leg" }
+        "original" -> { f -> f.lang.isEmpty() }
+        else -> { _ -> true }
+    }
+    val langFiltered = visible.filter { g -> g.members.any { predicate(fact(it)) && langPredicate(fact(it)) } }
+    // Fontes presentes (dentro do filtro de idioma), ordenadas pelo melhor stream.
+    // Fixadas primeiro, na ordem escolhida; o resto segue por rank como antes.
+    val sources = langFiltered.groupBy(::addonOf).entries
+        .sortedWith(compareBy({ pinIndex[it.key] ?: Int.MAX_VALUE }, { -it.value.maxOf { g -> fact(playable(g)).rank } }))
+        .map { it.key to it.value.size }
+    val bySource = if (sourceFilter.isEmpty()) langFiltered
+    else langFiltered.filter { addonOf(it) == sourceFilter }
+    val words = query.trim().split(Regex("\\s+")).filter { it.isNotBlank() }.map(::normBusca)
+    val byQuery = if (words.isEmpty()) bySource else bySource.filter { groupMatchesQuery(it, words, ::fact) }
+    // Ordem congelada por ranking (Lote 17 item 8): o que chegou primeiro
+    // fica primeiro; fixadas primeiro, na ordem escolhida. Ordenação
+    // estável: o resto mantém a ordem congelada, e as fixadas sobrevivem
+    // ao corte do "Mostrar mais".
+    val filtered = byQuery.sortedWith(
+        compareBy({ pinIndex[addonOf(it)] ?: Int.MAX_VALUE },
+            { playable(it).url.let { u -> frozenIndex[u] ?: Int.MAX_VALUE } }),
+    )
+    // O limite ("Mostrar mais") corta antes de agrupar, então ele
+    // continua valendo no total.
+    val shown = filtered.take(limit)
+    val sections = shown.groupBy(::addonOf).entries.sortedWith(
+        compareBy({ pinIndex[it.key] ?: Int.MAX_VALUE },
+            { it.value.minOf { g -> frozenIndex[playable(g).url] ?: Int.MAX_VALUE } }),
+    )
+    return DerivedSourceLists(
+        groups = groups, byUrl = byUrl, wrongCount = wrongCount, visible = visible,
+        counts = counts, sources = sources, filtered = filtered, shown = shown, sections = sections,
     )
 }
 
