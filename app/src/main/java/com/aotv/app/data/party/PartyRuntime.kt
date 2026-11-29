@@ -185,6 +185,9 @@ class PartyRuntime @Inject constructor(
     private var lanServer: PartyLanServer? = null
     private var lanBaseUrl: String? = null
     private var lanCode = ""
+    /** Segredo do peer na caixa do anfitrião (host: do servidor; convidado: do hello). */
+    @Volatile
+    private var lanSecret = ""
     private var manualMode = false
     private var pollJob: Job? = null
     private var playerJob: Job? = null
@@ -225,6 +228,7 @@ class PartyRuntime @Inject constructor(
                         PartyLanClient.postSignal(
                             base, lanCode,
                             SignalEnvelope(from = this@PartyRuntime.peerId, to = peerId, kind = "ice", payload = payload),
+                            secret = lanSecret,
                         )
                     }
                 }
@@ -265,6 +269,7 @@ class PartyRuntime @Inject constructor(
         lanServer = server
         lanBaseUrl = url
         lanCode = session.code
+        lanSecret = server.hostSecret
         _lanUrl.value = url
         if (!callManager.ensureLocalMedia(prefs.partyVoiceEnabled, prefs.partyCameraEnabled)) {
             fail("O WebRTC não ligou neste aparelho.")
@@ -308,11 +313,12 @@ class PartyRuntime @Inject constructor(
             }
             startSpeakingMeterIfAllowed()
             upsertSelfPeer()
-            // Avisa o anfitrião que chegou (o nome dele aparece na lista).
+            // Avisa o anfitrião que chegou (o nome dele aparece na lista) e
+            // guarda o segredo que a caixa emite p/ este peer.
             PartyLanClient.postSignal(
                 baseUrl, code,
                 SignalEnvelope(from = peerId, to = hostId, kind = "hello", payload = store.localName),
-            )
+            ).onSuccess { lanSecret = it.secret }
             // O convidado oferece (e cria o canal de dados); o anfitrião responde.
             callManager.createPeer(hostId, withDataChannel = true)
             callManager.createOffer(hostId) { sdp ->
@@ -324,6 +330,7 @@ class PartyRuntime @Inject constructor(
                     PartyLanClient.postSignal(
                         baseUrl, code,
                         SignalEnvelope(from = peerId, to = hostId, kind = "offer", payload = sdp.description),
+                        secret = lanSecret,
                     )
                 }
             }
@@ -340,6 +347,7 @@ class PartyRuntime @Inject constructor(
                             PartyLanClient.postSignal(
                                 baseUrl, code,
                                 SignalEnvelope(from = peerId, to = other, kind = "offer", payload = sdp.description),
+                                secret = lanSecret,
                             )
                         }
                     }
@@ -633,6 +641,7 @@ class PartyRuntime @Inject constructor(
         lanServer = null
         lanBaseUrl = null
         lanCode = ""
+        lanSecret = ""
         manualMode = false
         hostPeerId = null
         sinceSeq = 0L
@@ -664,7 +673,7 @@ class PartyRuntime @Inject constructor(
             while (isActive) {
                 val base = lanBaseUrl
                 if (base == null) break
-                val result = PartyLanClient.pollSignals(base, lanCode, peerId, sinceSeq)
+                val result = PartyLanClient.pollSignals(base, lanCode, peerId, sinceSeq, secret = lanSecret)
                 result.onSuccess { envs ->
                     pollFailures = 0
                     envs.forEach { env ->
@@ -701,6 +710,7 @@ class PartyRuntime @Inject constructor(
                         PartyLanClient.postSignal(
                             base, lanCode,
                             SignalEnvelope(from = peerId, to = from, kind = "answer", payload = answer.description),
+                            secret = lanSecret,
                         )
                     }
                 }
@@ -861,6 +871,7 @@ class PartyRuntime @Inject constructor(
                             PartyLanClient.postSignal(
                                 base, lanCode,
                                 SignalEnvelope(from = peerId, to = newPeerId, kind = "offer", payload = sdp.description),
+                                secret = lanSecret,
                             )
                         }
                     }

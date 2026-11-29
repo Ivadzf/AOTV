@@ -146,7 +146,9 @@ fun isApkAssetUrl(url: String): Boolean {
  * Extrai a release do JSON de `GET /repos/Ivadzf/AOTV/releases/latest`.
  * null = sem asset .apk oficial (a release existe, mas não traz APK p/ instalar).
  * Prefere o asset da ABI do aparelho ([supportedAbis], ex. Build.SUPPORTED_ABIS);
- * sem asset da ABI, usa o universal. O SHA-256, quando presente, vem do corpo
+ * sem asset da ABI, usa o universal; sem universal, cai para o primeiro asset
+ * .apk válido da release (atualizar de um APK de outra ABI ainda é melhor do
+ * que não achar atualização nenhuma). O SHA-256, quando presente, vem do corpo
  * da release (linhas `SHA-256 (abi): <hex>`); a API de releases não o devolve.
  */
 fun pickApkAsset(json: JSONObject, supportedAbis: Array<String> = Build.SUPPORTED_ABIS): AppRelease? {
@@ -156,6 +158,7 @@ fun pickApkAsset(json: JSONObject, supportedAbis: Array<String> = Build.SUPPORTE
     val assets = json.optJSONArray("assets") ?: return null
     val wantedAbi = pickAbi(supportedAbis)
     var universal: AppRelease? = null
+    var fallback: AppRelease? = null
     for (i in 0 until assets.length()) {
         val asset = assets.optJSONObject(i) ?: continue
         val url = asset.optString("browser_download_url", "")
@@ -173,8 +176,9 @@ fun pickApkAsset(json: JSONObject, supportedAbis: Array<String> = Build.SUPPORTE
         )
         if (abi.isNotEmpty() && abi == wantedAbi) return release
         if (abi.isEmpty() && universal == null) universal = release
+        if (fallback == null) fallback = release
     }
-    return universal
+    return universal ?: fallback
 }
 
 /** SHA-256 em hex de um arquivo (streaming, sem carregar tudo na memória). "" = não leu. */
@@ -512,10 +516,21 @@ class AppUpdateService @Inject constructor(
         onProgress: ((downloadedBytes: Long, totalBytes: Long) -> Unit)? = null
     ): Long {
         val expectedTotal = release.sizeBytes
-        val partialBytes = if (outFile.exists() && expectedTotal > 0 && outFile.length() in 1 until expectedTotal) {
+        // Marca de quem é o parcial: só retoma quando o parcial é do MESMO asset
+        // (a URL inclui a tag). Parcial de outra release é descartado — sem isso,
+        // no caminho "só tamanho", um parcial velho do mesmo tamanho montaria um
+        // APK corrompido que passaria na conferência.
+        val partialOwner = File(outFile.parentFile, "$APK_FILE_NAME.src")
+        val partialBytes = if (
+            outFile.exists() && expectedTotal > 0 &&
+            outFile.length() in 1 until expectedTotal &&
+            partialOwner.isFile &&
+            runCatching { partialOwner.readText().trim() == release.apkUrl }.getOrDefault(false)
+        ) {
             outFile.length()
         } else {
             if (outFile.exists()) outFile.delete()
+            runCatching { partialOwner.writeText(release.apkUrl) }
             0L
         }
         val downloadHttp = http.newBuilder()

@@ -23,9 +23,11 @@ class AdaptiveLayoutTest {
         }
     }
 
+    // Remodel v1.44.0: herói deitado com piso 260 — em telas baixas demais ele
+    // invade a área da navegação de propósito; o teto continua sendo h-88.
     @Test fun destaqueDeitadoReservaEspacoParaNavegacaoComFontePadrao() {
-        listOf(568 to 320, 873 to 393).forEach { (w, h) ->
-            assertTrue(homeHeroHeight(w, h, 1f) <= h - 88)
+        listOf(568 to 320, 873 to 393, 1280 to 800).forEach { (w, h) ->
+            assertTrue(homeHeroHeight(w, h, 1f) <= maxOf(h - 88f, 260f))
         }
     }
 }
