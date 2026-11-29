@@ -17,12 +17,12 @@
 #
 # Ordem: o APK debug é compilado e publicado ANTES dos testes unitários, para
 # que um teste vermelho nunca impeça de baixar o APK. O release (R8/minify) só
-# é compilado quando você roda o workflow manualmente marcando "release_check".
+# é compilado quando você roda o workflow manualmente marcando "release_check"
+# — nesse caso ele é assinado com o keystore próprio (segredos
+# ANDROID_KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS e KEY_PASSWORD).
 #
-# Sem segredos: a chave TMDB vem vazia por padrão (o usuário informa a
-# própria em Configurações). O build de release assinado com o keystore
-# próprio fica para depois.
-
+# Sem segredos no código: a chave TMDB vem vazia por padrão (o usuário informa
+# a própria em Configurações).
 name: Build AOTV
 
 "on":
@@ -132,6 +132,24 @@ jobs:
           retention-days: 14
           if-no-files-found: ignore
 
-      - name: Compilar release (R8) — só quando pedido ao rodar manualmente
+           - name: Decodificar keystore de release — só quando pedido ao rodar manualmente
         if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.release_check }}
-        run: gradle assembleRelease --stacktrace
+        run: |
+          echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > app/release.keystore
+
+      - name: Compilar release assinado (R8) — só quando pedido ao rodar manualmente
+        if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.release_check }}
+        run: |
+          gradle assembleRelease --stacktrace \
+            -Pandroid.injected.signing.store.file=app/release.keystore \
+            -Pandroid.injected.signing.store.password="${{ secrets.KEYSTORE_PASSWORD }}" \
+            -Pandroid.injected.signing.key.alias="${{ secrets.KEY_ALIAS }}" \
+            -Pandroid.injected.signing.key.password="${{ secrets.KEY_PASSWORD }}"
+
+      - name: Publicar APK release assinado
+        if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.release_check }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: aotv-release
+          path: app/build/outputs/apk/release/app-release.apk
+          retention-days: 30
