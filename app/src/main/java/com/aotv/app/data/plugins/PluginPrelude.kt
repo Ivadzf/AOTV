@@ -18,7 +18,8 @@ import org.json.JSONObject
  *   ver PluginCheerio) e require('crypto-js') -> CryptoJS (asset em
  *   assets/plugin-libs/crypto-js-4.2.0.js, avaliado pelo motor antes do provider).
  * - module/exports, global/self/window como aliases de globalThis.
- * - TMDB_API_KEY global (chave do usuário ou undefined) — 23 ocorrências no repo.
+ * - TMDB_API_KEY global VAZIO (Lote 19): a chave do usuário não entra no JS —
+ *   o __nativeFetch injeta o api_key real nas URLs de api.themoviedb.org.
  * - __patchCryptoJS(): o crypto-js 4.2.0 NÃO tem modo GCM; o patch desvia
  *   AES.decrypt com mode GCM p/ ponte nativa __aesGcmDecrypt (javax.crypto).
  *   Só o overflix.js usa GCM; os demais usam CBC/Pkcs7 do próprio crypto-js.
@@ -26,9 +27,7 @@ import org.json.JSONObject
  * O que NÃO existe aqui (nenhum provider usa, verificado nos 55 arquivos):
  * localStorage, document, navigator, WebSocket, crypto.subtle, WebAssembly.
  *
- * O placeholder __TMDB_API_KEY_JSON__ é substituído pela chave JSON (ou
- * "undefined") em build(). Não usar template literals nem ${} neste JS:
- * a string é uma raw string Kotlin.
+ * Não usar template literals nem ${} neste JS: a string é uma raw string Kotlin.
  */
 object PluginPrelude {
 
@@ -39,7 +38,11 @@ var self = globalThis;
 var window = globalThis;
 var module = { exports: {} };
 var exports = module.exports;
-var TMDB_API_KEY = __TMDB_API_KEY_JSON__;
+// SEGURANÇA (Lote 19): a chave TMDB do usuário NÃO entra mais no JS.
+// O plugin monta a URL do TMDB sem api_key (ou com qualquer valor) e o
+// __nativeFetch injeta a chave real em api.themoviedb.org nativamente —
+// o provider nunca lê a chave (interpolar TMDB_API_KEY dá string vazia).
+var TMDB_API_KEY = "";
 globalThis.TMDB_API_KEY = TMDB_API_KEY;
 
 // --- atob / btoa (QuickJS não tem) ---
@@ -355,9 +358,9 @@ function __patchCryptoJS() {
     /** Código avaliado depois do asset do CryptoJS (expõe o global + aplica o patch GCM). */
     const val POST_CRYPTOJS = "globalThis.CryptoJS = module.exports; module.exports = {}; __patchCryptoJS(); 'ok';"
 
-    fun build(tmdbApiKey: String?): String {
-        val keyJson = tmdbApiKey?.takeIf { it.isNotBlank() }?.let { JSONObject.quote(it) } ?: "undefined"
-        return PRELUDE.replace("__TMDB_API_KEY_JSON__", keyJson)
+    /** O prelúdio é fixo: sem placeholder, sem chave dentro do JS (Lote 19). */
+    fun build(): String {
+        return PRELUDE
     }
 
     /**

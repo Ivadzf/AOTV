@@ -259,9 +259,19 @@ fun PosterCard(
         { if (visual.loaded) PosterDecorations(item, visual, unit = unit, imageBottom = unit * 22) }
     }
     Column(modifier) {
+        // Pôster personalizado (Lote 19, item 3): com modelo de link definido,
+        // a arte vem dele ({imdb_id} não existe no card — vira vazio); sem
+        // modelo ou sem dado, o pôster normal do TMDB/addon.
+        val customPoster = rememberCustomPosterUrl(
+            tmdbId = item.tmdbId,
+            imdbId = null,
+            type = item.type.name.lowercase(),
+            shape = "poster",
+            fallback = item.posterUrl.ifBlank { item.backdropUrl }.ifBlank { null },
+        )
         MediaPosterCard(
             title = item.title,
-            imageUrl = item.posterUrl.ifBlank { item.backdropUrl }.ifBlank { null },
+            imageUrl = customPoster,
             onClick = onClick,
             onLongClick = onLongClick,
             modifier = Modifier.fillMaxWidth(),

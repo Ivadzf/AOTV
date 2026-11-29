@@ -14,9 +14,12 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
@@ -131,4 +134,105 @@ fun AppUpdateBanner(
             fontSize = 12.sp, lineHeight = 16.sp,
         )
     }
+}
+
+// ─── Diálogo de atualização estilo BestCine (round design, v1.48.0) ─────────
+// "Atualização disponível" na abertura de um perfil: versão + tamanho,
+// changelog da versão (o botão "Novidades" do Lote 2 entra aqui), barra de
+// progresso do download e botão "Depois". Quem mostra é a navegação (todas
+// as vezes em que há release pendente e o usuário não escolheu "Depois"
+// nesta sessão — trocar de perfil reinicia o app, então o diálogo volta).
+@Composable
+fun AppUpdateDialog(
+    tag: String,
+    sizeBytes: Long,
+    changelog: String,
+    downloading: Boolean,
+    downloadProgress: UpdateDownloadProgress?,
+    downloadError: String?,
+    ready: Boolean,
+    onUpdate: () -> Unit,
+    onLater: () -> Unit,
+) {
+    val prog = downloadProgress
+    val sizeText = if (sizeBytes > 0) " • " + MobileDataUsage.formatBytes(sizeBytes) else ""
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = { if (!downloading) onLater() },
+        title = {
+            Text(
+                "Atualização disponível",
+                fontWeight = FontWeight.Bold,
+                color = TextPrimary,
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "$tag$sizeText",
+                    color = TextSecondary,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                if (changelog.isNotBlank()) {
+                    Column(
+                        Modifier
+                            .heightIn(max = 220.dp)
+                            .verticalScroll(rememberScrollState()),
+                    ) {
+                        Text(
+                            changelog,
+                            color = TextSecondary,
+                            fontSize = 13.sp,
+                            lineHeight = 19.sp,
+                        )
+                    }
+                }
+                if (downloading && prog != null && prog.totalBytes > 0) {
+                    LinearProgressIndicator(
+                        progress = { prog.fraction },
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(3.dp)),
+                        color = Accent,
+                        trackColor = BorderSubtle,
+                    )
+                    Text(
+                        "${MobileDataUsage.formatBytes(prog.downloadedBytes)} de ${MobileDataUsage.formatBytes(prog.totalBytes)} • ${prog.percent}%",
+                        color = TextSecondary,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                    )
+                }
+                if (downloadError != null) {
+                    Text(
+                        "Falha no download: $downloadError",
+                        color = DangerText,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                    )
+                }
+                if (ready) {
+                    Text(
+                        "O APK já foi baixado e conferido — toque em Instalar.",
+                        color = TextSecondary,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onUpdate, enabled = !downloading) {
+                Text(
+                    if (downloading) "Baixando…" else if (ready) "Instalar" else "Atualizar",
+                    fontWeight = FontWeight.SemiBold,
+                    color = Accent,
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onLater, enabled = !downloading) {
+                Text("Depois", color = TextSecondary)
+            }
+        },
+    )
 }

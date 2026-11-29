@@ -84,6 +84,8 @@ fun ContinueCard(
         if (artworkMode == "poster") episodeArt else posterArt
     } else chosenArt
     val isSeries = item.type == MediaType.SERIES
+    // Blur real (Lote 19, item 4): toggle ligado + RenderEffect disponível.
+    val realBlur = frosted && isPanelBlurSupported()
     // Linha 2: "T1 E1" (já vem formatado pelo chamador) ou "Filme" / "Série".
     val episodeLabel = when {
         episode.isNotBlank() -> episode.replace(':', ' ')
@@ -95,13 +97,29 @@ fun ContinueCard(
         remaining != null && remaining > 0 -> "Faltam $remaining min"
         else -> ""
     }
+    // Blur real (Lote 19, item 4): com o toggle ligado no Android 12+ e havendo
+    // arte, o fundo do card é a PRÓPRIA arte desfocada em tela cheia (RenderEffect)
+    // com scrim p/ legibilidade — em vez de só translúcido. Abaixo do Android 12
+    // ou sem arte, fica o vidro fosco de antes.
+    val blurEffect = rememberPanelBlurEffect(14f)
     Row(
-        Modifier.width(width).height(height).clip(shape).background(frostedColor(frosted, BackgroundCard))
+        Modifier.width(width).height(height).clip(shape)
+            .background(if (realBlur) Color.Transparent else frostedColor(frosted, BackgroundCard))
             .border(if (focused) 2.dp else 1.dp, if (focused) Color.White else Border, shape)
             .onFocusChanged { focused = it.isFocused }
             .combinedClickable(role = Role.Button, onClick = onClick, onLongClick = onLongClick),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (realBlur && image.isNotBlank()) {
+            Box(Modifier.fillMaxSize()) {
+                AsyncImage(
+                    image, null,
+                    Modifier.matchParentSize().blurBehind(true, blurEffect),
+                    contentScale = ContentScale.Crop, onError = { failed = true },
+                )
+                Box(Modifier.matchParentSize().background(BackgroundCard.copy(alpha = 0.55f)))
+            }
+        }
         // Miniatura: still do episódio (série) ou backdrop/pôster (filme).
         AsyncImage(
             image, null,

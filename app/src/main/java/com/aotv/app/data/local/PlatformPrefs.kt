@@ -79,6 +79,24 @@ const val MAIN_PROFILE = "main"
 fun scopedKey(key: String, profileId: String): String =
     if (profileId == MAIN_PROFILE) key else "p.$profileId.$key"
 
+/**
+ * Chaves cujo valor fica CIFRADO em repouso (Lote 19 — [SecureStore], AES-GCM
+ * com a chave no AndroidKeyStore): tokens, sessões, chaves de API e perfis de
+ * VPN. O nome é o da chave lógica (sem o prefixo de perfil). O backup/sync
+ * continua levando o valor EM CLARO quando o toggle de segredos está ligado —
+ * a cifra é só no arquivo do aparelho.
+ */
+internal val SECURE_AT_REST = setOf(
+    // Por perfil (tokens/sessões dos trackers e servidores de mídia).
+    "trakt_access_token_v1", "trakt_refresh_token_v1", "trakt_client_secret_v1",
+    "simkl_v1", "simkl_client_id_v1", "mdblist_key_v1", "mdblist_api_key",
+    "anilist_v1", "anilist_access_token", "wetrakr_v1", "publicmetadb_v1",
+    "discord_v1", "jellyfin_v1", "emby_v1", "tvdb_api_key", "tvdb_auth_token",
+    // Do aparelho.
+    "tmdb_api_key", "omdb_api_key", "parental_pin_hash", "vpn_profiles_v1",
+    "plugin_settings_v1",
+)
+
 /** Preferências que são de cada perfil. O resto (addons, modo, chave TMDB, aberturas) é do aparelho. */
 internal val SCOPED_KEYS = listOf(
     "recent_searches", "ext_audio_v1", "own_audio_delay_v1", "home_catalogs_v1", "sub_size", "sub_bg",
@@ -385,6 +403,10 @@ class PlatformPrefs @Inject constructor(
 
         /** Blur real atrás das folhas/painéis (Lote 3, v1.11.0). Do aparelho, como o tema. */
         private const val KEY_PANEL_BLUR = "pref_panel_blur"
+        /** Fator da escala global da interface (Lote 19, item 5). 1 = padrão. */
+        private const val KEY_UI_SCALE = "ui_scale"
+        /** Modelo de link do pôster personalizado (Lote 19, item 3). "" = desligado. */
+        private const val KEY_CUSTOM_POSTER_TEMPLATE = "custom_poster_template"
 
         /** Medidor de quadros global (Lote 2 item 3, v1.47.0). Do aparelho, como o blur. */
         private const val KEY_FRAME_METER = "pref_frame_meter_v1"
@@ -488,6 +510,34 @@ class PlatformPrefs @Inject constructor(
 
     /** Chave já no escopo do perfil ativo. */
     private fun sk(key: String) = scopedKey(key, _profileId.value)
+
+    // ─── Segredos cifrados em repouso (Lote 19) ─────────────────────
+    // Lê/decifra e grava/cifra uma chave secreta por perfil ([SecureStore]):
+    // o valor legado em texto puro migra p/ cifrado na primeira leitura.
+    private fun secGet(key: String): String {
+        val raw = prefs.getString(sk(key), null) ?: return ""
+        if (raw.isEmpty()) return ""
+        val plain = SecureStore.decrypt(raw) ?: return ""
+        if (!raw.startsWith("enc1:")) prefs.edit().putString(sk(key), SecureStore.encryptIfPlain(plain)).apply()
+        return plain
+    }
+
+    private fun secPut(key: String, value: String) {
+        prefs.edit().putString(sk(key), if (value.isEmpty()) "" else SecureStore.encryptIfPlain(value)).apply()
+    }
+
+    /** Mesmo do [secGet]/[secPut] p/ chave do APARELHO (sem escopo de perfil). */
+    private fun secGetGlobal(key: String): String {
+        val raw = prefs.getString(key, null) ?: return ""
+        if (raw.isEmpty()) return ""
+        val plain = SecureStore.decrypt(raw) ?: return ""
+        if (!raw.startsWith("enc1:")) prefs.edit().putString(key, SecureStore.encryptIfPlain(plain)).apply()
+        return plain
+    }
+
+    private fun secPutGlobal(key: String, value: String) {
+        prefs.edit().putString(key, if (value.isEmpty()) "" else SecureStore.encryptIfPlain(value)).apply()
+    }
 
     /** Literal "null" gravado como texto vira vazio: o servidor já devolveu a string "null" no lugar de foto ausente e ela ficou persistida nos perfis. Vale na leitura (limpa o legado) e na escrita (nunca grava "null" de novo) — a exibição já sanitiza por fora ([com.aotv.app.ui.settings.validAvatarUrl]). */
     private fun sanitizeStoredAvatarUrl(raw: String): String {
@@ -685,18 +735,18 @@ class PlatformPrefs @Inject constructor(
 
     /** Client secret do Trakt, colado pelo usuário. Opcional: sem ele o refresh não roda e o usuário reconecta quando o token expira. */
     var traktClientSecret: String
-        get() = prefs.getString("trakt_client_secret_v1", "") ?: ""
-        set(value) { prefs.edit().putString("trakt_client_secret_v1", value.trim()).apply() }
+        get() = secGetGlobal("trakt_client_secret_v1")
+        set(value) { secPutGlobal("trakt_client_secret_v1", value.trim()) }
 
     /** Access token do Trakt do perfil. Vazio sem login. */
     var traktAccessToken: String
-        get() = prefs.getString(sk("trakt_access_token_v1"), "") ?: ""
-        set(value) { prefs.edit().putString(sk("trakt_access_token_v1"), value).apply() }
+        get() = secGet("trakt_access_token_v1")
+        set(value) { secPut("trakt_access_token_v1", value) }
 
     /** Refresh token do Trakt do perfil. Vazio sem login (ou quando o fluxo não devolveu um). */
     var traktRefreshToken: String
-        get() = prefs.getString(sk("trakt_refresh_token_v1"), "") ?: ""
-        set(value) { prefs.edit().putString(sk("trakt_refresh_token_v1"), value).apply() }
+        get() = secGet("trakt_refresh_token_v1")
+        set(value) { secPut("trakt_refresh_token_v1", value) }
 
     /** Expiração do access token do perfil (ms desde epoch). 0 = sem token. */
     var traktExpiresAt: Long
@@ -1047,8 +1097,8 @@ class PlatformPrefs @Inject constructor(
 
     /** Chave de API do MDBList, colada pelo usuário. Vazio = desligado. */
     var mdbListApiKey: String
-        get() = prefs.getString("mdblist_api_key", "") ?: ""
-        set(value) { prefs.edit().putString("mdblist_api_key", value.trim()).apply() }
+        get() = secGetGlobal("mdblist_api_key")
+        set(value) { secPutGlobal("mdblist_api_key", value.trim()) }
 
     /** MDBList ligado neste perfil (só vale com chave de API). */
     var mdbListEnabled: Boolean
@@ -1155,8 +1205,8 @@ class PlatformPrefs @Inject constructor(
 
     /** Access token do AniList do perfil. Vazio sem login. */
     var anilistAccessToken: String
-        get() = prefs.getString(sk("anilist_access_token"), "") ?: ""
-        set(value) { prefs.edit().putString(sk("anilist_access_token"), value).apply() }
+        get() = secGet("anilist_access_token")
+        set(value) { secPut("anilist_access_token", value) }
 
     /** AniList ligado neste perfil (só vale com login). */
     var anilistEnabled: Boolean
@@ -1165,13 +1215,13 @@ class PlatformPrefs @Inject constructor(
 
     /** Chave de API do TheTVDB, colada pelo usuário. Vazio = desligado. */
     var tvdbApiKey: String
-        get() = prefs.getString("tvdb_api_key", "") ?: ""
-        set(value) { prefs.edit().putString("tvdb_api_key", value.trim()).apply() }
+        get() = secGetGlobal("tvdb_api_key")
+        set(value) { secPutGlobal("tvdb_api_key", value.trim()) }
 
     /** Token de auth do TheTVDB, cacheado (renovado pelo serviço). Vazio sem login. */
     var tvdbAuthToken: String
-        get() = prefs.getString("tvdb_auth_token", "") ?: ""
-        set(value) { prefs.edit().putString("tvdb_auth_token", value).apply() }
+        get() = secGetGlobal("tvdb_auth_token")
+        set(value) { secPutGlobal("tvdb_auth_token", value) }
 
     /** Expiração do token do TheTVDB (ms desde epoch). 0 = sem token. */
     var tvdbTokenExpiry: Long
@@ -1202,8 +1252,8 @@ class PlatformPrefs @Inject constructor(
 
     /** Perfis de VPN (JSON array de VpnProfile, com segredos embutidos). "[]" = nenhum perfil. */
     var vpnProfilesJson: String
-        get() = prefs.getString(sk("vpn_profiles_v1"), "[]") ?: "[]"
-        set(value) { prefs.edit().putString(sk("vpn_profiles_v1"), value).apply() }
+        get() = secGet("vpn_profiles_v1").ifBlank { "[]" }
+        set(value) { secPut("vpn_profiles_v1", value) }
 
     /** Id do perfil de VPN ativo. "" = nenhum. */
     var vpnActiveProfileId: String
@@ -1281,48 +1331,48 @@ class PlatformPrefs @Inject constructor(
     // serviço desligado. Nenhum destes campos tem valor padrão embutido.
     /** Sessão do SIMKL do perfil (JSON cru: access/refresh/expires/user). */
     var simklSession: String
-        get() = prefs.getString(sk("simkl_v1"), "") ?: ""
-        set(value) { prefs.edit().putString(sk("simkl_v1"), value).apply() }
+        get() = secGet("simkl_v1")
+        set(value) { secPut("simkl_v1", value) }
 
     /** Client ID do SIMKL, colado pelo usuário em Configurações. Vazio = desligado. */
     var simklClientId: String
-        get() = prefs.getString(sk("simkl_client_id_v1"), "") ?: ""
+        get() = secGet("simkl_client_id_v1")
         set(value) { prefs.edit().putString(sk("simkl_client_id_v1"), value.trim()).apply() }
 
     /** Chave de API do MDBList, colada pelo usuário. Vazio = desligado. */
     var mdblistApiKey: String
-        get() = prefs.getString(sk("mdblist_key_v1"), "") ?: ""
-        set(value) { prefs.edit().putString(sk("mdblist_key_v1"), value.trim()).apply() }
+        get() = secGet("mdblist_key_v1")
+        set(value) { secPut("mdblist_key_v1", value.trim()) }
 
     /** Token do AniList do perfil (JSON cru). Vazio sem login. */
     var anilistSession: String
-        get() = prefs.getString(sk("anilist_v1"), "") ?: ""
-        set(value) { prefs.edit().putString(sk("anilist_v1"), value).apply() }
+        get() = secGet("anilist_v1")
+        set(value) { secPut("anilist_v1", value) }
 
     /** Token do WeTrakr do perfil (JSON cru). Vazio sem login. */
     var wetrakrSession: String
-        get() = prefs.getString(sk("wetrakr_v1"), "") ?: ""
-        set(value) { prefs.edit().putString(sk("wetrakr_v1"), value).apply() }
+        get() = secGet("wetrakr_v1")
+        set(value) { secPut("wetrakr_v1", value) }
 
     /** Token do PublicMetaDB do perfil (JSON cru). Vazio sem login. */
     var publicMetaDbSession: String
-        get() = prefs.getString(sk("publicmetadb_v1"), "") ?: ""
-        set(value) { prefs.edit().putString(sk("publicmetadb_v1"), value).apply() }
+        get() = secGet("publicmetadb_v1")
+        set(value) { secPut("publicmetadb_v1", value) }
 
     /** Sessão do Discord do perfil (JSON cru). Vazio sem login. */
     var discordSession: String
-        get() = prefs.getString(sk("discord_v1"), "") ?: ""
-        set(value) { prefs.edit().putString(sk("discord_v1"), value).apply() }
+        get() = secGet("discord_v1")
+        set(value) { secPut("discord_v1", value) }
 
     /** Servidor Jellyfin do perfil (JSON cru: url/userId/token/user). Vazio sem servidor. */
     var jellyfinSession: String
-        get() = prefs.getString(sk("jellyfin_v1"), "") ?: ""
-        set(value) { prefs.edit().putString(sk("jellyfin_v1"), value).apply() }
+        get() = secGet("jellyfin_v1")
+        set(value) { secPut("jellyfin_v1", value) }
 
     /** Servidor Emby do perfil (JSON cru: url/userId/token/user). Vazio sem servidor. */
     var embySession: String
-        get() = prefs.getString(sk("emby_v1"), "") ?: ""
-        set(value) { prefs.edit().putString(sk("emby_v1"), value).apply() }
+        get() = secGet("emby_v1")
+        set(value) { secPut("emby_v1", value) }
 
     var platformMode: PlatformMode
         get() = PlatformMode.valueOf(prefs.getString("platform_mode", PlatformMode.AUTO.name)!!)
@@ -1409,10 +1459,41 @@ class PlatformPrefs @Inject constructor(
     /** Blur nos painéis ligado, que avisa quem observa. */
     val panelBlurFlow: StateFlow<Boolean> = _panelBlur.asStateFlow()
 
+    // ─── Escala da interface (Lote 19, item 5) ──────────────────────
+    // Fator aplicado à densidade no MainActivity: TUDO que mede em dp/sp
+    // (controles do player, botões, barra de progresso, painéis, listas,
+    // textos) cresce/encolhe junto. A TV já tinha fator fixo (TV_REM_SCALE,
+    // Lote 13); isto generaliza p/ o usuário escolher. É do APARELHO e viaja
+    // no backup/sync como tema e blur (AotvBackup.GLOBAL_KEYS).
+    private val _uiScale = MutableStateFlow(prefs.getFloat(KEY_UI_SCALE, 1f))
+    val uiScaleFlow: StateFlow<Float> = _uiScale.asStateFlow()
+
+    var uiScale: Float
+        get() = _uiScale.value
+        set(value) { prefs.edit().putFloat(KEY_UI_SCALE, value).apply(); _uiScale.value = value }
+
     /** Blur nos painéis ligado. Gravar aqui já avisa quem observa. */
     var panelBlur: Boolean
         get() = _panelBlur.value
         set(value) { prefs.edit().putBoolean(KEY_PANEL_BLUR, value).apply(); _panelBlur.value = value }
+
+    // ─── Pôster personalizado por modelo de link (Lote 19, item 3) ──
+    // O usuário cola um modelo (ex.: PublicMetaDB) e os marcadores viram o id
+    // do título na hora de montar a URL. É DO APARELHO e NÃO entra em
+    // SCOPED_KEYS/GLOBAL_KEYS de propósito: o modelo pode trazer chave/assinatura
+    // na URL, então backup, Drive e sync NUNCA o levam (as listas do
+    // AotvBackup são whitelist — chave fora delas simplesmente não viaja).
+    private val _customPosterTemplate = MutableStateFlow(prefs.getString(KEY_CUSTOM_POSTER_TEMPLATE, "") ?: "")
+    val customPosterTemplateFlow: StateFlow<String> = _customPosterTemplate.asStateFlow()
+
+    var customPosterTemplate: String
+        get() = prefs.getString(KEY_CUSTOM_POSTER_TEMPLATE, "") ?: ""
+        set(value) {
+            val v = value.trim()
+            prefs.edit().putString(KEY_CUSTOM_POSTER_TEMPLATE, v).apply()
+            _customPosterTemplate.value = v
+            CustomPosters.set(v)
+        }
 
     // ── Medidor de quadros global (Lote 2 item 3, v1.47.0) — do aparelho, ──
     // como o blur: vale p/ todo mundo que usa o aparelho. NÃO vai p/
@@ -2179,8 +2260,12 @@ class PlatformPrefs @Inject constructor(
     // o toggle `backupIncludeSecrets` ligado (ver BackupViewModel).
 
     /** Valor cru de uma pref do perfil (String/Int/Long/Float/Boolean/Set). null = ausente. */
-    fun rawPref(key: String, profileId: String = _profileId.value): Any? =
-        prefs.all[scopedKey(key, profileId)]
+    fun rawPref(key: String, profileId: String = _profileId.value): Any? {
+        val v = prefs.all[scopedKey(key, profileId)]
+        // Segredo cifrado em repouso: o backup/leitura cru recebe o valor em
+        // claro (o toggle de segredos continua mandando no que viaja).
+        return if (key in SECURE_AT_REST && v is String) SecureStore.decrypt(v) else v
+    }
 
     /** Grava o valor cru de uma pref do perfil. Tipos aceitos: os do SharedPreferences. */
     fun writeRawPref(key: String, value: Any?, profileId: String = _profileId.value) {
@@ -2188,7 +2273,7 @@ class PlatformPrefs @Inject constructor(
         val ed = prefs.edit()
         when (value) {
             null -> ed.remove(k)
-            is String -> ed.putString(k, value)
+            is String -> ed.putString(k, if (key in SECURE_AT_REST && value.isNotEmpty()) SecureStore.encryptIfPlain(value) else value)
             is Int -> ed.putInt(k, value)
             is Long -> ed.putLong(k, value)
             is Float -> ed.putFloat(k, value)
@@ -2200,14 +2285,17 @@ class PlatformPrefs @Inject constructor(
     }
 
     /** Valor cru de uma pref do aparelho (não é por perfil). null = ausente. */
-    fun rawGlobalPref(key: String): Any? = prefs.all[key]
+    fun rawGlobalPref(key: String): Any? {
+        val v = prefs.all[key]
+        return if (key in SECURE_AT_REST && v is String) SecureStore.decrypt(v) else v
+    }
 
     /** Grava o valor cru de uma pref do aparelho. */
     fun writeRawGlobalPref(key: String, value: Any?) {
         val ed = prefs.edit()
         when (value) {
             null -> ed.remove(key)
-            is String -> ed.putString(key, value)
+            is String -> ed.putString(key, if (key in SECURE_AT_REST && value.isNotEmpty()) SecureStore.encryptIfPlain(value) else value)
             is Int -> ed.putInt(key, value)
             is Long -> ed.putLong(key, value)
             is Float -> ed.putFloat(key, value)
@@ -2442,11 +2530,11 @@ class PlatformPrefs @Inject constructor(
             prefs.edit().putString(sk("episode_rating_mode_v1"), clean).apply(); _episodeRatingMode.value = clean
         }
 
-    private val _omdbApiKey = MutableStateFlow(prefs.getString("omdb_api_key", "") ?: "")
+    private val _omdbApiKey = MutableStateFlow(secGetGlobal("omdb_api_key"))
     val omdbApiKeyFlow: StateFlow<String> = _omdbApiKey.asStateFlow()
     var omdbApiKey: String
         get() = _omdbApiKey.value
-        set(value) { val clean = value.trim(); prefs.edit().putString("omdb_api_key", clean).apply(); _omdbApiKey.value = clean }
+        set(value) { val clean = value.trim(); secPutGlobal("omdb_api_key", clean); _omdbApiKey.value = clean }
 
     // Lote 24 (v1.34.0), item 3 — Último código de setup de addons gerado
     // (global, do aparelho). O código em si não tem segredo: é só a lista de
@@ -2691,6 +2779,9 @@ class PlatformPrefs @Inject constructor(
         set(value) { writeStringList("pref_player_buttons", value); _playerButtons.value = value }
 
     init {
+        // Lote 19 (item 3): o modelo de link mora aqui, mas quem resolve as
+        // URLs é o CustomPosters (usado por cards/detalhe) — sincroniza agora.
+        CustomPosters.set(customPosterTemplate)
         migratePlayerButtonsV127()
         // v1.46.1 (hotfix): junta perfis duplicados herdados da v1.46.0.
         dedupeProfiles()
@@ -3383,8 +3474,8 @@ class PlatformPrefs @Inject constructor(
     // Hash simples (SHA-256 com um sal fixo do app), suficiente pra um gate de uso doméstico,
     // não é cofre contra ataque sério. "" = nenhum PIN definido ainda (gate desligado).
     var parentalPinHash: String
-        get() = prefs.getString("parental_pin_hash", "") ?: ""
-        set(value) { prefs.edit().putString("parental_pin_hash", value).apply() }
+        get() = secGetGlobal("parental_pin_hash")
+        set(value) { secPutGlobal("parental_pin_hash", value) }
 
     val hasParentalPin: Boolean get() = parentalPinHash.isNotBlank()
 
@@ -3399,12 +3490,12 @@ class PlatformPrefs @Inject constructor(
     fun checkParentalPin(pin: String): Boolean = hasParentalPin && parentalPinHash == hashPin(pin)
 
     var customTmdbApiKey: String
-        get() = prefs.getString("tmdb_api_key", "").orEmpty().trim().takeUnless { it == DEFAULT_TMDB_KEY }.orEmpty()
+        get() = secGetGlobal("tmdb_api_key").trim().takeUnless { it == DEFAULT_TMDB_KEY }.orEmpty()
         set(value) {
             val key = value.trim()
             prefs.edit().apply {
                 if (key.isBlank() || key == DEFAULT_TMDB_KEY) remove("tmdb_api_key")
-                else putString("tmdb_api_key", key)
+                else putString("tmdb_api_key", SecureStore.encryptIfPlain(key))
             }.apply()
         }
 

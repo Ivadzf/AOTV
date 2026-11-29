@@ -117,6 +117,7 @@ import com.aotv.app.domain.model.MediaType
 import com.aotv.app.domain.model.MovieItem
 import com.aotv.app.domain.model.yearRange
 import com.aotv.app.ui.common.GlassCircleButton
+import com.aotv.app.ui.common.rememberCustomPosterUrl
 import com.aotv.app.ui.common.AotvPrimaryButton
 import com.aotv.app.ui.common.FrostedScrim
 import com.aotv.app.ui.common.blurBehind
@@ -245,10 +246,10 @@ fun MovieDetailScreen(
     }
     // Folha Sobre o título (Lote 11, v1.21.0) e guarda de duração.
     var aboutOpen by remember { mutableStateOf(false) }
-    // Hotfix v1.47.1 (Fix 5b): folha "Mais opções" do botão "..." ao lado
-    // do Reproduzir (Trailer, Minha Lista, Gostei... — as mesmas ações da
-    // fileira de botões redondos, que continua como está).
-    var detailOptionsOpen by remember { mutableStateOf(false) }
+    // Round 2 do design (v1.48.0): a fileira de ações (Trailer, Minha Lista,
+    // Gostei...) fica ESCONDIDA por padrão e o "..." ao lado do Reproduzir é
+    // o único caminho p/ ela — tocar revela, tocar de novo esconde.
+    var actionsRevealed by rememberSaveable { mutableStateOf(false) }
     var guardPending by remember { mutableStateOf<GuardPending?>(null) }
     // Painel de opções do episódio (Lote 14, v1.24.0): segurar o card abre
     // marcar/desmarcar, anteriores, temporada e ver fontes.
@@ -308,6 +309,21 @@ fun MovieDetailScreen(
     val title       = state.item?.title ?: state.series?.title ?: item.title
     val overview    = state.item?.overview ?: state.series?.overview ?: item.overview
     val backdropUrl = state.item?.backdropUrl ?: state.series?.backdropUrl ?: item.backdropUrl
+    // Round 2 (v1.48.0): tocar o pôster de uma temporada troca o fundo — o
+    // hero mostra a arte DAQUELA temporada. Temporada sem pôster volta p/ o
+    // backdrop do título (nunca inventa arte). É estado de tela, não pref.
+    var seasonBackdropUrl by remember(detailItem.tmdbId) { mutableStateOf<String?>(null) }
+    // Pôster personalizado (Lote 19, item 3): com modelo de link, o fundo do
+    // hero vem dele (shape "backdrop"); a temporada tocada ganha, e o backdrop
+    // normal é o último recurso.
+    val customHeroBackdrop = rememberCustomPosterUrl(
+        tmdbId = detailItem.tmdbId,
+        imdbId = state.seriesImdbId,
+        type = item.type.name.lowercase(),
+        shape = "backdrop",
+        fallback = null,
+    )
+    val heroBackdropUrl = seasonBackdropUrl ?: customHeroBackdrop ?: backdropUrl
     val year        = state.item?.year ?: state.series?.firstAirYear ?: item.year
     // Nota exibida (Lote 12 — Frente 3, v1.22.0): a agregada do MDBList
     // quando a fonte permite e há nota p/ o título; sem ela, a do TMDB.
@@ -479,23 +495,23 @@ fun MovieDetailScreen(
     Box(
         Modifier
             .fillMaxSize()
-            .then(
-                if (cinematicBg) Modifier.background(Color.Black)
-                else Modifier.background(com.aotv.app.ui.common.dynamicHomeBackground(posterHue)),
-            ),
+            // Round 2 (v1.48.0): o fundo do detalhe é SEMPRE o gradiente pela
+            // matiz do pôster (estilo Nuvio) — inclusive no modo cinematográfico,
+            // que deixou de mostrar a arte desfocada atrás da página.
+            .background(com.aotv.app.ui.common.dynamicHomeBackground(posterHue)),
     ) {
-        // REMODEL v1.44.0: sem blur neste Box — a capa/backdrop fica nítida
-        // mesmo com folha aberta (estilo Nuvio); a folha escurece a página
-        // com o próprio scrim. O FrostedScrim (< Android 12) continua abaixo.
+        // Blur real (Lote 19, item 4): com folha aberta (fontes, filmografia)
+        // e o toggle ligado, a PÁGINA inteira desfoca de verdade (RenderEffect)
+        // — a folha fica nítida por cima. Abaixo do Android 12 o efeito é null
+        // e o FrostedScrim abaixo cumpre o papel dele.
         Box(
             Modifier
-                .fillMaxSize(),
+                .fillMaxSize()
+                .blurBehind(panelBlurOn && (sheetOpen || state.personName != null), panelBlurEffect),
         ) {
-        // Fundo cinematográfico (Fase B, opt-in): arte desfocada em tela cheia
-        // atrás da página. O LazyColumn não tem fundo próprio, então a arte aparece.
-        if (cinematicBg && backdropUrl.isNotBlank()) {
-            CinematicBackdrop(backdropUrl, sheetOpen = sheetOpen)
-        }
+        // Fundo cinematográfico (Fase B, opt-in): round 2 (v1.48.0) — era arte
+        // desfocada em tela cheia; agora é só o gradiente da matiz (o fundo do
+        // Box acima), sem pôster/backdrop desfocado por trás.
         LazyColumn(
             Modifier.fillMaxSize(),
             state = detailList,
@@ -523,9 +539,9 @@ fun MovieDetailScreen(
                 ) {
                     // Ken Burns backdrop image. No modo cinematográfico a arte já está
                     // desfocada atrás da página inteira, então aqui não repete.
-                    if (!cinematicBg && backdropUrl.isNotBlank()) {
+                    if (!cinematicBg && heroBackdropUrl.isNotBlank()) {
                         AsyncImage(
-                            model = backdropUrl,
+                            model = heroBackdropUrl,
                             contentDescription = null,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
@@ -534,7 +550,7 @@ fun MovieDetailScreen(
                                 // lido, então a recomposição por quadro para.
                                 .scale(if (sheetOpen) 1.08f else scale),
                         )
-                    } else if (backdropUrl.isBlank()) {
+                    } else if (heroBackdropUrl.isBlank()) {
                         // Sem arte: o gradiente azul escuro de antes. Com arte no modo
                         // cinematográfico não entra nada aqui (a arte já cobre a tela).
                         Box(
@@ -809,19 +825,20 @@ fun MovieDetailScreen(
                             modifier = Modifier.fillMaxWidth(if (fontScale > 1.3f || configuration.screenWidthDp < 420) 0.78f else .62f).focusRequester(primaryFocus)
                                 .onFocusChanged { if (it.isFocused) primaryGotFocus = true },
                         )
-                        // Hotfix v1.47.1 (Fix 5b): "..." ao lado do Reproduzir, estilo
-                        // Nuvio — abre a folha de opções do título. A fileira de
-                        // botões redondos continua como está (só adiciona).
+                        // Hotfix v1.47.1 (Fix 5b) + round 2 (v1.48.0): "..." ao lado do
+                        // Reproduzir, estilo Nuvio — agora revela/esconde a fileira de
+                        // ações, que fica escondida por padrão.
                         GlassCircleButton(
                             icon = Icons.Default.MoreHoriz,
-                            onClick = { detailOptionsOpen = true },
+                            onClick = { actionsRevealed = !actionsRevealed },
                             size = 52.dp,
-                            iconTint = TextPrimary,
-                            contentDescription = "Mais opções",
+                            iconTint = if (actionsRevealed) Accent else TextPrimary,
+                            contentDescription = if (actionsRevealed) "Esconder ações" else "Mais opções",
                         )
-                        // Ações em vidro (layout atual). Com ações em ícones (Fase B) elas
-                        // descem p/ uma fileira de ícones com rótulo, abaixo do Reproduzir.
-                        if (!iconActions) {
+                        // Ações em vidro (layout atual): SÓ depois do "...". Com ações em
+                        // ícones (Fase B) elas descem p/ uma fileira de ícones com rótulo,
+                        // abaixo do Reproduzir — também só depois do "...".
+                        if (actionsRevealed && !iconActions) {
                             // Trailer (YouTube) — extrai e toca no NOSSO ExoPlayer; WebView = fallback.
                             if (state.trailerKey.isNotBlank()) {
                                 GlassCircleButton(
@@ -904,10 +921,11 @@ fun MovieDetailScreen(
                     }
 
                     // Ações em ícones (Fase B): as mesmas ações de cima, em ícones com
-                    // rótulo pequeno — nada novo, nada removido.
-                    if (iconActions) {
-                        // Hotfix v1.47.1 (Fix 5a): 12dp → 8dp — aperta o vão até a sinopse.
-                        Spacer(Modifier.height(8.dp))
+                    // rótulo pequeno — nada novo, nada removido. Só depois do "..."
+                    // (round 2, v1.48.0).
+                    if (actionsRevealed && iconActions) {
+                        // Round 2 (v1.48.0): 8dp → 2dp — a sinopse fica colada nos botões.
+                        Spacer(Modifier.height(2.dp))
                         Row(
                             Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(22.dp),
@@ -1300,7 +1318,12 @@ fun MovieDetailScreen(
                                 Column(
                                     Modifier
                                         .width(104.dp)
-                                        .clickable { viewModel.loadSeason(detailItem.tmdbId, season) },
+                                        // Round 2 (v1.48.0): o fundo acompanha a temporada
+                                        // tocada — o pôster dela vira o backdrop do hero.
+                                        .clickable {
+                                            seasonBackdropUrl = posterUrl
+                                            viewModel.loadSeason(detailItem.tmdbId, season)
+                                        },
                                     verticalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
                                     Box(
@@ -2003,34 +2026,6 @@ fun MovieDetailScreen(
             )
         }
 
-        // ── Folha "Mais opções" do botão "..." (Hotfix v1.47.1, Fix 5b) ───
-        // As mesmas ações da fileira de botões redondos (que continua lá).
-        if (detailOptionsOpen) {
-            DetailOptionsSheet(
-                title = title,
-                isSeries = isSeries,
-                hasTrailer = state.trailerKey.isNotBlank(),
-                trailerLoading = trailerLoading,
-                isSaved = state.isSaved,
-                isDropped = isDropped,
-                tasteLiked = state.tasteLiked,
-                tasteDisliked = state.tasteDisliked,
-                tasteFavorite = state.tasteFavorite,
-                hasAbout = hasAbout,
-                onTrailer = { openTrailer() },
-                onToggleSave = { viewModel.toggleSave() },
-                onToggleDrop = {
-                    if (isDropped) l23Vm.undropSeries(detailItem.tmdbId)
-                    else l23Vm.dropSeries(detailItem.tmdbId)
-                },
-                onToggleLike = { viewModel.toggleTasteLike() },
-                onToggleDislike = { viewModel.toggleTasteDislike() },
-                onToggleFavorite = { viewModel.toggleTasteFavorite() },
-                onAbout = { aboutOpen = true },
-                onDismiss = { detailOptionsOpen = false },
-            )
-        }
-
         // ── Filmografia do ATOR (clicou no elenco) ──────────────────────────────
         state.personName?.let { person ->
             PersonFilmographySheet(
@@ -2164,126 +2159,6 @@ private fun AboutTitleSheet(
                 }
             }
         }
-    }
-}
-
-// ── Folha "Mais opções" do botão "..." (Hotfix v1.47.1, Fix 5b) ───────────
-// As mesmas ações da fileira de botões redondos — nada novo, nada removido.
-// Mesmo visual da folha Sobre (scrim + card inferior); a fileira continua
-// existindo, a folha é só um atalho ao lado do Reproduzir, estilo Nuvio.
-@Composable
-private fun DetailOptionsSheet(
-    title: String,
-    isSeries: Boolean,
-    hasTrailer: Boolean,
-    trailerLoading: Boolean,
-    isSaved: Boolean,
-    isDropped: Boolean,
-    tasteLiked: Boolean,
-    tasteDisliked: Boolean,
-    tasteFavorite: Boolean,
-    hasAbout: Boolean,
-    onTrailer: () -> Unit,
-    onToggleSave: () -> Unit,
-    onToggleDrop: () -> Unit,
-    onToggleLike: () -> Unit,
-    onToggleDislike: () -> Unit,
-    onToggleFavorite: () -> Unit,
-    onAbout: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    androidx.activity.compose.BackHandler(onBack = onDismiss)
-    Box(
-        Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.75f))
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onDismiss),
-        contentAlignment = Alignment.BottomCenter,
-    ) {
-        Column(
-            Modifier.fillMaxWidth()
-                .clip(RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp))
-                .background(Background)
-                .border(1.dp, Border, RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp))
-                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = {})
-                .padding(com.aotv.app.ui.common.pagePadding())
-                .navigationBarsPadding(),
-        ) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("OPÇÕES", color = Accent, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, fontFamily = ManropeFontFamily, letterSpacing = 1.2.sp)
-                    Text(title, color = TextPrimary, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, fontFamily = SoraFontFamily, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                GlassCircleButton(icon = Icons.Default.Close, onClick = onDismiss, size = 38.dp, iconTint = TextSecondary, contentDescription = "Fechar")
-            }
-            Spacer(Modifier.height(6.dp))
-            if (hasTrailer) {
-                DetailOptionRow(
-                    icon = Icons.Default.Theaters,
-                    label = if (trailerLoading) "Carregando trailer" else "Trailer",
-                    onClick = { onDismiss(); onTrailer() },
-                )
-            }
-            DetailOptionRow(
-                icon = if (isSaved) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
-                label = if (isSaved) "Salvo ✓" else "Minha Lista",
-                tint = if (isSaved) Accent else TextPrimary,
-                onClick = { onDismiss(); onToggleSave() },
-            )
-            if (isSeries) {
-                DetailOptionRow(
-                    icon = if (isDropped) Icons.Default.Restore else Icons.Default.Block,
-                    label = if (isDropped) "Desfazer abandono" else "Abandonar série",
-                    tint = if (isDropped) Accent else LiveRed,
-                    onClick = { onDismiss(); onToggleDrop() },
-                )
-            }
-            DetailOptionRow(
-                icon = Icons.Default.ThumbUp,
-                label = if (tasteLiked) "Gostei ✓" else "Gostei",
-                tint = if (tasteLiked) Accent else TextPrimary,
-                onClick = { onDismiss(); onToggleLike() },
-            )
-            DetailOptionRow(
-                icon = Icons.Default.ThumbDown,
-                label = if (tasteDisliked) "Não gostei ✓" else "Não gostei",
-                tint = if (tasteDisliked) LiveRed else TextPrimary,
-                onClick = { onDismiss(); onToggleDislike() },
-            )
-            DetailOptionRow(
-                icon = if (tasteFavorite) Icons.Default.Star else Icons.Default.StarBorder,
-                label = if (tasteFavorite) "Favorito ✓" else "Favorito",
-                tint = if (tasteFavorite) Gold else TextPrimary,
-                onClick = { onDismiss(); onToggleFavorite() },
-            )
-            if (hasAbout) {
-                DetailOptionRow(
-                    icon = Icons.Default.Info,
-                    label = "Sobre o título",
-                    onClick = { onDismiss(); onAbout() },
-                )
-            }
-            Spacer(Modifier.height(8.dp))
-        }
-    }
-}
-
-/** Uma linha da folha de opções: ícone + rótulo, mesma ação do botão redondo. */
-@Composable
-private fun DetailOptionRow(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    label: String,
-    tint: Color = TextPrimary,
-    onClick: () -> Unit,
-) {
-    Row(
-        Modifier.fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 4.dp, vertical = 13.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(22.dp))
-        Text(label, color = TextPrimary, fontSize = 15.sp, fontFamily = ManropeFontFamily, fontWeight = FontWeight.SemiBold)
     }
 }
 
@@ -3607,163 +3482,155 @@ private fun EpisodeRowCard(
         }
         return
     }
-    FlowRow(
+    // Round 2 (v1.48.0), estilo Nuvio: card GRANDE e de ALTURA IGUAL — a arte
+    // 16:9 ocupa o card inteiro e a informação fica DENTRO dela (scrim em
+    //baixo). A descrição corta com reticências: nunca estica o card.
+    Box(
         modifier
-            .fillMaxWidth()
+            .then(if (stacked) Modifier.fillMaxWidth().aspectRatio(16f / 9f) else Modifier.height(191.dp))
             .clip(RoundedCornerShape(16.dp))
             .background(BackgroundCard)
             .border(1.dp, cardBorder, RoundedCornerShape(16.dp))
             // (A) tocar o card abre o painel de fontes/servidores do episódio
             .combinedClickable(interactionSource = rowSrc, indication = androidx.compose.foundation.LocalIndication.current, onClick = onSelect, onLongClick = onLongClick)
-            .padding(10.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+            .alpha(cardAlpha),
     ) {
-        // Thumbnail 16:9 com overlay + play glass
+        // Arte em tela cheia (anti-spoiler do Lote 11 mantido: não visto =
+        // blur; abaixo do Android 12, véu escuro).
+        if (episode.stillUrl.isNotBlank()) {
+            AsyncImage(
+                model = episode.stillUrl,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize().blurBehind(hideSpoiler, spoilerBlurEffect),
+            )
+        }
+        if (hideSpoiler && spoilerBlurEffect == null) {
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.7f)))
+        }
+        // Scrim de legibilidade: escurece embaixo, onde a informação entra.
         Box(
             Modifier
-                .then(if (stacked) Modifier.fillMaxWidth().aspectRatio(16f / 9f) else Modifier.width(160.dp).height(90.dp))
-                .align(Alignment.CenterVertically)
-                .clip(RoundedCornerShape(12.dp))
-                .background(BackgroundCard2)
-                .border(1.dp, Border, RoundedCornerShape(12.dp))
-                .alpha(cardAlpha),
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        0f to Color.Black.copy(alpha = 0.10f),
+                        0.45f to Color.Transparent,
+                        1f to Color.Black.copy(alpha = 0.88f),
+                    ),
+                ),
+        )
+        // Play no centro: o círculo dá play; o card abre as fontes.
+        Box(
+            Modifier
+                .align(Alignment.Center)
+                .size(40.dp)
+                .clip(CircleShape)
+                .background(when {
+                    watched -> Accent.copy(alpha = 0.92f)
+                    watching -> watchingColor.copy(alpha = 0.92f)
+                    else -> GlassBg
+                })
+                .border(1.dp, when {
+                    watched -> Accent
+                    watching -> watchingColor
+                    else -> BorderSubtle
+                }, CircleShape)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onPlay,
+                ),
             contentAlignment = Alignment.Center,
         ) {
-            if (episode.stillUrl.isNotBlank()) {
-                AsyncImage(
-                    model = episode.stillUrl,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    // Anti-spoiler (Lote 11): a arte do episódio não assistido
-                    // é desfocada; abaixo do Android 12 o efeito é null e o
-                    // véu escuro abaixo cobre a arte no lugar do blur.
-                    modifier = Modifier.fillMaxSize().blurBehind(hideSpoiler, spoilerBlurEffect),
-                )
-            }
-            // Véu escuro p/ esconder a arte sem RenderEffect (abaixo do Android 12).
-            if (hideSpoiler && spoilerBlurEffect == null) {
-                Box(
-                    Modifier
-                        .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.7f)),
-                )
-            }
-            // Dark overlay p/ legibilidade do play
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.28f)),
+            Icon(
+                if (watched) Icons.Default.Check else Icons.Default.PlayArrow,
+                null,
+                tint = if (watched || watching) Color.White else TextPrimary,
+                modifier = Modifier.size(17.dp),
             )
-            // Círculo: visto=check(Accent) · vendo=play(âmbar) · não visto=play(glass)
-            Box(
-                Modifier
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .background(when {
-                        watched -> Accent.copy(alpha = 0.92f)
-                        watching -> watchingColor.copy(alpha = 0.92f)
-                        else -> GlassBg
-                    })
-                    .border(1.dp, when {
-                        watched -> Accent
-                        watching -> watchingColor
-                        else -> BorderSubtle
-                    }, CircleShape),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    if (watched) Icons.Default.Check else Icons.Default.PlayArrow,
-                    null,
-                    tint = if (watched || watching) Color.White else TextPrimary,
-                    modifier = Modifier.size(15.dp),
-                )
-            }
-            // Episode number badge (canto inferior-esquerda)
-            Box(
-                Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(6.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(Color.Black.copy(alpha = 0.55f))
-                    .padding(horizontal = 6.dp, vertical = 2.dp),
-            ) {
-                Text(
-                    "EP ${episode.episodeNumber}",
-                    color = Color.White,
-                    fontSize = 11.sp,
-                    lineHeight = 15.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    fontFamily = ManropeFontFamily,
-                    letterSpacing = 0.5.sp,
-                )
-            }
         }
-
-        // Title + overview
-        Column(
-            Modifier.then(if (stacked) Modifier.fillMaxWidth() else Modifier.weight(1f))
-                .align(Alignment.CenterVertically).alpha(cardAlpha),
+        // Nº do episódio no canto superior-esquerdo; VISTO/VENDO no direito.
+        Box(
+            Modifier
+                .align(Alignment.TopStart)
+                .padding(8.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(Color.Black.copy(alpha = 0.55f))
+                .padding(horizontal = 6.dp, vertical = 2.dp),
         ) {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    displayTitle,
-                    fontWeight = FontWeight.ExtraBold,
-                    fontSize = 15.sp,
-                    color = TextPrimary,
-                    maxLines = 2,
-                    lineHeight = 20.sp,
-                    overflow = TextOverflow.Ellipsis,
-                    fontFamily = SoraFontFamily,
-                    modifier = if (stacked) Modifier.fillMaxWidth() else Modifier.weight(1f, fill = false),
-                )
-                // Badge: VISTO (≥90%) ou VENDO (em andamento)
-                if (watched || watching) {
-                    val badgeColor = if (watched) Accent else watchingColor
-                    Text(
-                        if (watched) "VISTO" else "VENDO",
-                        color = badgeColor,
-                        fontSize = 11.sp,
-                        lineHeight = 15.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        fontFamily = ManropeFontFamily,
-                        letterSpacing = 0.5.sp,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(5.dp))
-                            .background(badgeColor.copy(alpha = 0.16f))
-                            .border(1.dp, badgeColor.copy(alpha = 0.35f), RoundedCornerShape(5.dp))
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                    )
-                }
-            }
+            Text(
+                "EP ${episode.episodeNumber}",
+                color = Color.White,
+                fontSize = 11.sp,
+                lineHeight = 15.sp,
+                fontWeight = FontWeight.ExtraBold,
+                fontFamily = ManropeFontFamily,
+                letterSpacing = 0.5.sp,
+            )
+        }
+        if (watched || watching) {
+            val badgeColor = if (watched) Accent else watchingColor
+            Text(
+                if (watched) "VISTO" else "VENDO",
+                color = badgeColor,
+                fontSize = 10.sp,
+                lineHeight = 14.sp,
+                fontWeight = FontWeight.ExtraBold,
+                fontFamily = ManropeFontFamily,
+                letterSpacing = 0.5.sp,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(8.dp)
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(badgeColor.copy(alpha = 0.16f))
+                    .border(1.dp, badgeColor.copy(alpha = 0.35f), RoundedCornerShape(5.dp))
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+            )
+        }
+        // Informação DENTRO da arte (canto inferior): título · meta · parte da
+        // sinopse — cada linha corta com reticências, o card nunca estica.
+        Column(
+            Modifier
+                .align(Alignment.BottomStart)
+                .fillMaxWidth()
+                .padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                displayTitle,
+                color = Color.White,
+                fontWeight = FontWeight.ExtraBold,
+                fontSize = 15.sp,
+                lineHeight = 20.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                fontFamily = SoraFontFamily,
+            )
             if (epMeta.isNotEmpty()) {
                 Text(
                     epMeta.joinToString("  ·  "),
-                    fontSize = 11.sp,
-                    lineHeight = 15.sp,
-                    color = TextSecondary,
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                    color = Color.White.copy(alpha = 0.78f),
                     fontWeight = FontWeight.SemiBold,
                     fontFamily = ManropeFontFamily,
-                    modifier = Modifier.padding(top = 3.dp),
-                    maxLines = if (stacked) 2 else 1,
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
             if (episode.overview.isNotBlank() && !hideSpoiler) {
                 Text(
                     episode.overview,
-                    fontSize = 13.sp,
-                    color = TextTertiary,
-                    maxLines = 3,
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                    color = Color.White.copy(alpha = 0.62f),
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     fontFamily = ManropeFontFamily,
-                    modifier = Modifier.padding(top = 3.dp),
-                    lineHeight = 18.sp,
                 )
             }
         }
-
-        SmallPlayBtn("PLAY", Accent, onPlay, Modifier.align(Alignment.CenterVertically))
     }
 }
 
@@ -3798,51 +3665,6 @@ private fun SmallPlayBtn(label: String, accentColor: Color, onClick: () -> Unit,
             fontWeight = FontWeight.ExtraBold,
             fontFamily = ManropeFontFamily,
             letterSpacing = 0.4.sp,
-        )
-    }
-}
-
-// ── Fundo cinematográfico (Fase B) ────────────────────────────────────────────
-// Arte em tela cheia atrás da página, desfocada (RenderEffect, API 31+) e
-// escurecida p/ o texto continuar legível. Em API mais baixa fica só a arte
-// escurecida — sem blur, sem biblioteca nova. A escala 1.18 cobre as bordas
-// que o blur deixaria transparentes.
-@Composable
-private fun CinematicBackdrop(backdropUrl: String, sheetOpen: Boolean = false) {
-    // RenderEffect criado 1× (antes era criado dentro do graphicsLayer a cada
-    // recomposição). Com a folha aberta o blur nem é aplicado.
-    val blur = remember {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            RenderEffect.createBlurEffect(28f, 28f, Shader.TileMode.CLAMP).asComposeRenderEffect()
-        } else {
-            null
-        }
-    }
-    Box(Modifier.fillMaxSize()) {
-        AsyncImage(
-            model = backdropUrl,
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier
-                .fillMaxSize()
-                .scale(1.18f)
-                .then(
-                    if (blur != null && !sheetOpen) {
-                        Modifier.graphicsLayer { renderEffect = blur }
-                    } else Modifier
-                ),
-        )
-        Box(
-            Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        listOf(
-                            Background.copy(alpha = 0.55f),
-                            Background.copy(alpha = 0.68f),
-                        ),
-                    ),
-                ),
         )
     }
 }

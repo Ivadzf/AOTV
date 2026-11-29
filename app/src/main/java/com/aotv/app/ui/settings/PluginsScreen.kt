@@ -336,6 +336,15 @@ fun PluginsScreen(
                 p.supportedTypes.joinToString(" · ") { if (it == "movie") "Filmes" else "Séries" },
                 enabled = false,
             ),
+            // Acessos do plugin (Lote 19): todo scraper roda na MESMA sandbox
+            // (QuickJS), então a superfície é a mesma p/ todos — o menu registra
+            // o que ele alcança. A chave TMDB nunca chega ao JS: o fetch do
+            // TMDB passa pela ponte nativa, que injeta o api_key fora do código.
+            PluginMenuItem(
+                "Acessos",
+                "Rede (fetch) · HTML (cheerio) · TMDB pela ponte do app, sem ver a chave · integridade do código verificada",
+                enabled = false,
+            ),
             PluginMenuItem(lastRun?.let { formatLastRun(it) } ?: "Ainda não executado.", lastRun?.let { "${it.millis} ms" }.orEmpty(), enabled = false),
         )) { provider = null }
     }

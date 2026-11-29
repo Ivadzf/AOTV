@@ -88,6 +88,8 @@ object AotvBackup {
     /** Globais que o backup leva (fora os segredos): tema, blur e o resto do aparelho. */
     val GLOBAL_KEYS = setOf(
         "theme_palette_v1", "custom_theme_v1", "pref_panel_blur",
+        // Lote 19 (item 5): escala global da interface (do aparelho, como o blur).
+        "ui_scale",
         "plugin_timeout_sec", "plugin_concurrency", "plugin_auto_update", "plugin_global_enabled",
         "aotv_catalog_on", "platform_mode",
         "intro_marks_v1", "home_auto_on_v1", "nuvio_profile_links_v1",

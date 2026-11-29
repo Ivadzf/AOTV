@@ -1211,6 +1211,11 @@ fun MoviesNavigation(
     // botão "Novidades" do banner (não confundir com o "What's new" da
     // versão instalada, mais abaixo).
     var pendingChangelog by remember { mutableStateOf<String?>(null) }
+    // Lote 19 (item 2): diálogo "Atualização disponível" estilo BestCine —
+    // aparece em toda abertura de perfil enquanto houver atualização
+    // pendente; "Depois" dispensa só nesta sessão (o estado vive em
+    // remember, então trocar de perfil reinicia o app e o diálogo volta).
+    var updateDialogDismissed by remember { mutableStateOf(false) }
     val updateAvailable =
         updateState as? com.aotv.app.data.remote.UpdateCheckResult.Available
 
@@ -1523,6 +1528,22 @@ fun MoviesNavigation(
                 confirmButton = {
                     TextButton(onClick = { pendingChangelog = null }) { Text("Entendi") }
                 },
+            )
+        }
+        // Lote 19 (item 2): diálogo BestCine de atualização pendente —
+        // modal, independente do banner (aparece mesmo onde o banner
+        // não aparece, ex. TV/tablet).
+        if (availableUpdate != null && !updateDialogDismissed) {
+            AppUpdateDialog(
+                tag = availableUpdate.release.tag,
+                sizeBytes = availableUpdate.release.sizeBytes,
+                changelog = availableUpdate.release.changelog,
+                downloading = updateDownloading,
+                downloadProgress = updateDownloadProgress,
+                downloadError = updateDownloadError,
+                ready = settingsVm.isUpdateReady(availableUpdate.release.tag),
+                onUpdate = { settingsVm.downloadAndInstallUpdate() },
+                onLater = { updateDialogDismissed = true },
             )
         }
         // Lote 2 item 3 (v1.47.0): overlay do medidor de quadros — canto

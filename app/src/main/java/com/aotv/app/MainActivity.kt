@@ -6,10 +6,13 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
@@ -70,6 +73,16 @@ class MainActivity : ComponentActivity() {
             val palette = if (amoled) basePalette.withAmoled() else basePalette
             LaunchedEffect(palette) { if (currentPalette != palette) setCurrentPalette(palette) }
             AotvTheme {
+                // Escala global da interface (Lote 19, item 5): o fator do
+                // usuário multiplica a densidade — tudo que mede em dp/sp
+                // (controles do player, botões, painéis, listas, textos)
+                // cresce/encolhe junto, como o TV_REM_SCALE fixo da TV
+                // generalizado p/ escolha do usuário.
+                val uiScale by platformPrefs.uiScaleFlow.collectAsStateWithLifecycle()
+                val baseDensity = LocalDensity.current
+                CompositionLocalProvider(
+                    LocalDensity provides Density(baseDensity.density * uiScale, baseDensity.fontScale),
+                ) {
                 val deviceLayout = currentDeviceLayout(platformPrefs.platformMode)
                 // Estável entre recomposições: sem ele, o lambda novo a cada vez
                 // impedia o Compose de pular o MoviesNavigation no wrapper.
@@ -107,13 +120,13 @@ class MainActivity : ComponentActivity() {
                     com.aotv.app.ui.common.ProvideTvMode(deviceLayout == DeviceLayout.TV) {
                         com.aotv.app.ui.settings.FirstRunScreen(onDone = { onboarding = false })
                     }
-                    return@AotvTheme
+                    return@CompositionLocalProvider
                 }
                 if (picking) {
                     com.aotv.app.ui.common.ProvideTvMode(deviceLayout == DeviceLayout.TV) {
                         com.aotv.app.ui.settings.ProfilesScreen(onPicked = { picking = false })
                     }
-                    return@AotvTheme
+                    return@CompositionLocalProvider
                 }
                 // Ranking e resumo das fontes, lidos num wrapper próprio e
                 // entregues aos cartões por CompositionLocal — antes cada emissão
@@ -127,6 +140,7 @@ class MainActivity : ComponentActivity() {
                             onRestartApp = onRestartApp,
                         )
                     }
+                }
                 }
             }
         }
