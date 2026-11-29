@@ -443,12 +443,12 @@ internal fun proxyHeadersOf(hints: com.google.gson.JsonElement?): Map<String, St
         ?: return emptyMap()
     val out = LinkedHashMap<String, String>()
     for (k in obj.keySet()) {
-        val v = obj.get(k)?.takeIf { it.isJsonPrimitive }?.asString ?: continue
+        val v = obj.get(k)?.takeIf { it.isJsonPrimitive }?.takeIf { it.asJsonPrimitive.isString }?.asString ?: continue
         if (k.isNotBlank() && v.isNotBlank()) out[k] = v
     }
     obj.get("request")?.takeIf { it.isJsonObject }?.asJsonObject?.let { req ->
         for (k in req.keySet()) {
-            val v = req.get(k)?.takeIf { it.isJsonPrimitive }?.asString ?: continue
+            val v = req.get(k)?.takeIf { it.isJsonPrimitive }?.takeIf { it.asJsonPrimitive.isString }?.asString ?: continue
             if (k.isNotBlank() && v.isNotBlank()) out[k] = v
         }
     }
@@ -459,7 +459,7 @@ internal fun proxyHeadersOf(hints: com.google.gson.JsonElement?): Map<String, St
  * string numérica ou ISO-8601 ("2026-02-10T00:00:00Z", com offset também).
  * null = não dá pra interpretar — e aí o vídeo não vira programa do guia. */
 private fun epochMsOf(el: com.google.gson.JsonElement?): Long? {
-    val p = el?.takeIf { it.isJsonPrimitive } ?: return null
+    val p = el?.takeIf { it.isJsonPrimitive }?.asJsonPrimitive ?: return null
     val asNumber = if (p.isNumber) p.asDouble else p.asString.trim().toDoubleOrNull()
     if (asNumber != null && asNumber.isFinite())
         return if (asNumber > 1e12) asNumber.toLong() else (asNumber * 1000).toLong()

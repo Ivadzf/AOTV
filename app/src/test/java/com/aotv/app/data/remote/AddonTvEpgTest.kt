@@ -81,7 +81,8 @@ class AddonTvEpgTest {
 
     @Test
     fun `hora da descricao fica no dia de now`() {
-        val list = epgFromMeta(meta(desc = "08:00 - Manhã"), now, zone)
+        // Duas linhas: cada programa acaba quando o próximo começa.
+        val list = epgFromMeta(meta(desc = "08:00 - Manhã\n09:00 - Jornal"), now, zone)
         assertEquals(1, list.size)
         // 08:00 do dia 13/11/2026 em São Paulo — antes do meio-dia, já passou.
         assertTrue(list[0].start < now)

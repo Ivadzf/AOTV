@@ -1041,6 +1041,28 @@ class MovieDetailViewModel @Inject constructor(
     /** Autoplay do trailer só no Wi-Fi (padrão: sim). */
     fun trailerAutoplayWifiOnly(): Boolean = prefs.trailerAutoplayWifiOnly
 
+    // ── Lote v1.47.3 — aviso de estreia no calendário ──────────────────────
+    // Botão do detalhe que aparece quando o título AINDA vai lançar (filme:
+    // release_date futura; série: próximo episódio futuro). A data em si não
+    // vive aqui: o calendário de lançamentos relê do TMDB (cache de 6 h).
+
+    private val _releaseReminder = MutableStateFlow(false)
+
+    /** O título aberto tem aviso de estreia no calendário? */
+    val releaseReminder: kotlinx.coroutines.flow.StateFlow<Boolean> = _releaseReminder.asStateFlow()
+
+    /** Sincroniza o estado do aviso com a pref (quando o detalhe abre). */
+    fun syncReleaseReminder(tmdbId: Int, type: String) {
+        _releaseReminder.value = prefs.isCalendarManual("$type:$tmdbId")
+    }
+
+    /** Liga/desliga o aviso de estreia no calendário. */
+    fun toggleReleaseReminder(tmdbId: Int, type: String) {
+        val key = "$type:$tmdbId"
+        if (prefs.isCalendarManual(key)) prefs.removeCalendarManual(key) else prefs.addCalendarManual(key)
+        _releaseReminder.value = prefs.isCalendarManual(key)
+    }
+
     /** 👍 neste título (tira o 👎 se houver). */
     fun toggleTasteLike() {
         val item = stubItem ?: return

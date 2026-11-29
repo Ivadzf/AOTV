@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
@@ -327,6 +328,16 @@ fun MovieDetailScreen(
     val durationLabel = if (isSeries) "$numberOfSeasons temp." else ""
     // Série abandonada (Lote 23): o botão vira "Desfazer abandono".
     val isDropped = detailItem.tmdbId in droppedSeries
+    // Lote v1.47.3 — aviso de estreia no calendário: botão só aparece quando
+    // o título AINDA vai lançar (filme: data de lançamento futura; série:
+    // próximo episódio futuro). Estado na pref por perfil (calendar_manual_v1).
+    val releaseReminderOn by viewModel.releaseReminder.collectAsStateWithLifecycle()
+    LaunchedEffect(detailItem.tmdbId, item.type) { viewModel.syncReleaseReminder(detailItem.tmdbId, item.type.name) }
+    val futureRelease = remember(state.item, state.series) {
+        val iso = if (isSeries) state.series?.nextEpisodeDate.orEmpty() else state.item?.releaseDate.orEmpty()
+        val at = airDateMs(iso)
+        at != null && at >= todayMs()
+    }
     // Ordem TVDB (Lote 23): carrega o mapa da série quando o detalhe abre
     // (ou quando muda o título); sem chave ou com erro, o mapa fica null e
     // o navegador segue na ordem oficial.
@@ -843,6 +854,18 @@ fun MovieDetailScreen(
                                     contentDescription = if (isDropped) "Desfazer abandono" else "Abandonar série",
                                 )
                             }
+                            // Aviso de estreia no calendário (Lote v1.47.3): só quando
+                            // o título ainda vai lançar; ligado, entra no calendário de
+                            // lançamentos mesmo fora da Minha Lista/histórico.
+                            if (futureRelease) {
+                                GlassCircleButton(
+                                    icon = Icons.Default.CalendarMonth,
+                                    onClick = { viewModel.toggleReleaseReminder(detailItem.tmdbId, item.type.name) },
+                                    size = 52.dp,
+                                    iconTint = if (releaseReminderOn) Accent else TextPrimary,
+                                    contentDescription = if (releaseReminderOn) "Tirar do calendário de lançamentos" else "Avisar estreia no calendário",
+                                )
+                            }
                             // Lote 21 (v1.31.0) — 👍/👎/⭐ do gosto: o 👎 tira o
                             // título das recomendações; ⭐ com 3+ vira semente.
                             GlassCircleButton(
@@ -913,6 +936,15 @@ fun MovieDetailScreen(
                                         if (isDropped) l23Vm.undropSeries(detailItem.tmdbId)
                                         else l23Vm.dropSeries(detailItem.tmdbId)
                                     },
+                                )
+                            }
+                            // Aviso de estreia no calendário (Lote v1.47.3).
+                            if (futureRelease) {
+                                DetailActionIcon(
+                                    icon = Icons.Default.CalendarMonth,
+                                    label = if (releaseReminderOn) "No calendário ✓" else "Avisar",
+                                    tint = if (releaseReminderOn) Accent else TextPrimary,
+                                    onClick = { viewModel.toggleReleaseReminder(detailItem.tmdbId, item.type.name) },
                                 )
                             }
                             // Lote 21 (v1.31.0) — 👍/👎/⭐ do gosto.
