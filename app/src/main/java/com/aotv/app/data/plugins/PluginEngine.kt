@@ -438,8 +438,8 @@ class PluginEngine @Inject constructor(
             // mas a fila anda. A próxima execução do plugin cria um motor novo.
             val deferred = driverScope.async(pooled.dispatcher) {
                 val qjs = pooled.qjs ?: throw IllegalStateException("motor sem runtime")
-                val keyJson = prefs.tmdbApiKey.takeIf { it.isNotBlank() }?.let { JSONObject.quote(it) } ?: "undefined"
-                qjs.evaluate<String>("TMDB_API_KEY = $keyJson; globalThis.TMDB_API_KEY = $keyJson; 'ok';")
+                // SEGURANÇA (Lote 19): a chave TMDB não é mais injetada no motor
+                // em cada execução — o __nativeFetch a usa nativamente (abaixo).
                 driver(qjs)
             }
             val result = try {
@@ -547,7 +547,7 @@ class PluginEngine @Inject constructor(
                 val qjs = QuickJs.create(dispatcher)
                 pooled.qjs = qjs
                 defineBindings(qjs, pooled)
-                qjs.evaluate<String>(PluginPrelude.build(prefs.tmdbApiKey) + "\n;'ok';")
+                qjs.evaluate<String>(PluginPrelude.build() + "\n;'ok';")
                 readCryptoJsAsset()?.let { cryptoJs ->
                     qjs.evaluate<String>(cryptoJs + "\n;'ok';")
                     qjs.evaluate<String>(PluginPrelude.POST_CRYPTOJS)
@@ -670,7 +670,13 @@ class PluginEngine @Inject constructor(
         args: Array<Any?>, client: OkHttpClient, onStatus: ((Int) -> Unit)? = null,
         onBody: ((String) -> Unit)? = null,
     ): String {
-        val url = argStr(args, 0)
+        var url = argStr(args, 0)
+        // SEGURANÇA (Lote 19): URLs do TMDB recebem o api_key real aqui, dentro
+        // do app — o plugin nunca lê a chave (TMDB_API_KEY no JS é sempre "").
+        // Só toca no host oficial; qualquer outro URL passa intacto.
+        if (runCatching { java.net.URI(url).host }.getOrNull() == "api.themoviedb.org") {
+            url = withTmdbApiKey(url, prefs.tmdbApiKey)
+        }
         val opts = runCatching { JSONObject(argStr(args, 1)) }.getOrNull() ?: JSONObject()
         val method = opts.optString("method", "GET").uppercase().ifBlank { "GET" }
         val headersObj = opts.optJSONObject("headers")
@@ -716,6 +722,22 @@ class PluginEngine @Inject constructor(
                 .put("body", "")
                 .toString()
         }
+    }
+
+    /**
+     * Injeta/troca o api_key numa URL do TMDB sem expor a chave ao JS:
+     * remove qualquer api_key existente e anexa a do usuário. Chave vazia
+     * devolve a URL como está (o TMDB responde 401 — comportamento real).
+     */
+    private fun withTmdbApiKey(url: String, key: String): String {
+        if (key.isBlank()) return url
+        val stripped = url
+            .replace(Regex("([?&])api_key=[^&]*&?"), "$1")
+            .replace(Regex("\\?$"), "")
+            .replace(Regex("&&+"), "&")
+            .trimEnd('&')
+        val sep = if (stripped.contains('?')) '&' else '?'
+        return stripped + sep + "api_key=" + java.net.URLEncoder.encode(key, "UTF-8")
     }
 
     private fun hasHeaderIgnoreCase(headers: JSONObject?, name: String): Boolean {

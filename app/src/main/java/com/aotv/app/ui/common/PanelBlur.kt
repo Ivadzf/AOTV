@@ -43,19 +43,21 @@ import androidx.compose.ui.graphics.graphicsLayer
  *    Não há o que desfocar ali sem reescrever a tela; fora do escopo.
  *
  * ONDE É APLICADO (toggle "Blur nos painéis", padrão ligado):
- * - REMODEL v1.44.0: o blur atrás das folhas SAIU da página de detalhes
- *   ([com.aotv.app.ui.movies.MovieDetailScreen]) — a capa/backdrop fica
- *   limpa (estilo Nuvio) e as folhas (fontes, filmografia, Sobre) são
- *   opacas, escurecendo a página com o próprio scrim. Abaixo do
- *   Android 12, o [FrostedScrim] continua escurecendo o conteúdo atrás
- *   da folha. O blur anti-spoiler dos episódios não usa este toggle.
+ * - Lote 19 (item 4): o blur real VOLTOU ao detalhe — com a folha de fontes
+ *   ou a filmografia aberta, a página desfoca de verdade (RenderEffect na
+ *   página); a folha fica nítida por cima. Abaixo do Android 12, o
+ *   [FrostedScrim] continua escurecendo o conteúdo atrás da folha. O blur
+ *   anti-spoiler dos episódios não usa este toggle.
  * - Folha "Mais opções" do player (ModalBottomSheet em TouchPlayerControls):
  *   blur da JANELA via `WindowManager.LayoutParams.blurBehindRadius` (API
  *   31+, melhor esforço — a OEM pode ignorar) + scrim mais escuro como
  *   fallback abaixo do Android 12.
  * - Vidro fosco (translúcido, sem RenderEffect — ver [frostedColor]): painel
  *   lateral do player (fontes/legendas/áudio/episódios), pílula de
- *   navegação ("gota"), mini player e cartões de Continuar assistindo.
+ *   navegação ("gota") e mini player.
+ * - Lote 19 (item 4): os cartões de Continuar assistindo ganharam blur REAL
+ *   da própria arte ([ContinueCard]) no Android 12+ — a arte desfocada em
+ *   tela cheia atrás da informação, com scrim; fora dele, vidro fosco.
  *
  * ONDE NÃO É APLICADO (e por quê):
  * - Painéis do player atrás do VÍDEO: o vídeo roda numa Surface separada

@@ -82,6 +82,16 @@ class PluginService @Inject constructor(
         // Leitura do arquivo do provider fora da Main (era I/O de disco na
         // thread de UI a cada execução — um dos travamentos da v1.0.4).
         val code = withContext(Dispatchers.IO) { store.readCode(plugin.id) } ?: return emptyList()
+        // Integridade (Lote 19): o SHA-256 fixado na instalação tem que bater
+        // com o arquivo em disco — código alterado fora do app (tamper) não roda.
+        if (plugin.sha256.isNotBlank() && sha256(code) != plugin.sha256) {
+            recordLastRun(
+                plugin.id, null, 0, 0,
+                detail = "código alterado fora do app — reinstale o plugin no repositório",
+            )
+            Log.w(TAG, "plugin ${plugin.id}: sha256 divergente (código alterado)")
+            return emptyList()
+        }
         val timeoutMs = prefs.pluginTimeoutSec * 1000L
         val settings = store.pluginSettings(plugin.id)
         val started = System.currentTimeMillis()
@@ -158,6 +168,7 @@ class PluginService @Inject constructor(
     private fun recordLastRun(
         pluginId: String, error: Throwable?, count: Int, millis: Long, fetchStatus: Int = -1,
         consoleError: String? = null, bodyPreview: String? = null,
+        detail: String? = null,
     ) {
         runCatching {
             val now = System.currentTimeMillis()
@@ -171,6 +182,10 @@ class PluginService @Inject constructor(
             val extras = buildString {
                 if (!consoleError.isNullOrBlank()) append(" · erro: ${consoleError.take(100)}")
                 if (!bodyPreview.isNullOrBlank()) append(" · body: ${bodyPreview.take(60)}")
+            }
+            if (detail != null) {
+                prefs.setPluginLastRun(pluginId, PluginLastRun(status = "error", millis = millis, at = now, detail = detail))
+                return
             }
             val run = when {
                 error is TimeoutCancellationException -> PluginLastRun(
@@ -191,11 +206,20 @@ class PluginService @Inject constructor(
     /** Descritores de onSettings() (p/ a tela de Plugins). Vazio se não exportar. */
     suspend fun loadSettingDescriptors(plugin: InstalledPlugin): List<PluginSettingDescriptor> {
         val code = withContext(Dispatchers.IO) { store.readCode(plugin.id) } ?: return emptyList()
+        // Mesma guarda de integridade da execução (Lote 19): código alterado
+        // fora do app não roda — nem p/ ler as configurações.
+        if (plugin.sha256.isNotBlank() && sha256(code) != plugin.sha256) return emptyList()
         val timeoutMs = prefs.pluginTimeoutSec * 1000L
         return engine.runOnSettings(
             plugin = plugin, code = code,
             timeoutMs = timeoutMs, cookieJar = store.cookieJar(plugin.id),
         ).getOrDefault(emptyList())
+    }
+
+    /** SHA-256 do código (mesma conta do PluginStore — bate com o fixado na instalação). */
+    private fun sha256(text: String): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
     }
 
     private fun normalize(raw: PluginStreamRaw, providerName: String): StremioStream? {

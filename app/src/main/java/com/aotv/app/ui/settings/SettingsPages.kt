@@ -1069,6 +1069,10 @@ private fun LayoutPage(
     val mkSource by viewModel.mkChannelSource.collectAsStateWithLifecycle()
     val peakEnabled by viewModel.peakCinemaEnabled.collectAsStateWithLifecycle()
     val peakMood by viewModel.peakCinemaMood.collectAsStateWithLifecycle()
+    // Pôster personalizado (Lote 19, item 3): modelo de link + diálogo de edição.
+    val customPosterTemplate by viewModel.customPosterTemplate.collectAsStateWithLifecycle()
+    var showPosterTemplateDialog by remember { mutableStateOf(false) }
+    var posterTemplateDraft by remember { mutableStateOf("") }
     SettingsPageScaffold("Layout", "Personalizar Início e Coleções", onBack, highlightAnchor = highlightAnchor) {
         SettingsSection("Início", anchor = SettingsAnchors.LAYOUT_HOME)
         com.aotv.app.ui.common.SettingsGroup {
@@ -1236,6 +1240,81 @@ private fun LayoutPage(
                 onClick = { viewModel.setShowQualityBadges(!display.showQualityBadges) },
                 grouped = true,
                 divider = true,
+            )
+        }
+
+        // Pôster personalizado (Lote 19, item 3): modelo de link com marcadores.
+        com.aotv.app.ui.common.SettingsGroup {
+            com.aotv.app.ui.common.SettingsRow(
+                icon = Icons.Default.Image,
+                title = "Pôster personalizado",
+                sub = if (customPosterTemplate.isBlank())
+                    "Desligado. Cola um modelo de link (ex.: PublicMetaDB) com {tmdb_id}, {imdb_id}, {type} e {shape}"
+                else customPosterTemplate,
+                onClick = { posterTemplateDraft = customPosterTemplate; showPosterTemplateDialog = true },
+                grouped = true,
+            )
+        }
+        if (showPosterTemplateDialog) {
+            AlertDialog(
+                onDismissRequest = { showPosterTemplateDialog = false },
+                title = { Text("Pôster personalizado") },
+                text = {
+                    Column {
+                        Text(
+                            "Modelo de link com marcadores: {tmdb_id}/{id}, {imdb_id}, {type} (movie/series) e {shape} (poster/backdrop). Exemplo:",
+                            fontSize = 13.sp, color = TextSecondary, lineHeight = 18.sp,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            com.aotv.app.data.local.CustomPosters.EXAMPLE,
+                            fontSize = 12.sp, color = Accent,
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        com.aotv.app.ui.common.TvTextFieldGate { gate ->
+                            OutlinedTextField(
+                                value = posterTemplateDraft,
+                                onValueChange = { posterTemplateDraft = it },
+                                label = { Text("Modelo do link") },
+                                placeholder = { Text("https://…", color = TextTertiary) },
+                                singleLine = true,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = gate,
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = Accent,
+                                    unfocusedBorderColor = Border,
+                                    focusedContainerColor = Surface2,
+                                    unfocusedContainerColor = Surface2,
+                                    focusedTextColor = TextPrimary,
+                                    unfocusedTextColor = TextPrimary,
+                                    focusedLabelColor = Accent,
+                                    unfocusedLabelColor = TextTertiary,
+                                    cursorColor = Accent,
+                                ),
+                            )
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "Fica só no aparelho: o modelo não vai para backup nem sincronia.",
+                            fontSize = 12.sp, color = TextTertiary, lineHeight = 16.sp,
+                        )
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        viewModel.setCustomPosterTemplate(posterTemplateDraft)
+                        showPosterTemplateDialog = false
+                    }) { Text("Salvar") }
+                },
+                dismissButton = {
+                    if (customPosterTemplate.isNotBlank()) {
+                        TextButton(onClick = {
+                            viewModel.setCustomPosterTemplate("")
+                            posterTemplateDraft = ""
+                            showPosterTemplateDialog = false
+                        }) { Text("Limpar") }
+                    }
+                },
             )
         }
 
@@ -2659,6 +2738,8 @@ private fun AparenciaPage(
     val frameMeter by viewModel.frameMeter.collectAsStateWithLifecycle()
     // Lote 24 (v1.34.0), item 1: preto puro por cima do tema escolhido.
     val homeAmoled by viewModel.homeAmoled.collectAsStateWithLifecycle()
+    // Escala global da interface (Lote 19, item 5).
+    val uiScale by viewModel.uiScale.collectAsStateWithLifecycle()
     SettingsPageScaffold("Aparência", "Tema e aparelho", onBack, highlightAnchor = highlightAnchor) {
         SettingsSection("Tema", anchor = SettingsAnchors.APPEAR_THEME)
         // Única setting nova da Fase A. O composable vem de ui/theme/ThemePicker.kt
@@ -2675,6 +2756,21 @@ private fun AparenciaPage(
                 trailing = { Switch(checked = homeAmoled, onCheckedChange = { viewModel.setHomeAmoled(it) }, modifier = Modifier.focusProperties { canFocus = false }) },
                 onClick = { viewModel.setHomeAmoled(!homeAmoled) },
                 grouped = true,
+            )
+        }
+        // Escala global da interface (Lote 19, item 5): presets Pequeno/
+        // Padrão/Grande — o fator multiplica a densidade no MainActivity e
+        // escala TODO o app (player, botões, painéis, listas, textos).
+        SettingsCard {
+            PrefRow(
+                "Escala da interface",
+                listOf(0.85f to "Pequeno", 1f to "Padrão", 1.15f to "Grande"),
+                uiScale, viewModel::setUiScale,
+            )
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "Muda o tamanho de TUDO: controles do player, botões, barra de progresso, painéis, listas e textos.",
+                fontSize = 13.sp, color = TextSecondary, lineHeight = 18.sp,
             )
         }
         // Tema personalizado (Lote 3 item 3, v1.11.0): as 6 cores editáveis.

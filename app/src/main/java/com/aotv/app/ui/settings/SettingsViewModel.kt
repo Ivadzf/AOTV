@@ -403,6 +403,16 @@ class SettingsViewModel @Inject constructor(
     val addonShareCodeLast: StateFlow<String> = platformPrefs.addonShareCodeLastFlow
     fun setAddonShareCodeLast(v: String) { platformPrefs.addonShareCodeLast = v }
 
+    // ── Pôster personalizado por modelo de link (Lote 19, item 3) ────
+    // Chave do APARELHO fora das listas do backup/sync de propósito (a URL
+    // pode trazer chave/assinatura) — ver PlatformPrefs.customPosterTemplate.
+    val customPosterTemplate: StateFlow<String> = platformPrefs.customPosterTemplateFlow
+    fun setCustomPosterTemplate(v: String) { platformPrefs.customPosterTemplate = v }
+
+    // ── Escala global da interface (Lote 19, item 5) ────
+    val uiScale: StateFlow<Float> = platformPrefs.uiScaleFlow
+    fun setUiScale(v: Float) { platformPrefs.uiScale = v }
+
     // ── Atualizador dentro do app (Lote 12 — Frente 3, v1.22.0; Lote 18, v1.28.0) ──
     // Consulta a release mais recente do repo público no GitHub (sem login).
     // Sem releases publicadas, o estado é NoReleases — nunca "atualizado".
