@@ -47,9 +47,10 @@ class ReleaseInfoTest {
         assertEquals(1080, info.seeds)
     }
 
-    @Test fun velocidadeIncluiSetentaECincoPorCentoEExibeVirgula() {
-        assertEquals(listOf(.75f, 1f, 1.25f, 1.5f, 2f), PLAYBACK_SPEEDS)
+    @Test fun velocidadeIncluiZeroECincoESetentaECincoPorCentoEExibeVirgula() {
+        assertEquals(listOf(.5f, .75f, 1f, 1.25f, 1.5f, 2f), PLAYBACK_SPEEDS)
         assertEquals("1x", playbackSpeedText(1f))
+        assertEquals("0,5x", playbackSpeedText(.5f))
         assertEquals("0,75x", playbackSpeedText(.75f))
         assertEquals("1,25x", playbackSpeedText(1.25f))
         assertEquals("21h00  ·  termina às 22h20", clockLine(21 * 3_600_000L, 0, 3_600_000L, .75f, java.util.TimeZone.getTimeZone("UTC")))

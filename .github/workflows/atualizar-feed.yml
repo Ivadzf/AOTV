@@ -6,10 +6,12 @@
 # sem ele, o feed fica desatualizado e o app cai para a API de releases,
 # que não devolve sha256 (aí a conferência é só de tamanho).
 #
-# version/versionCode vêm de app/build.gradle.kts (a fonte da verdade do
-# build), não da tag. Se a tag publicada for mais antiga que o `latest`
-# atual, o `latest` fica como está (só a entrada em `versions` muda).
-# A release precisa de ao menos um asset .apk, senão o job falha de propósito.
+# version/versionCode vêm do app/build.gradle.kts NA TAG da release (checkout
+# em ref = tag), não da main — se a main andou depois da release, a versão no
+# feed tem que ser a do build que gerou o APK, não a de agora. Se a tag
+# publicada for mais antiga que o `latest` atual, o `latest` fica como está
+# (só a entrada em `versions` muda). A release precisa de ao menos um asset
+# .apk, senão o job falha de propósito.
 
 name: Atualizar feed de atualizações
 
@@ -29,7 +31,16 @@ jobs:
     name: updates.json a partir da release
     runs-on: ubuntu-latest
     steps:
+      # Dois checkouts: a TAG (fonte da versão — build.gradle.kts de como o APK
+      # foi compilado) e a main (onde o feed é commitado).
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name }}
+          path: tag-src
+
+      - uses: actions/checkout@v4
+        with:
+          path: main-src
 
       - name: Python 3.11
         uses: actions/setup-python@v5
@@ -39,9 +50,11 @@ jobs:
       - name: Gravar a release nova no feed
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/atualizar-feed.py "${{ github.event.release.tag_name }}"
+        run: python3 main-src/scripts/atualizar-feed.py "${{ github.event.release.tag_name }}" "tag-src/app/build.gradle.kts"
+        working-directory: main-src
 
       - name: Commit e push
+        working-directory: main-src
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
