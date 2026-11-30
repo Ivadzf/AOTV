@@ -1,8 +1,10 @@
+# IDE / sistema
 *.iml
-.gradle/
-/local.properties
 .idea/
 .DS_Store
+
+# Gradle / build
+.gradle/
 build/
 captures/
 .externalNativeBuild/
@@ -10,10 +12,14 @@ captures/
 .kotlin/
 local.properties
 
-# Keystores / segredos de assinatura — nunca versionar
+# Keystores / segredos de assinatura — nunca versionar. *.b64 também: o
+# debug.keystore.b64 já vazou p/ o repo uma vez e o commit 74984a8 tentou
+# criar esta regra e, por engano, RENOMEOU este arquivo p/ ".gitignore*.b64"
+# (nome que o git não lê) — nenhuma regra ficou em vigor até a 1.48.2.
 *.jks
 *.keystore
 keystore.properties
+*.b64
 
 # Fonte baixada por scripts/baixar-fonte.sh (binário; o script confere o SHA-256)
 /app/src/main/res/font/plus_jakarta_sans.ttf
