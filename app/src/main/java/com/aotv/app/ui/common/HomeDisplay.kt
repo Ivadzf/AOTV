@@ -50,26 +50,25 @@ fun homeGridSpacing(density: HomeDensity): Dp = if (density == HomeDensity.COMPA
  * com os antigos).
  */
 internal fun dynamicHomeBackground(hue: Int?, shade: PosterShade? = null): Brush {
+    // Redesign Lote 1 (v1.49.0): o teste do croma vem ANTES do retorno do
+    // hue < 0 — pôster acinzentado (croma < 20, ex.: Duna ~15) ganha o neutro
+    // levantado mesmo quando a própria matiz é rejeitada (hue = -1), em vez de
+    // cair no fundo sólido que lia como preto.
+    val neutral = detailNeutralGradient()
+    if (shade != null && shade.chroma < 20) {
+        return Brush.verticalGradient(listOf(neutral.top, neutral.mid, Background))
+    }
     if (hue == null || hue < 0) {
         // Pôster escuro/acinzentado sem matiz confiável (ex.: Dexter): um
         // gradiente neutro levemente levantado, em vez do fundo sólido que lia
         // como preto puro. Sem leitura de brilho, fundo sólido de sempre.
         if (shade != null && shade.brightness < 40) {
-            return Brush.verticalGradient(
-                listOf(Color.hsl(220f, 0.10f, 0.17f), Color.hsl(220f, 0.08f, 0.12f), Background),
-            )
+            return Brush.verticalGradient(listOf(neutral.top, neutral.mid, Background))
         }
         return Brush.verticalGradient(listOf(Background, Background))
     }
     val chromaF = ((shade?.chroma ?: 100) / 35f).coerceIn(0f, 1f)
     val brightF = ((shade?.brightness ?: 100) / 45f).coerceIn(0f, 1f)
-    // Opção A (fix 1.48.2): pôster ACINZENTADO (croma < 20, ex.: Duna ~15) —
-    // a matiz média não é confiável, descarta e usa o gradiente neutro.
-    if (shade != null && shade.chroma < 20) {
-        return Brush.verticalGradient(
-            listOf(Color.hsl(220f, 0.10f, 0.17f), Color.hsl(220f, 0.08f, 0.12f), Background),
-        )
-    }
     val darkDamp = 0.55f + 0.45f * brightF
     // Opção B (fix 1.48.2): sem o piso 0.18 — a saturação nasce do croma do
     // pôster (0.37 × chromaF × darkDamp; Duna ficaria em ~16%). Sem shade, o
