@@ -39,10 +39,31 @@ fun homeGridSpacing(density: HomeDensity): Dp = if (density == HomeDensity.COMPA
  * a mesma luminosidade do Background (0xFF0D0D0D, L ~0.05), então o gradiente
  * sumia e o detalhe ficava preto mesmo com a matiz lida. Mesma matiz, mesma
  * estrutura (topo → meio → Background); só mais luz e saturação.
+ *
+ * [shade] (Lote 19, v1.48.0) traz o brilho/croma MÉDIOS do pôster: pôster
+ * escuro clareia o gradiente (não vira preto) e dessatura (a matiz de pôster
+ * escuro é pouco confiável — Duna não vira um verde saturado); pôster
+ * acinzentado (croma baixo) dessatura também. Sem [shade], o comportamento é
+ * exatamente o de antes (os valores de baixo batem com os antigos).
  */
-fun dynamicHomeBackground(hue: Int?): Brush {
-    if (hue == null || hue < 0) return Brush.verticalGradient(listOf(Background, Background))
-    val top = Color.hsl(hue.toFloat(), 0.55f, 0.22f)
-    val mid = Color.hsl(hue.toFloat(), 0.45f, 0.14f)
+internal fun dynamicHomeBackground(hue: Int?, shade: PosterShade? = null): Brush {
+    if (hue == null || hue < 0) {
+        // Pôster escuro/acinzentado sem matiz confiável (ex.: Dexter): um
+        // gradiente neutro levemente levantado, em vez do fundo sólido que lia
+        // como preto puro. Sem leitura de brilho, fundo sólido de sempre.
+        if (shade != null && shade.brightness < 40) {
+            return Brush.verticalGradient(
+                listOf(Color.hsl(220f, 0.10f, 0.17f), Color.hsl(220f, 0.08f, 0.12f), Background),
+            )
+        }
+        return Brush.verticalGradient(listOf(Background, Background))
+    }
+    val chromaF = ((shade?.chroma ?: 100) / 35f).coerceIn(0f, 1f)
+    val brightF = ((shade?.brightness ?: 100) / 45f).coerceIn(0f, 1f)
+    val darkDamp = 0.55f + 0.45f * brightF
+    val sTop = (0.18f + 0.37f * chromaF) * darkDamp
+    val lTop = 0.27f - 0.05f * brightF
+    val top = Color.hsl(hue.toFloat(), sTop, lTop)
+    val mid = Color.hsl(hue.toFloat(), sTop * 0.8f, 0.17f - 0.03f * brightF)
     return Brush.verticalGradient(listOf(top, mid, Background))
 }

@@ -314,6 +314,70 @@ private suspend fun readPosterHue(
 }
 
 /**
+ * Brilho (0–100) e croma (0–100) MÉDIOS do pôster — o quão escuro e o quão
+ * colorido ele é (Lote 19, v1.48.0). O gradiente do fundo do detalhe usa os
+ * dois para não sair preto num pôster escuro (Dexter) nem numa cor agressiva
+ * num pôster acinzentado (a matiz de pôster escuro é pouco confiável).
+ */
+internal data class PosterShade(val brightness: Int, val chroma: Int)
+
+/** Brilho/croma médios de uma leitura 8 por 12 (mesma amostra da matiz). */
+private fun posterShade(bmp: Bitmap): PosterShade? = runCatching {
+    val small = Bitmap.createScaledBitmap(bmp, 8, 12, true)
+    val px = IntArray(96)
+    small.getPixels(px, 0, 8, 0, 0, 8, 12)
+    if (small !== bmp) small.recycle()
+    var lum = 0.0
+    var chroma = 0.0
+    for (p in px) {
+        val r = (p shr 16 and 0xFF) / 255.0
+        val g = (p shr 8 and 0xFF) / 255.0
+        val b = (p and 0xFF) / 255.0
+        val max = maxOf(r, g, b)
+        lum += 0.2126 * r + 0.7152 * g + 0.0722 * b
+        chroma += max - minOf(r, g, b)
+    }
+    PosterShade((lum / px.size * 100).roundToInt(), (chroma / px.size * 100).roundToInt())
+}.getOrNull()
+
+/** Lê o pôster 8×12 (memória ligada — no detalhe a matiz já o trouxe ao cache) e mede o brilho/croma. */
+private suspend fun readPosterShade(context: Context, url: String): PosterShade? {
+    val small = context.imageLoader.execute(
+        ImageRequest.Builder(context).data(url).size(8, 12).precision(Precision.INEXACT).scale(Scale.FILL)
+            .allowHardware(false).memoryCachePolicy(CachePolicy.ENABLED).networkCachePolicy(CachePolicy.ENABLED).build(),
+    )
+    val bmp = (small.drawable as? BitmapDrawable)?.bitmap ?: return null
+    return withContext(Dispatchers.Default) { posterShade(bmp) }
+}
+
+/**
+ * Brilho/croma do pôster pela URL, na mesma leitura da matiz ([rememberPosterHue]).
+ * Cache em "chave#shade" (ver [com.aotv.app.data.local.PosterInfo.shade]).
+ */
+@Composable
+internal fun rememberPosterShade(item: MovieItem): PosterShade? {
+    val info = LocalPosterInfo.current
+    val key = posterKey(item)
+    var shade by remember(key) { mutableStateOf(info?.shade(key)?.let { PosterShade(it.first, it.second) }) }
+    val readShade = remember(key) { shade == null && info != null && key.isNotEmpty() && item.posterUrl.startsWith("https://image.tmdb.org/") }
+    val context = LocalContext.current
+    if (readShade) LaunchedEffect(key) {
+        info?.waitTintsLoaded()
+        val cached = info?.shade(key)
+        if (cached != null) { shade = PosterShade(cached.first, cached.second); return@LaunchedEffect }
+        var s = runCatching { readPosterShade(context, item.posterUrl) }.getOrNull()
+        if (s == null) {
+            delay(500)
+            s = runCatching { readPosterShade(context, item.posterUrl) }.getOrNull()
+        }
+        val v = s ?: return@LaunchedEffect
+        shade = v
+        info?.putShade(key, v.brightness, v.chroma)
+    }
+    return shade
+}
+
+/**
  * Matiz dominante do pôster (0–359, null sem cor ou sem leitura). A cor sai de uma
  * leitura de 8 por 12 pixels, vinda do cache em disco, que nunca é desenhada.
  * O cartão parado na tela usa a mesma leitura em [rememberPosterVisual].

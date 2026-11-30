@@ -277,6 +277,24 @@ class PosterInfo @Inject constructor(
         }
     }
 
+    // Brilho médio (0–99) e croma médio (0–99) do pôster, guardados no MESMO
+    // mapa de tints com sufixo "#shade" (v vira brilho*100+croma): só o
+    // detalhe/Hero lê — o gradiente do fundo usa para não sair preto (pôster
+    // escuro) nem uma cor agressiva (pôster acinzentado). Os cartões seguem
+    // lendo só a matiz pela chave limpa, então nada muda para eles.
+    fun shade(key: String): Pair<Int, Int>? {
+        val v = synchronized(lock) { tints["$key#shade"] } ?: return null
+        return (v / 100) to (v % 100)
+    }
+
+    fun putShade(key: String, brightness: Int, chroma: Int) {
+        synchronized(lock) {
+            tints["$key#shade"] = brightness.coerceIn(0, 99) * 100 + chroma.coerceIn(0, 99)
+            while (tints.size > 800) tints.remove(tints.keys.first())
+            if (saveTintJob?.isActive != true) saveTintJob = scope.launch { delay(2000); saveTints() }
+        }
+    }
+
     private fun saveTints() {
         val o = JSONObject()
         synchronized(lock) {

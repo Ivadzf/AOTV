@@ -83,11 +83,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asComposeRenderEffect
@@ -389,7 +391,10 @@ fun MovieDetailScreen(
     val cinematicBg by detailPrefs.cinematic.collectAsStateWithLifecycle()
     // Lote 2 item 9a — fundo Ambilight: gradiente com a matiz do pôster (o mesmo
     // da Início); sem matiz, o fundo sólido de sempre. O cinematográfico segue preto.
+    // v1.48.1 — o gradiente também recebe o brilho/croma do pôster: pôster escuro
+    // (Dexter) não vira preto e acinzentado não vira uma cor agressiva (Duna).
     val posterHue = com.aotv.app.ui.common.rememberPosterHue(detailItem)
+    val posterShade = com.aotv.app.ui.common.rememberPosterShade(detailItem)
     val posterTransition by detailPrefs.posterTransition.collectAsStateWithLifecycle()
     val iconActions by detailPrefs.iconActions.collectAsStateWithLifecycle()
     val detailTabsOn by detailPrefs.tabs.collectAsStateWithLifecycle()
@@ -498,7 +503,7 @@ fun MovieDetailScreen(
             // Round 2 (v1.48.0): o fundo do detalhe é SEMPRE o gradiente pela
             // matiz do pôster (estilo Nuvio) — inclusive no modo cinematográfico,
             // que deixou de mostrar a arte desfocada atrás da página.
-            .background(com.aotv.app.ui.common.dynamicHomeBackground(posterHue)),
+            .background(com.aotv.app.ui.common.dynamicHomeBackground(posterHue, posterShade)),
     ) {
         // Blur real (Lote 19, item 4): com folha aberta (fontes, filmografia)
         // e o toggle ligado, a PÁGINA inteira desfoca de verdade (RenderEffect)
@@ -537,9 +542,12 @@ fun MovieDetailScreen(
                             alpha = introAlpha
                         },
                 ) {
-                    // Ken Burns backdrop image. No modo cinematográfico a arte já está
-                    // desfocada atrás da página inteira, então aqui não repete.
-                    if (!cinematicBg && heroBackdropUrl.isNotBlank()) {
+                    // Ken Burns backdrop image. No modo cinematográfico a arte
+                    // VOLTOU ao herói (v1.48.1 — sem ela o herói ficava só o
+                    // gradiente): o fundo da página continua sendo o gradiente da
+                    // matiz, e a arte dissolve no gradiente no pé do herói
+                    // (máscara DstOut em vez da faixa sólida de Background).
+                    if (heroBackdropUrl.isNotBlank()) {
                         AsyncImage(
                             model = heroBackdropUrl,
                             contentDescription = null,
@@ -548,7 +556,22 @@ fun MovieDetailScreen(
                                 .fillMaxSize()
                                 // Folha aberta: escala fixa — o valor animado não é
                                 // lido, então a recomposição por quadro para.
-                                .scale(if (sheetOpen) 1.08f else scale),
+                                .scale(if (sheetOpen) 1.08f else scale)
+                                .then(
+                                    if (cinematicBg) Modifier.drawWithContent {
+                                        drawContent()
+                                        // Apaga a arte do pé p/ cima do degradê: onde a
+                                        // máscara é opaca (preta) o pixel sai — o gradiente
+                                        // da página aparece por baixo, sem emenda dura.
+                                        drawRect(
+                                            Brush.verticalGradient(
+                                                0.45f to Color.Transparent,
+                                                1f to Color.Black,
+                                            ),
+                                            blendMode = BlendMode.DstOut,
+                                        )
+                                    } else Modifier,
+                                ),
                         )
                     } else if (heroBackdropUrl.isBlank()) {
                         // Sem arte: o gradiente azul escuro de antes. Com arte no modo
@@ -604,7 +627,8 @@ fun MovieDetailScreen(
                     )
 
                     // Bottom fade vertical to Background. Fora no modo cinematográfico:
-                    // o conteúdo abaixo precisa continuar vendo a arte desfocada.
+                    // no cinematográfico a emenda é o DstOut da arte acima (o gradiente
+                    // da página aparece por baixo).
                     // Lote 15 item 3 — o fade terminava em 0.99, colado na fronteira
                     // cabeçalho/conteúdo: a rampa (arte ainda visível sob o fundo
                     // semi-transparente) virava uma banda que parecia uma sombra
