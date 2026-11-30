@@ -4,12 +4,12 @@
       "universal": {
         "sha256": "46aefee0be7bca9a2d99f228e196c0ec5296f1c69695f75476a40f9a9433e045",
         "size": 88288939,
-        "url": "https://github.com/Ivadzf/AOTV/releases/download/1.48.1/AOTV-v1.48.1.apk"
+        "url": "https://github.com/Ivadzf/AOTV/releases/download/v1.48.1/AOTV-v1.48.1.apk"
       }
     },
     "changelog": "Novidades (Lote 19, PR #5)\n- Diálogo de atualização novo: \"Atualização disponível\" com versão, tamanho, changelog, progresso do download e botão \"Depois\" — aparece em toda abertura de perfil enquanto houver atualização pendente.\n- Pôster personalizado: modelo de link com marcadores `{tmdb_id}` / `{id}` / `{imdb_id}` / `{type}` / `{shape}` (ex.: PublicMetaDB), em Configurações → Layout → Pôsteres. O modelo nunca sai do aparelho (fora de backup e sincronia).\n- Blur real: a página do detalhe desfoca de verdade atrás das folhas; cartões do Continuar assistindo ganham a arte desfocada em tela cheia no Android 12+.\n- Escala global da interface: Pequeno / Padrão / Grande em Configurações → Aparência — escala o app inteiro.\n- Detalhe round 2: cards de episódio grandes e de altura igual (info dentro da arte), fileira de ações só depois do \"…\", fundo sempre no gradiente das cores do pôster, sinopse colada nos botões, tocar o pôster de uma temporada troca o fundo.\n- Chave TMDB fora dos plugins JS: os plugins nunca mais leem a chave — o app injeta o `api_key` nativamente só nas chamadas ao TMDB.\n- Tokens cifrados em repouso: AES-256-GCM com a chave no AndroidKeyStore para tokens de trackers, sessões, chaves de API, PIN dos pais e perfis de VPN (com migração do que estava em texto puro).\n- Integridade dos plugins: o SHA-256 fixado na instalação é verificado antes de cada execução — código alterado fora do app não roda.\n\n### Correções da 1.48.1 (PR #6)\n- MDBList no release: a NOTA AGREGADA não carregava no APK assinado.\n- Fundo cinematográfico: com o botão ligado, o herói não mostrava a imagem — só o gradiente. Agora a arte volta ao herói nos dois modos, e o gradiente segue o brilho do pôster.\n\nAtenção — APK assinado a partir desta versão\nEsta é a primeira release com o APK assinado com a chave própria do AOTV (antes era a chave de debug). É preciso desinstalar a versão anterior e instalar esta do zero — o Android não aceita atualizar por cima com assinatura diferente. Os dados locais se perdem, salvo restore pelo backup do Drive.\n\nSHA-256 (conferido no artefato)\n- SHA-256 do APK: `46aefee0be7bca9a2d99f228e196c0ec5296f1c69695f75476a40f9a9433e045`",
     "published_at": "2026-11-30T00:48:28Z",
-    "tag": "1.48.1",
+    "tag": "v1.48.1",
     "version": "1.48.1",
     "versionCode": 93
   },
@@ -19,12 +19,12 @@
         "universal": {
           "sha256": "46aefee0be7bca9a2d99f228e196c0ec5296f1c69695f75476a40f9a9433e045",
           "size": 88288939,
-          "url": "https://github.com/Ivadzf/AOTV/releases/download/1.48.1/AOTV-v1.48.1.apk"
+          "url": "https://github.com/Ivadzf/AOTV/releases/download/v1.48.1/AOTV-v1.48.1.apk"
         }
       },
       "changelog": "Novidades (Lote 19, PR #5)\n- Diálogo de atualização novo: \"Atualização disponível\" com versão, tamanho, changelog, progresso do download e botão \"Depois\" — aparece em toda abertura de perfil enquanto houver atualização pendente.\n- Pôster personalizado: modelo de link com marcadores `{tmdb_id}` / `{id}` / `{imdb_id}` / `{type}` / `{shape}` (ex.: PublicMetaDB), em Configurações → Layout → Pôsteres. O modelo nunca sai do aparelho (fora de backup e sincronia).\n- Blur real: a página do detalhe desfoca de verdade atrás das folhas; cartões do Continuar assistindo ganham a arte desfocada em tela cheia no Android 12+.\n- Escala global da interface: Pequeno / Padrão / Grande em Configurações → Aparência — escala o app inteiro.\n- Detalhe round 2: cards de episódio grandes e de altura igual (info dentro da arte), fileira de ações só depois do \"…\", fundo sempre no gradiente das cores do pôster, sinopse colada nos botões, tocar o pôster de uma temporada troca o fundo.\n- Chave TMDB fora dos plugins JS: os plugins nunca mais leem a chave — o app injeta o `api_key` nativamente só nas chamadas ao TMDB.\n- Tokens cifrados em repouso: AES-256-GCM com a chave no AndroidKeyStore para tokens de trackers, sessões, chaves de API, PIN dos pais e perfis de VPN (com migração do que estava em texto puro).\n- Integridade dos plugins: o SHA-256 fixado na instalação é verificado antes de cada execução — código alterado fora do app não roda.\n\n### Correções da 1.48.1 (PR #6)\n- MDBList no release: a NOTA AGREGADA não carregava no APK assinado.\n- Fundo cinematográfico: com o botão ligado, o herói não mostrava a imagem — só o gradiente. Agora a arte volta ao herói nos dois modos, e o gradiente segue o brilho do pôster.\n\nAtenção — APK assinado a partir desta versão\nEsta é a primeira release com o APK assinado com a chave própria do AOTV (antes era a chave de debug). É preciso desinstalar a versão anterior e instalar esta do zero — o Android não aceita atualizar por cima com assinatura diferente. Os dados locais se perdem, salvo restore pelo backup do Drive.\n\nSHA-256 (conferido no artefato)\n- SHA-256 do APK: `46aefee0be7bca9a2d99f228e196c0ec5296f1c69695f75476a40f9a9433e045`",
       "published_at": "2026-11-30T00:48:28Z",
-      "tag": "1.48.1",
+      "tag": "v1.48.1",
       "version": "1.48.1",
       "versionCode": 93
     },
