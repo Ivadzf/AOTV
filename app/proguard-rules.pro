@@ -22,6 +22,16 @@
     @com.google.gson.annotations.SerializedName <fields>;
 }
 
+# CRÍTICO (fix do "MDBList sem nota" na build minificada): os serviços que
+# declaram modelos Gson no PRÓPRIO arquivo (MDBList, Trakt, SubDL, TvMaze,
+# TVDB, OMDb, WatchProviders) têm campos SEM @SerializedName parseados por
+# reflexão (ex.: MdbRatingResult.ratings, MdbRatingEntry.source/value). Sem
+# esta regra o R8 ofusca esses nomes (ratings virou "c" e MdbRatingEntry
+# sumiu no APK de release) e o Gson devolve o mapa vazio — a nota do
+# MDBList desaparecia só no release. Mantém o NOME dos campos de todo o
+# pacote (a classe pode ser renomeada; o Gson lê por reflexão nos campos).
+-keepclassmembers class com.aotv.app.data.remote.** { <fields>; }
+
 # CRÍTICO: mantém a CLASSE INTEIRA de qualquer DTO Gson (com @SerializedName).
 # Sem isto, o R8 REMOVE/FUNDE classes parseadas por Gson manual que ficam fora do
 # pacote .dto (ex.: StremioStreamDto/StremioStreamResponse em data.remote) → o Gson
