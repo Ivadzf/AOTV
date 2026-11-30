@@ -26,30 +26,38 @@ import javax.inject.Singleton
 // Modelos
 // ══════════════════════════════════════════════════════════════════════════════
 
+// TODOS os campos com @SerializedName (fix 1.48.2): estes modelos ficam FORA
+// do pacote dto e, no release minificado, o R8 só mantém a CLASSE inteira de
+// quem tem pelo menos um campo anotado (regra -keepclasseswithmembers do
+// proguard) — a MdbRatingEntry, sem nenhum campo anotado, foi REMOVIDA do dex
+// e o genérico de `ratings` virou List<Object> → o Gson devolvia LinkedTreeMap
+// → ClassCastException no loop de ratingsMap e a nota agregada sumia no
+// release inteiro. Anotação em todos os campos deixa o mapeamento explícito e
+// imune a renomeação/ofuscação.
 data class MdbUserList(
-    val id: Int,
-    val name: String,
-    val mediatype: String,
-    val items: Int,
-    val likes: Int,
-    val description: String?
+    @SerializedName("id") val id: Int,
+    @SerializedName("name") val name: String,
+    @SerializedName("mediatype") val mediatype: String,
+    @SerializedName("items") val items: Int,
+    @SerializedName("likes") val likes: Int,
+    @SerializedName("description") val description: String?
 )
 
 data class MdbListItem(
-    val id: Int,
-    val title: String,
-    val year: Int?,
-    val score: Double?,
+    @SerializedName("id") val id: Int,
+    @SerializedName("title") val title: String,
+    @SerializedName("year") val year: Int?,
+    @SerializedName("score") val score: Double?,
     @SerializedName("score_average") val scoreAverage: Double?,
-    val mediatype: String,
-    val tmdbid: Int?,
-    val imdbid: String?
+    @SerializedName("mediatype") val mediatype: String,
+    @SerializedName("tmdbid") val tmdbid: Int?,
+    @SerializedName("imdbid") val imdbid: String?
 )
 
 data class MdbRatingResult(
-    val title: String?,
-    val year: Int?,
-    val score: Double?,
+    @SerializedName("title") val title: String?,
+    @SerializedName("year") val year: Int?,
+    @SerializedName("score") val score: Double?,
     @SerializedName("score_average") val scoreAverage: Double?,
     // Lote 21 (v1.31.0) — CAUSA RAIZ do "continua não funcionando": a API
     // real devolve `ratings` como ARRAY de {"source","value"} — o modelo
@@ -61,7 +69,7 @@ data class MdbRatingResult(
     // devolve title/year/score/score_average/ratings[...]). Fontes que
     // aparecem no array: imdb, metacritic, metacriticuser, trakt, tomatoes,
     // tomatoesaudience (ou "popcorn"), tmdb, letterboxd, myanimelist, mdb.
-    val ratings: List<MdbRatingEntry>?,
+    @SerializedName("ratings") val ratings: List<MdbRatingEntry>?,
     @SerializedName("imdbid") val imdbId: String? = null,
     @SerializedName("tmdbid") val tmdbId: Int? = null,
     // Lote 19 (v1.29.0): a API devolve {"response":"False","error":"..."}
@@ -74,10 +82,10 @@ data class MdbRatingResult(
 
 /** Uma nota de uma fonte no array `ratings` da API real (Lote 21). */
 data class MdbRatingEntry(
-    val source: String = "",
-    val value: Double? = null,
-    val count: Int? = null,
-    val votes: Int? = null
+    @SerializedName("source") val source: String = "",
+    @SerializedName("value") val value: Double? = null,
+    @SerializedName("count") val count: Int? = null,
+    @SerializedName("votes") val votes: Int? = null
 )
 
 // ── Lote 19 (v1.29.0): busca com fallback de título ────────────────────────

@@ -563,9 +563,14 @@ fun MovieDetailScreen(
                                         // Apaga a arte do pé p/ cima do degradê: onde a
                                         // máscara é opaca (preta) o pixel sai — o gradiente
                                         // da página aparece por baixo, sem emenda dura.
+                                        // v1.48.2: dissolução mais LONGA e com curva (começa
+                                        // a 30% e já perde mais da metade a 65%) — a faixa
+                                        // escura na fronteira da arte lia como uma linha
+                                        // dividindo o pôster do gradiente (estilo BestCine).
                                         drawRect(
                                             Brush.verticalGradient(
-                                                0.45f to Color.Transparent,
+                                                0.30f to Color.Transparent,
+                                                0.65f to Color.Black.copy(alpha = 0.55f),
                                                 1f to Color.Black,
                                             ),
                                             blendMode = BlendMode.DstOut,

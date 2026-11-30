@@ -32,6 +32,15 @@
 # pacote (a classe pode ser renomeada; o Gson lê por reflexão nos campos).
 -keepclassmembers class com.aotv.app.data.remote.** { <fields>; }
 
+# Cinto e suspensórios (fix 1.48.2 — o keep de <fields> acima NÃO impede o R8
+# de remover a CLASSE nem de reescrever o genérico p/ List<Object> quando o
+# elemento some: MdbRatingEntry (sem nenhum @SerializedName) foi removida do
+# dex da 1.48.1 e o ratings do MdbRatingResult virou List<Object> → o Gson
+# devolvia LinkedTreeMap e o loop de ratingsMap quebrava com
+# ClassCastException. Mantém a classe INTEIRA com a assinatura genérica.)
+-keep class com.aotv.app.data.remote.MdbRatingResult { *; }
+-keep class com.aotv.app.data.remote.MdbRatingEntry { *; }
+
 # CRÍTICO: mantém a CLASSE INTEIRA de qualquer DTO Gson (com @SerializedName).
 # Sem isto, o R8 REMOVE/FUNDE classes parseadas por Gson manual que ficam fora do
 # pacote .dto (ex.: StremioStreamDto/StremioStreamResponse em data.remote) → o Gson
