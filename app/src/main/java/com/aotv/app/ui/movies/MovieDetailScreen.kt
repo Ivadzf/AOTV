@@ -395,6 +395,42 @@ fun MovieDetailScreen(
     // (Dexter) não vira preto e acinzentado não vira uma cor agressiva (Duna).
     val posterHue = com.aotv.app.ui.common.rememberPosterHue(detailItem)
     val posterShade = com.aotv.app.ui.common.rememberPosterShade(detailItem)
+    // Redesign Lote 1 (v1.49.0) — gradiente do detalhe e emenda herói/página.
+    // Cor só com pôster realmente colorido e claro (modelo de confiança);
+    // acinzentado/quase preto → neutro levantado; sem leitura → fundo sólido.
+    val detailGrad = com.aotv.app.ui.common.detailHeroGradient(posterHue, posterShade)
+    val seamTop = detailGrad?.top
+        ?: (if (posterShade != null) com.aotv.app.ui.common.detailNeutralGradient().top else Background)
+    val seamMid = detailGrad?.mid
+        ?: (if (posterShade != null) com.aotv.app.ui.common.detailNeutralGradient().mid else Background)
+    // A parada do MEIO do gradiente da página fica EXATAMENTE na altura do
+    // herói: a arte dissolve nele e a fronteira herói/gradiente coincide cor
+    // por cor — não há linha possível (o problema da máscara DstOut v1.48.x).
+    val heroDp = (if (wide) (configuration.screenHeightDp * .95f).coerceIn(280f, 400f) else 380f) + (fontScale - 1f) * 180f
+    val heroFrac = (heroDp / configuration.screenHeightDp.coerceAtLeast(1)).coerceIn(0.2f, 0.85f)
+    val pageBrush = remember(seamTop, seamMid, heroFrac) {
+        Brush.verticalGradient(
+            colorStops = arrayOf(
+                0f to seamTop,
+                heroFrac to seamMid,
+                1f to Background,
+            ),
+        )
+    }
+    // Dissolução do herói (modo cinematográfico): pinta por cima da arte um
+    // degradê das PRÓPRIAS cores da página (topo transparente → meio opaco).
+    // Onde o pêndulo termina, a página continua na mesma cor — sem faixa.
+    val heroFadeBrush = remember(seamTop, seamMid) {
+        val blend = androidx.compose.ui.graphics.lerp(seamTop, seamMid, 0.62f)
+        Brush.verticalGradient(
+            colorStops = arrayOf(
+                0f to seamTop.copy(alpha = 0f),
+                0.32f to seamTop.copy(alpha = 0f),
+                0.62f to blend.copy(alpha = 0.72f),
+                1f to seamMid,
+            ),
+        )
+    }
     val posterTransition by detailPrefs.posterTransition.collectAsStateWithLifecycle()
     val iconActions by detailPrefs.iconActions.collectAsStateWithLifecycle()
     val detailTabsOn by detailPrefs.tabs.collectAsStateWithLifecycle()
@@ -503,7 +539,7 @@ fun MovieDetailScreen(
             // Round 2 (v1.48.0): o fundo do detalhe é SEMPRE o gradiente pela
             // matiz do pôster (estilo Nuvio) — inclusive no modo cinematográfico,
             // que deixou de mostrar a arte desfocada atrás da página.
-            .background(com.aotv.app.ui.common.dynamicHomeBackground(posterHue, posterShade)),
+            .background(pageBrush),
     ) {
         // Blur real (Lote 19, item 4): com folha aberta (fontes, filmografia)
         // e o toggle ligado, a PÁGINA inteira desfoca de verdade (RenderEffect)
@@ -567,27 +603,23 @@ fun MovieDetailScreen(
                                         // a 30% e já perde mais da metade a 65%) — a faixa
                                         // escura na fronteira da arte lia como uma linha
                                         // dividindo o pôster do gradiente (estilo BestCine).
-                                        drawRect(
-                                            Brush.verticalGradient(
-                                                0.30f to Color.Transparent,
-                                                0.65f to Color.Black.copy(alpha = 0.55f),
-                                                1f to Color.Black,
-                                            ),
-                                            blendMode = BlendMode.DstOut,
-                                        )
+                                        // Redesign Lote 1 (v1.49.0): a arte dissolve DENTRO
+                                        // das cores da página (heroFadeBrush) — substitui a
+                                        // máscara DstOut das v1.48.x, que deixava uma faixa
+                                        // escura lendo como linha entre pôster e gradiente.
+                                        drawRect(heroFadeBrush)
                                     } else Modifier,
                                 ),
                         )
                     } else if (heroBackdropUrl.isBlank()) {
-                        // Sem arte: o gradiente azul escuro de antes. Com arte no modo
-                        // cinematográfico não entra nada aqui (a arte já cobre a tela).
+                        // Sem arte: cinematográfico pinta as cores da página (emenda
+                        // perfeita com o fundo); fora dele, o gradiente azul de antes.
                         Box(
                             Modifier
                                 .fillMaxSize()
                                 .background(
-                                    Brush.linearGradient(
-                                        listOf(Color(0xFF1A2840), Color(0xFF0B1422)),
-                                    ),
+                                    if (cinematicBg) Brush.verticalGradient(listOf(seamTop, seamMid))
+                                    else Brush.linearGradient(listOf(Color(0xFF1A2840), Color(0xFF0B1422))),
                                 ),
                         )
                     }
@@ -647,8 +679,12 @@ fun MovieDetailScreen(
                                 Brush.verticalGradient(
                                     colorStops = arrayOf(
                                         0.0f to Color.Transparent,
-                                        0.30f to Background.copy(.45f),
-                                        0.62f to Background,
+                                        // Redesign Lote 1 (v1.49.0): o fade mira a cor da
+                                        // EMENDA (o meio do gradiente na altura do herói),
+                                        // não o fundo fixo — com gradiente ativo a fronteira
+                                        // herói/página some como no cinematográfico.
+                                        0.30f to seamMid.copy(alpha = 0.45f),
+                                        0.62f to seamMid,
                                     ),
                                 ),
                             ),

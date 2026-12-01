@@ -50,26 +50,25 @@ fun homeGridSpacing(density: HomeDensity): Dp = if (density == HomeDensity.COMPA
  * com os antigos).
  */
 internal fun dynamicHomeBackground(hue: Int?, shade: PosterShade? = null): Brush {
+    // Redesign Lote 1 (v1.49.0): o teste do croma vem ANTES do retorno do
+    // hue < 0 — pôster acinzentado (croma < 20, ex.: Duna ~15) ganha o neutro
+    // levantado mesmo quando a própria matiz é rejeitada (hue = -1), em vez de
+    // cair no fundo sólido que lia como preto.
+    val neutral = detailNeutralGradient()
+    if (shade != null && shade.chroma < 20) {
+        return Brush.verticalGradient(listOf(neutral.top, neutral.mid, Background))
+    }
     if (hue == null || hue < 0) {
         // Pôster escuro/acinzentado sem matiz confiável (ex.: Dexter): um
         // gradiente neutro levemente levantado, em vez do fundo sólido que lia
         // como preto puro. Sem leitura de brilho, fundo sólido de sempre.
         if (shade != null && shade.brightness < 40) {
-            return Brush.verticalGradient(
-                listOf(Color.hsl(220f, 0.10f, 0.17f), Color.hsl(220f, 0.08f, 0.12f), Background),
-            )
+            return Brush.verticalGradient(listOf(neutral.top, neutral.mid, Background))
         }
         return Brush.verticalGradient(listOf(Background, Background))
     }
     val chromaF = ((shade?.chroma ?: 100) / 35f).coerceIn(0f, 1f)
     val brightF = ((shade?.brightness ?: 100) / 45f).coerceIn(0f, 1f)
-    // Opção A (fix 1.48.2): pôster ACINZENTADO (croma < 20, ex.: Duna ~15) —
-    // a matiz média não é confiável, descarta e usa o gradiente neutro.
-    if (shade != null && shade.chroma < 20) {
-        return Brush.verticalGradient(
-            listOf(Color.hsl(220f, 0.10f, 0.17f), Color.hsl(220f, 0.08f, 0.12f), Background),
-        )
-    }
     val darkDamp = 0.55f + 0.45f * brightF
     // Opção B (fix 1.48.2): sem o piso 0.18 — a saturação nasce do croma do
     // pôster (0.37 × chromaF × darkDamp; Duna ficaria em ~16%). Sem shade, o
@@ -81,3 +80,44 @@ internal fun dynamicHomeBackground(hue: Int?, shade: PosterShade? = null): Brush
     val mid = Color.hsl(hue.toFloat(), sTop * 0.8f, 0.17f - 0.03f * brightF)
     return Brush.verticalGradient(listOf(top, mid, Background))
 }
+
+/** Cores do gradiente do detalhe (Redesign Lote 1, v1.49.0): topo e meio da página. */
+internal data class DetailHeroGradient(val top: Color, val mid: Color)
+
+/**
+ * Gradiente do detalhe pela cor do pôster — modelo de CONFIANÇA (Redesign Lote
+ * 1, v1.49.0). As tentativas anteriores modulavam saturação por brilho/croma
+ * (v1.48.x) e mesmo assim um pôster escuro saía verde/roxo em tela cheia: a
+ * matiz média sobrevive ao cálculo, mas 16–34% de saturação na matiz errada
+ * ainda lê como uma cor forte. Aqui a cor só entra quando o pôster é REALMENTE
+ * colorido e claro o bastante para a matiz ser confiável (croma ≥ 24, brilho
+ * ≥ 18, confiança = croma × brilho ≥ 0.30) — e mesmo aí fica contida (saturação
+ * ≤ 0.20, luz baixa), um tom do pôster e não uma parede pintada. Pôster
+ * acinzentado (Duna), quase preto (Dexter) ou sem cor volta null → o chamador
+ * usa o neutro levantado (nunca preto puro). Sem leitura de shade, também null.
+ */
+internal fun detailHeroGradient(hue: Int?, shade: PosterShade? = null): DetailHeroGradient? {
+    if (hue == null || hue < 0) return null
+    val chroma = shade?.chroma ?: return null
+    val bright = shade.brightness
+    if (chroma < 24 || bright < 18) return null
+    val chromaF = (chroma / 50f).coerceIn(0f, 1f)
+    val brightF = (bright / 50f).coerceIn(0f, 1f)
+    val confidence = chromaF * brightF
+    if (confidence < 0.30f) return null
+    val sat = 0.20f * confidence
+    // Pôster mais escuro → gradiente mais CLARO (nunca lê como preto).
+    val lTop = 0.20f + 0.08f * (1f - brightF)
+    val top = Color.hsl(hue.toFloat(), sat, lTop)
+    val mid = Color.hsl(hue.toFloat(), sat * 0.75f, (lTop - 0.09f).coerceAtLeast(0.11f))
+    return DetailHeroGradient(top, mid)
+}
+
+/**
+ * Neutro levantado do detalhe (Redesign Lote 1, v1.49.0): o gradiente de quando
+ * o pôster não rende cor confiável — cinza-azulado escuro, nunca preto puro e
+ * nunca a matiz incerta. Página e herói dissolvem NESSAS cores, então também
+ * existe como [DetailHeroGradient] p/ o alinhamento da emenda.
+ */
+internal fun detailNeutralGradient(): DetailHeroGradient =
+    DetailHeroGradient(Color.hsl(220f, 0.10f, 0.17f), Color.hsl(220f, 0.08f, 0.12f))
