@@ -739,9 +739,21 @@ class LiveChannelManagerViewModel @Inject constructor(
     fun setGroup(id: String, group: String) = prefs.setLiveChannelGroup(id, group)
     fun setNumber(id: String, number: Int?) = prefs.setLiveChannelNumber(id, number)
     fun setLogo(id: String, url: String) = prefs.setLiveChannelLogo(id, url)
-    fun setEpgAssign(id: String, epgId: String) = prefs.setLiveEpgAssign(id, epgId)
+    // Frente 1 (item 1.4, v1.52.0 — correção da rodada 2): gravar a pref não
+    // basta — o guia em memória (_state.epg) tem que reemitir p/ a grade e o
+    // seletor reagirem na MESMA sessão ("Nenhum guia" some na hora; o combine
+    // do LiveTvViewModel relê epgForChannel, que já respeita a sentinela).
+    fun setEpgAssign(id: String, epgId: String) {
+        prefs.setLiveEpgAssign(id, epgId)
+        viewModelScope.launch { repo.rebuildEpgFromIndex() }
+    }
     // Frente 1 (item 1.4, v1.52.0): shift em MINUTOS (passo de 30 min).
-    fun setEpgShift(id: String, minutes: Int) = prefs.setLiveEpgShift(id, minutes)
+    // Mesmo rebuild: o shift é aplicado na leitura, e a leitura só refaz
+    // quando o estado muda.
+    fun setEpgShift(id: String, minutes: Int) {
+        prefs.setLiveEpgShift(id, minutes)
+        viewModelScope.launch { repo.rebuildEpgFromIndex() }
+    }
     fun epgAssign(id: String): String? = prefs.liveEpgAssign[id]
     fun epgShift(id: String): Int = prefs.liveEpgShiftMinutes[id] ?: 0
 

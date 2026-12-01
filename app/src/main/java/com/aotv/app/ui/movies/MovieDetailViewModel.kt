@@ -772,7 +772,10 @@ class MovieDetailViewModel @Inject constructor(
                         tmdbId = tmdbId, embedId = embedId, title = m.name,
                         overview = m.description, posterUrl = m.poster, backdropUrl = m.background,
                         firstAirYear = m.releaseInfo.take(4), rating = m.imdbRating.toDoubleOrNull() ?: 0.0,
-                        numberOfSeasons = m.videos.map { it.season }.distinct().size.coerceAtLeast(1),
+                        // Correção (v1.52.0, rodada 2): conta só temporadas reais
+                        // (>= 1) — especiais (0) não criam aba fantasma e o total
+                        // bate com o mapa de episódios agrupado por temporada.
+                        numberOfSeasons = m.videos.map { it.season }.filter { it >= 1 }.distinct().size.coerceAtLeast(1),
                         genres = m.genres,
                     )
                 }
@@ -813,8 +816,25 @@ class MovieDetailViewModel @Inject constructor(
                         // com a T1 vazia) apagava os episódios que acabaram de
                         // aparecer. Lista vazia NÃO é cacheada (ver loadSeason/
                         // retry): preserva o que já existe.
+                        //
+                        // Correção (v1.52.0, rodada 2 — hotfix 3.2): os episódios
+                        // do meta do addon de catálogo vão para a temporada DE
+                        // CADA um (o vídeo do Cinemeta traz seasonNumber). Antes
+                        // TODOS caíam na chave 1: numa série de várias temporadas
+                        // a aba "Temporada 1" mostrava tudo misturado e as abas
+                        // 2+ ficavam vazias (o loadSeason retorna cedo sem chave
+                        // TMDB). O ramo TMDB continua na chave 1 (getSeason(tmdbId, 1)).
+                        // Temporada 0 (especiais) fica de fora — não há aba pra ela
+                        // e misturá-la na T1 era parte do bug.
                         seasons = (episodes?.takeIf { it.isNotEmpty() } ?: metaEpisodes.takeIf { it.isNotEmpty() })
-                            ?.let { eps -> state.seasons + (1 to eps) } ?: state.seasons,
+                            ?.let { eps ->
+                                if (episodes != null && episodes.isNotEmpty()) state.seasons + (1 to eps)
+                                else {
+                                    val bySeason = eps.groupBy { it.seasonNumber }.filterKeys { it >= 1 }
+                                    if (bySeason.isEmpty()) state.seasons else state.seasons + bySeason
+                                }
+                            }
+                            ?: state.seasons,
                         seriesImdbId = seriesImdb,
                         isLoading = false,
                         sourcesLoading = false,

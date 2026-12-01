@@ -46,7 +46,10 @@ class NewznabClient(private val base: String, private val apiKey: String, privat
     private fun url(path: String, params: List<Pair<String, String>>): String {
         val b = base.trimEnd('/')
         val q = params.joinToString("&") { (k, v) -> "$k=${URLEncoder.encode(v, "UTF-8")}" }
-        return "$b/api?t=$path&apikey=$apiKey" + (if (q.isNotEmpty()) "&$q" else "")
+        // Correção (v1.52.0, rodada 2): a chave também vai URL-ENCODED, igual
+        // aos demais parâmetros (chave com '+', '&' ou '=' não quebra mais a
+        // query — antes ia crua e o indexador lia um parâmetro errado).
+        return "$b/api?t=$path&apikey=${URLEncoder.encode(apiKey, "UTF-8")}" + (if (q.isNotEmpty()) "&$q" else "")
     }
 
     /** Busca filmes pelo imdb ("tt…"); sem imdb, pelo título. Devolve até [limit] releases. */

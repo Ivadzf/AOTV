@@ -136,19 +136,24 @@ class NntpClient(
         return Status(code, line)
     }
 
-    /** Corpo multi-linha (termina em "." sozinho). Unstuffing de ".." inicial. */
+    /**
+     * Corpo multi-linha (termina em "." sozinho). Unstuffing de ponto
+     * (RFC 3977 §9.4): a linha dot-stuffed "..X" vira ".X" — tira UM ponto
+     * de uma linha que começa com DOIS. Correção (v1.52.0, rodada 2): a
+     * condição antiga fazia o contrário (tinha o ponto da linha ".X" e
+     * mantinha o do "..X"), o yEnc decodificado ganhava bytes e o CRC32/
+     * tamanho declarado falhava — praticamente todo artigo era recusado.
+     */
     private fun readMultilineBody(): ByteArray {
         val inp = input ?: throw NntpException("Provedor Usenet: desconectado")
         val raw = ByteArrayOutputStream(256 * 1024)
-        var prevDot = false
         while (true) {
             val line = readLineRaw(inp) ?: break
             if (line.size == 1 && line[0] == '.'.code.toByte()) break
             var start = 0
-            if (line.size >= 2 && line[0] == '.'.code.toByte() && line[1] != '.'.code.toByte()) start = 1
+            if (line.size >= 2 && line[0] == '.'.code.toByte() && line[1] == '.'.code.toByte()) start = 1
             raw.write(line, start, line.size - start)
             raw.write('\r'.code); raw.write('\n'.code)
-            prevDot = false
         }
         return raw.toByteArray()
     }

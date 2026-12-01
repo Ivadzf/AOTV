@@ -939,6 +939,12 @@ class LiveTvRepository @Inject constructor(
      * só vale p/ este canal. Sem associação nem deslocamento, é o guia cru.
      */
     fun epgForChannel(channelId: String): List<LiveProgram> {
+        // Sentinela "nenhum guia" (Frente 1, item 1.4 — correção da rodada 2,
+        // v1.52.0): o guarda vale na LEITURA também, não só no download. Sem
+        // isto, quem marca "Nenhum guia" continua vendo o guia já guardado
+        // (mapa em memória/SQLite) na MESMA sessão — só a próxima abertura
+        // do Ao vivo reconstruiria o estado.
+        if (platformPrefs.liveEpgAssign[channelId] == com.aotv.app.data.local.PlatformPrefs.EPG_NONE) return emptyList()
         // O Assign EPG já vale no download (ver refreshEpg): o guia
         // associado chega guardado sob o id deste canal. Aqui só desloca.
         // Canal de addon (id "addon-tv:...") lê o guia derivado do meta.
@@ -969,6 +975,9 @@ class LiveTvRepository @Inject constructor(
      */
     fun epgTitlesBetween(channelId: String, fromMs: Long, toMs: Long): List<String> {
         if (channelId.isBlank()) return emptyList()
+        // Mesmo guarda da sentinela de [epgForChannel]: canal marcado com
+        // "Nenhum guia" não confirma candidato de jogo pelo EPG dele.
+        if (platformPrefs.liveEpgAssign[channelId] == com.aotv.app.data.local.PlatformPrefs.EPG_NONE) return emptyList()
         val shift = epgShiftMinutes(channelId) * 60_000L
         return epgDb.window(channelId, fromMs - shift, toMs - shift).map { it.title }
     }
@@ -1022,6 +1031,23 @@ class LiveTvRepository @Inject constructor(
                 if (s.epgUrl.startsWith("http", true)) urls += s.epgUrl
             }
             refreshEpg(all, urls.toList(), false)
+        }
+    }
+
+    /**
+     * Reconstrói o mapa de guia em memória a partir do índice SQLite, SEM
+     * rede (mesma leitura do caminho "sem mudança" do refreshEpg). Correção
+     * da rodada 2 (v1.52.0): Assign EPG/shift passam a reemitir o estado na
+     * hora — a grade do Ao vivo reage na MESMA sessão (o combine do
+     * LiveTvViewModel relê epgForChannel, que já respeita a sentinela), em
+     * vez de esperar o próximo refresh/tick.
+     */
+    suspend fun rebuildEpgFromIndex() = lock.withLock {
+        withContext(Dispatchers.IO) {
+            val hoursBack = platformPrefs.liveGuideHoursBack.coerceIn(0, 48)
+            val daysAhead = platformPrefs.liveGuideDaysAhead.coerceIn(1, 7)
+            _state.update { it.copy(epg = epgDb.all(System.currentTimeMillis(), hoursBack, daysAhead)) }
+            lastEpgAt = System.currentTimeMillis()
         }
     }
 

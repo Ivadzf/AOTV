@@ -22,8 +22,17 @@ import com.aotv.app.data.remote.qualityRankOf
  */
 object UsenetService {
 
-    /** Fontes NNTP do título. Vazio = sem cadastro, sem rede ou sem resultado. */
-    fun sourcesFor(
+    /**
+     * Fontes NNTP do título. Vazio = sem cadastro, sem rede ou sem resultado.
+     *
+     * Correção (v1.52.0, rodada 2): a busca Newznab é OkHttp síncrono —
+     * chamada direto na Main ela virava NetworkOnMainThreadException e
+     * CRASHAVA o app ao abrir detalhe/player com a Usenet configurada
+     * (nos caminhos com runCatching a exceção era engolida em silêncio e a
+     * Usenet nunca aparecia). A função agora é suspensa e roda em IO: os
+     * slots do filme/episódio e a folha do player já a chamam de coroutine.
+     */
+    suspend fun sourcesFor(
         prefs: PlatformPrefs,
         title: String,
         imdbId: String,
@@ -33,24 +42,26 @@ object UsenetService {
     ): List<StremioStream> {
         val cfg = Usenet.config(prefs)
         if (!cfg.ready || title.isBlank()) return emptyList()
-        return runCatching {
-            val api = NewznabClient(cfg.newznabBase, cfg.newznabKey, cfg.userAgent)
-            val releases = if (season > 0) api.searchEpisode(title, season, episode, limit)
-                else api.searchMovie(imdbId, title, limit)
-            releases.filter { it.id.isNotBlank() }.map { r ->
-                StremioStream(
-                    label = if (r.size > 0) r.title else r.title.ifBlank { "Release Usenet" },
-                    url = "nntp://nzb/${r.id}?t=${java.net.URLEncoder.encode(r.title, "UTF-8")}" +
-                        (if (r.size > 0) "&s=${r.size}" else ""),
-                    addon = "Usenet",
-                    qualityRank = qualityRankOf(r.title),
-                    // Texto CRU do release p/ o modo "texto do addon" (item 4.3c):
-                    // é o que o indexador mandou, sem reescrever dado.
-                    releaseText = r.title,
-                    fileSize = r.size,
-                )
-            }
-        }.getOrDefault(emptyList())
+        return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                val api = NewznabClient(cfg.newznabBase, cfg.newznabKey, cfg.userAgent)
+                val releases = if (season > 0) api.searchEpisode(title, season, episode, limit)
+                    else api.searchMovie(imdbId, title, limit)
+                releases.filter { it.id.isNotBlank() }.map { r ->
+                    StremioStream(
+                        label = if (r.size > 0) r.title else r.title.ifBlank { "Release Usenet" },
+                        url = "nntp://nzb/${r.id}?t=${java.net.URLEncoder.encode(r.title, "UTF-8")}" +
+                            (if (r.size > 0) "&s=${r.size}" else ""),
+                        addon = "Usenet",
+                        qualityRank = qualityRankOf(r.title),
+                        // Texto CRU do release p/ o modo "texto do addon" (item 4.3c):
+                        // é o que o indexador mandou, sem reescrever dado.
+                        releaseText = r.title,
+                        fileSize = r.size,
+                    )
+                }
+            }.getOrDefault(emptyList())
+        }
     }
 
     /** Fontes ligadas? (p/ o usuário saber por que nada apareceu — opcional nas telas.) */

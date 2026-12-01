@@ -64,7 +64,11 @@ data class Nzb(val name: String, val files: List<NzbFile>) {
 object NzbParser {
 
     private val RAR_PART = Regex("""\.(rar|r\d\d|part\d+|s\d\d)$""", RegexOption.IGNORE_CASE)
-    private val NAME_IN_SUBJECT = Regex("""name\s*=\s*"([^"]+)"""", RegexOption.IGNORE_CASE)
+    // Correção (v1.52.0, rodada 2): a raw string antiga terminava em 4 aspas
+    // seguidas ("\"\"\"\""). Compila (o Kotlin fecha a raw no ÚLTIMO triple-
+    // quote, a aspa excedente é conteúdo), mas é ambígua de ler e de auditar
+    // — trocada por string comum com escapes, mesmo regex, zero dúvida.
+    private val NAME_IN_SUBJECT = Regex("name\\s*=\\s*\"([^\"]+)\"", RegexOption.IGNORE_CASE)
 
     /**
      * Arquivo é coleção RAR (item 4.1): rejeita com motivo legível — o
