@@ -279,8 +279,8 @@ class BackupViewModel @Inject constructor(
      * Monta o JSON `aotv-backup-v1` — delega p/ [AotvBackup.buildBackupJson]
      * (Lote 23: antes havia uma cópia idêntica aqui; fonte única agora).
      */
-    suspend fun buildBackupJson(): Result<String> =
-        AotvBackup.buildBackupJson(prefs, library, plugins)
+    suspend fun buildBackupJson(secretsForceOff: Boolean? = null): Result<String> =
+        AotvBackup.buildBackupJson(prefs, library, plugins, secretsForceOff)
 
     // ── Restaurar (com resumo + confirmação) ─────────────────────────────────
 

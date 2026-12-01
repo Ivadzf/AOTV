@@ -34,6 +34,9 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.io.OutputStream
 import java.util.concurrent.TimeUnit
+import javax.crypto.Cipher
+import javax.crypto.spec.IvParameterSpec
+import javax.crypto.spec.SecretKeySpec
 
 /**
  * Gravação de stream ao vivo (Lote 8, v1.18.0; disparo com o app fechado no Lote 13, v1.23.0).
@@ -109,7 +112,13 @@ class RecordingService : Service() {
     }
 
     private suspend fun runRecording(rec: ScheduledRecording) {
-        val fileName = store.fileNameFor(rec)
+        // Frente 3 (item 3.3, v1.52.0): em HLS, sonda a playlist 1× p/ decidir
+        // a extensão — fMP4 (#EXT-X-MAP ou segmentos .m4s/.mp4) concatena num
+        // stream fMP4 válido e salva como .mp4; MPEG-TS continua .ts. Sem a
+        // sonda (playlist inacessível), fica .ts como antes.
+        val fileName = if (isHls(rec.channelUrl)) {
+            store.fileNameFor(rec, hlsContainerExt(rec.channelUrl, rec.channelHeaders))
+        } else store.fileNameFor(rec)
         store.update(rec.id) { it.copy(fileName = fileName) }
         if (prefs.recordNotifications) {
             LocalNotifications.notify(
@@ -306,11 +315,28 @@ class RecordingService : Service() {
      * HLS ao vivo: relê a playlist a cada 5 s e baixa só os segmentos novos,
      * até o fim da janela. Playlist mestre vira a variante de maior banda.
      * #EXT-X-ENDLIST com nenhum segmento novo = o VOD terminou.
+     *
+     * Frente 3 (item 3.3, v1.52.0):
+     * - AES-128: segmentos com `#EXT-X-KEY:METHOD=AES-128` são DECRIPTOGRAFADOS
+     *   antes de entrar no arquivo (chave baixada da URI da tag, IV da tag ou
+     *   do número de sequência do segmento — AES-128-CBC, padrão do HLS).
+     *   `SAMPLE-AES` (DRM) não tem como decriptar — a gravação falha com o
+     *   motivo real, sem gerar arquivo ilegível.
+     * - fMP4: segmentos `.m4s` + init `#EXT-X-MAP` concatenados formam um
+     *   stream fMP4 válido — a extensão do arquivo vira .mp4 (ver
+     *   [hlsContainerExt], decidida ANTES de abrir a saída).
      */
     private suspend fun downloadHls(url: String, headers: Map<String, String>, out: OutputStream, endMs: Long) {
         var playlistUrl = url
         val seen = HashSet<String>()
         var consecutiveErrors = 0
+        // Estado do AES-128 (item 3.3): chave corrente (da #EXT-X-KEY) e cache
+        // de chaves já baixadas; IV por tag ou pelo número de sequência.
+        var keyMethod: String? = null
+        var keyUrl: String? = null
+        var keyIvHex: String? = null
+        val keyCache = HashMap<String, SecretKeySpec>()
+        var mediaSequence = 0L
         while (System.currentTimeMillis() < endMs) {
             currentCoroutineContext().ensureActive()
             val text = try {
@@ -327,21 +353,108 @@ class RecordingService : Service() {
             } else {
                 consecutiveErrors = 0
                 val base = playlistUrl.substringBeforeLast('/') + "/"
-                val segments = text.lines().map { it.trim() }
-                    .filter { it.isNotBlank() && !it.startsWith("#") }
-                var downloaded = 0
-                for (seg in segments) {
+                for (raw in text.lines()) {
                     currentCoroutineContext().ensureActive()
-                    val segUrl = resolveUrl(base, seg)
-                    if (seen.add(segUrl)) {
-                        downloadBytes(segUrl, headers, out)
-                        downloaded += 1
+                    val line = raw.trim()
+                    when {
+                        line.startsWith("#EXT-X-MEDIA-SEQUENCE:") ->
+                            mediaSequence = line.substringAfter(':').trim().toLongOrNull() ?: mediaSequence
+                        line.startsWith("#EXT-X-KEY:") -> {
+                            val method = Regex("METHOD=([^,]+)").find(line)?.groupValues?.getOrNull(1)?.trim()
+                            if (method == "NONE") {
+                                keyMethod = null; keyUrl = null; keyIvHex = null
+                            } else {
+                                keyMethod = method
+                                keyUrl = Regex("URI=\"([^\"]+)\"").find(line)?.groupValues?.getOrNull(1)?.let { resolveUrl(base, it) }
+                                keyIvHex = Regex("IV=0[xX]([0-9a-fA-F]+)").find(line)?.groupValues?.getOrNull(1)
+                                // SAMPLE-AES não é decriptável (DRM) — falha com motivo.
+                                if (keyMethod != null && keyMethod != "AES-128") {
+                                    throw IOException("Stream protegido ($keyMethod) — não dá para gravar")
+                                }
+                            }
+                        }
+                        !line.startsWith("#") && line.isNotBlank() -> {
+                            val segUrl = resolveUrl(base, line)
+                            if (seen.add(segUrl)) {
+                                val spec: SecretKeySpec? = if (keyMethod == "AES-128" && keyUrl != null) {
+                                    keyCache.getOrPut(keyUrl) {
+                                        val keyBytes = fetchBytes(keyUrl, headers)
+                                        if (keyBytes.size != 16) throw IOException("Chave AES-128 inválida (${keyBytes.size} bytes)")
+                                        SecretKeySpec(keyBytes, "AES")
+                                    }
+                                } else null
+                                if (spec == null) {
+                                    downloadBytes(segUrl, headers, out)
+                                } else {
+                                    val iv = keyIvHex?.let { hexToBytes(it) } ?: mediaSequenceToIv(mediaSequence)
+                                    val encrypted = fetchBytes(segUrl, headers)
+                                    val plain = try {
+                                        val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
+                                        cipher.init(Cipher.DECRYPT_MODE, spec, IvParameterSpec(iv))
+                                        cipher.doFinal(encrypted)
+                                    } catch (e: Exception) {
+                                        throw IOException("Segmento criptografado ilegível (AES-128): ${e.message}", e)
+                                    }
+                                    out.write(plain)
+                                }
+                            }
+                            mediaSequence += 1
+                        }
                     }
                 }
-                if (text.contains("#EXT-X-ENDLIST") && downloaded == 0) return
+                if (text.contains("#EXT-X-ENDLIST")) return
                 checkLowSpace()
                 delay(5_000L)
             }
+        }
+    }
+
+    /** IV do HLS por número de sequência: 16 bytes, big-endian (padrão da spec). */
+    private fun mediaSequenceToIv(sequence: Long): ByteArray {
+        val iv = ByteArray(16)
+        for (i in 0 until 8) iv[15 - i] = ((sequence ushr (8 * i)) and 0xFF).toByte()
+        return iv
+    }
+
+    private fun hexToBytes(hex: String): ByteArray {
+        val clean = if (hex.length % 2 != 0) "0$hex" else hex
+        return ByteArray(clean.length / 2) { i ->
+            ((Character.digit(clean[2 * i], 16) shl 4) or Character.digit(clean[2 * i + 1], 16)).toByte()
+        }
+    }
+
+    /** Baixa os bytes de uma URL (segmento criptografado, chave AES). */
+    private fun fetchBytes(url: String, headers: Map<String, String>): ByteArray {
+        val req = Request.Builder().url(url).apply {
+            headers.forEach { (k, v) -> addHeader(k, v) }
+        }.build()
+        httpClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) throw IOException("Segmento inacessível (${resp.code}): ${resp.message}")
+            return resp.body?.bytes() ?: throw IOException("Segmento vazio")
+        }
+    }
+
+    /**
+     * Frente 3 (item 3.3, v1.52.0): extensão do contêiner do HLS — "mp4"
+     * quando a playlist (ou a variante escolhida) é fMP4 (`#EXT-X-MAP` ou
+     * segmentos `.m4s`/`.mp4`); "ts" no resto. Um pedido de playlist, sem
+     * baixar segmento.
+     */
+    private fun hlsContainerExt(url: String, headers: Map<String, String>): String {
+        return try {
+            var text = fetchText(url, headers)
+            if (text.contains("#EXT-X-STREAM-INF")) {
+                text = fetchText(pickVariant(text, url), headers)
+            }
+            val fmp4 = text.contains("#EXT-X-MAP") ||
+                text.lines().any { l ->
+                    val t = l.trim()
+                    !t.startsWith("#") && t.isNotBlank() &&
+                        (t.substringBefore('?').endsWith(".m4s") || t.substringBefore('?').endsWith(".mp4"))
+                }
+            if (fmp4) "mp4" else "ts"
+        } catch (e: Exception) {
+            "ts"
         }
     }
 

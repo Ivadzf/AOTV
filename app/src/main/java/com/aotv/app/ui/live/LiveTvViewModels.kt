@@ -739,10 +739,69 @@ class LiveChannelManagerViewModel @Inject constructor(
     fun setGroup(id: String, group: String) = prefs.setLiveChannelGroup(id, group)
     fun setNumber(id: String, number: Int?) = prefs.setLiveChannelNumber(id, number)
     fun setLogo(id: String, url: String) = prefs.setLiveChannelLogo(id, url)
-    fun setEpgAssign(id: String, epgId: String) = prefs.setLiveEpgAssign(id, epgId)
-    fun setEpgShift(id: String, hours: Int) = prefs.setLiveEpgShift(id, hours)
+    // Frente 1 (item 1.4, v1.52.0 — correção da rodada 2): gravar a pref não
+    // basta — o guia em memória (_state.epg) tem que reemitir p/ a grade e o
+    // seletor reagirem na MESMA sessão ("Nenhum guia" some na hora; o combine
+    // do LiveTvViewModel relê epgForChannel, que já respeita a sentinela).
+    fun setEpgAssign(id: String, epgId: String) {
+        prefs.setLiveEpgAssign(id, epgId)
+        viewModelScope.launch { repo.rebuildEpgFromIndex() }
+    }
+    // Frente 1 (item 1.4, v1.52.0): shift em MINUTOS (passo de 30 min).
+    // Mesmo rebuild: o shift é aplicado na leitura, e a leitura só refaz
+    // quando o estado muda.
+    fun setEpgShift(id: String, minutes: Int) {
+        prefs.setLiveEpgShift(id, minutes)
+        viewModelScope.launch { repo.rebuildEpgFromIndex() }
+    }
     fun epgAssign(id: String): String? = prefs.liveEpgAssign[id]
-    fun epgShift(id: String): Int = prefs.liveEpgShift[id] ?: 0
+    fun epgShift(id: String): Int = prefs.liveEpgShiftMinutes[id] ?: 0
+
+    /**
+     * Frente 1 (item 1.4, v1.52.0): escolhas de guia RANQUEADAS pela
+     * semelhança com o canal (ou com o que foi digitado). Score 0–100: nome
+     * igual depois da limpeza = 100; um nome dentro do outro = 80; Jaccard de
+     * palavras no resto; NÚMEROS decidem o canal — "NPO 1" não é "NPO 2"
+     * (conflito de número derruba o score). Empate: ordem do id (estável).
+     * Roda FORA da Main (o chamador manda p/ Dispatchers.Default).
+     */
+    fun rankedEpgChoices(targetName: String, query: String): List<Triple<String, String, String>> {
+        val needle = query.trim()
+        val q = epgClean(if (needle.isEmpty()) targetName else needle)
+        return epgChoices()
+            .map { c -> c to epgScore(q, c.second, needle) }
+            .filter { needle.isBlank() || it.second > 0 }
+            .sortedWith(compareByDescending<Pair<Triple<String, String, String>, Int>> { it.second }.thenBy { it.first.third })
+            .map { it.first }
+    }
+
+    private fun epgScore(qClean: String, choiceName: String, needle: String): Int {
+        val c = epgClean(choiceName)
+        if (qClean.isEmpty() || c.isEmpty()) return 0
+        var score = when {
+            qClean == c -> 100
+            qClean.contains(c) || c.contains(qClean) -> 80
+            else -> (jaccardWords(qClean, c) * 60).toInt()
+        }
+        // "NPO 1" não é "NPO 2": números dos dois lados sem interseção derrubam.
+        val qn = Regex("\\d+").findAll(if (needle.isBlank()) qClean else needle).map { it.value }.toSet()
+        val cn = Regex("\\d+").findAll(choiceName).map { it.value }.toSet()
+        if (qn.isNotEmpty() && cn.isNotEmpty() && qn.intersect(cn).isEmpty()) score = minOf(score, 15)
+        return score
+    }
+
+    private fun epgClean(s: String): String =
+        java.text.Normalizer.normalize(s.lowercase(), java.text.Normalizer.Form.NFD)
+            .replace(Regex("\\p{M}+"), "")
+            .replace(Regex("\\b(fhd|uhd|hd|sd|4k|hevc|h265|1080p?|720p?|480p?)\\b"), " ")
+            .replace(Regex("[^a-z0-9 ]"), " ").trim()
+
+    private fun jaccardWords(a: String, b: String): Float {
+        val wa = a.split(' ').filter { it.isNotBlank() }.toSet()
+        val wb = b.split(' ').filter { it.isNotBlank() }.toSet()
+        if (wa.isEmpty() || wb.isEmpty()) return 0f
+        return wa.intersect(wb).size.toFloat() / wa.union(wb).size
+    }
 }
 
 /** On Demand Xtream (Lote 9, v1.19.0): filmes e séries da conta já configurada. */

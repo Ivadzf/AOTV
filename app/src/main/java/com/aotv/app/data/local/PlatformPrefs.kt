@@ -94,7 +94,10 @@ internal val SECURE_AT_REST = setOf(
     "discord_v1", "jellyfin_v1", "emby_v1", "tvdb_api_key", "tvdb_auth_token",
     // Do aparelho.
     "tmdb_api_key", "omdb_api_key", "parental_pin_hash", "vpn_profiles_v1",
-    "plugin_settings_v1",
+    "plugin_settings_v1", "sports_thesportsdb_key",
+    // Frente 4 (item 4.1, v1.52.0) — credenciais do provedor Usenet e da API
+    // do indexador Newznab (do usuário, nada embutido): cifradas em repouso.
+    "usenet_user", "usenet_pass", "newznab_apikey",
 )
 
 /** Preferências que são de cada perfil. O resto (addons, modo, chave TMDB, aberturas) é do aparelho. */
@@ -124,6 +127,11 @@ internal val SCOPED_KEYS = listOf(
     "pref_source_preset_v1", "pref_source_strategy_v1", "pref_source_lang_filter_v1",
     "pref_source_original_first_v1", "pref_source_manual_order_v1", "pref_source_health_v1",
     "pref_source_hide_unplayable_v1", "pref_source_remember_pick_v1", "pref_source_format_v1",
+    // Frente 4 (item 4.3c, v1.52.0) — "Visual das fontes": modo de exibição do
+    // cartão de fonte (padrão do app / texto cru do addon / modelo AIOStreams).
+    // Preferência de exibição do perfil — viaja no backup/restore e some ao
+    // apagar o perfil, igual às irmãs de streams acima.
+    "source_visual_v1",
     "pref_player_buttons", "pref_player_top_actions", "pref_player_tap_seek",
     "pref_player_vol_boost", "pref_player_vol_boost_level", "pref_player_mini",
     "pref_player_auto_next", "pref_player_auto_next_delay",
@@ -134,6 +142,10 @@ internal val SCOPED_KEYS = listOf(
     // Lote 11 — Guarda de duração (v1.21.0): avisar antes de tocar um
     // arquivo cuja duração destoa >10% da do título no TMDB.
     "pref_duration_guard",
+    // Frente 4 (item 4.6, v1.52.0) — "Fontes só no player": o detalhe esconde
+    // o cartão "Ver fontes" e o Assistir escolhe a fonte sozinho (a troca
+    // fica na folha DENTRO do player).
+    "pref_sources_only_player",
     "pref_player_animeskip_client_id", "pref_player_speed", "pref_player_swipe_seek",
     // Lote 4 — Player parte 2 (v1.12.0): idioma de áudio preferido, reutilizar
     // a última fonte do título e o mapa da última fonte escolhida por título.
@@ -224,7 +236,12 @@ internal val SCOPED_KEYS = listOf(
     "live_multiview_layout",
     "live_hidden_channels_v1", "live_channel_order_v1",
     "live_channel_names_v1", "live_channel_groups_v1", "live_channel_numbers_v1",
-    "live_epg_assign_v1", "live_epg_shift_v1", "live_channel_logos_v1",
+    "live_epg_assign_v1", "live_epg_shift_v1", "live_epg_shift_min_v1", "live_channel_logos_v1",
+    // Frente 2 (item 2.4, v1.52.0) — memória automática do canal por
+    // competição/rede na aba de Esportes ("sports_channel_memory_v1", mapa
+    // JSON por perfil — o último canal escolhido num jogo da liga/rede volta
+    // a aparecer primeiro na folha do jogo seguinte).
+    "sports_channel_memory_v1",
     // Lote 11 (v1.21.0) — PIN parental por grupo (Frente 2): grupos de canais
     // trancados com PIN (lista de nomes de grupo, por perfil). O PIN em si é
     // o PIN dos pais do aparelho ("parental_pin_hash", segredo global — ver
@@ -357,6 +374,13 @@ class PlatformPrefs @Inject constructor(
     @ApplicationContext private val context: Context,
 ) {
     companion object {
+        /**
+         * Sentinela do Assign EPG (Frente 1, item 1.4, v1.52.0): "nenhum guia"
+         * — guia claramente errado; o canal fica sem programação de propósito
+         * nem o tvg-id da lista vale. Diferente de "sem associação" (que volta
+         * ao tvg-id da lista).
+         */
+        const val EPG_NONE = "@none"
         // Chave TMDB do app. Vem da gradle property TMDB_API_KEY (~/.gradle/gradle.properties,
         // fora do controle de versão, veja o README). Sem ela fica em branco e cada pessoa
         // informa a própria chave em Configurações.
@@ -364,6 +388,11 @@ class PlatformPrefs @Inject constructor(
 
         /** Chave do formato novo (JSON com ordem + ativo). */
         private const val KEY_ADDONS_V2 = "stremio_addons_v2"
+
+        /** Frente 4 (item 3.1, v1.52.0): Cinemeta — catálogo público do Stremio,
+         * instalado por padrão (seedCinemeta). Sem chave, sem credencial. */
+        const val CINEMETA_URL = "https://v3-cinemeta.strem.io/manifest.json"
+        const val CINEMETA_ID = "cinemeta"
 
         /** Histórico de busca (uma consulta por linha, mais recente primeiro). */
         private const val KEY_RECENT_SEARCHES = "recent_searches"
@@ -781,12 +810,14 @@ class PlatformPrefs @Inject constructor(
         get() = _liveGuideDaysAhead.value
         set(value) { val v = value.coerceIn(1, 7); prefs.edit().putInt(sk("live_guide_days_ahead"), v).apply(); _liveGuideDaysAhead.value = v }
 
-    private val _liveGuideHoursBack = MutableStateFlow(prefs.getInt(sk("live_guide_hours_back"), 1))
-    /** Horas para trás que o guia permite alcançar (0–24, padrão 1). */
+    // Frente 1 (item 1.5, v1.52.0): janela padrão de 48 h para trás (era 1 h)
+    // — o índice SQLite aguenta; quem já tinha valor gravado continua com ele.
+    private val _liveGuideHoursBack = MutableStateFlow(prefs.getInt(sk("live_guide_hours_back"), 48))
+    /** Horas para trás que o guia permite alcançar (0–48, padrão 48). */
     val liveGuideHoursBackFlow: StateFlow<Int> = _liveGuideHoursBack.asStateFlow()
     var liveGuideHoursBack: Int
         get() = _liveGuideHoursBack.value
-        set(value) { val v = value.coerceIn(0, 24); prefs.edit().putInt(sk("live_guide_hours_back"), v).apply(); _liveGuideHoursBack.value = v }
+        set(value) { val v = value.coerceIn(0, 48); prefs.edit().putInt(sk("live_guide_hours_back"), v).apply(); _liveGuideHoursBack.value = v }
 
     private val _liveRefreshListsHours = MutableStateFlow(prefs.getInt(sk("live_refresh_lists_hours"), 24))
     /** Intervalo da atualização automática das listas, em horas (1–168, padrão 24). */
@@ -1083,17 +1114,21 @@ class PlatformPrefs @Inject constructor(
         liveEpgAssign = m
     }
 
-    /** Deslocamento do guia por canal, em horas (id → -24..+24). */
-    var liveEpgShift: Map<String, Int>
-        get() = readStringMap("live_epg_shift_v1").mapNotNull { (k, v) -> v.toIntOrNull()?.takeIf { it in -24..24 }?.let { k to it } }.toMap()
-        set(value) { writeStringMap("live_epg_shift_v1", value.mapValues { it.value.toString() }) }
+    /**
+     * Deslocamento do guia por canal, em MINUTOS (Frente 1, item 1.4, v1.52.0:
+     * passo de 30 min; antes eram horas inteiras em live_epg_shift_v1). A
+     * chave antiga migra na carga (horas → minutos) e sai do arquivo.
+     */
+    var liveEpgShiftMinutes: Map<String, Int>
+        get() = readStringMap("live_epg_shift_min_v1").mapNotNull { (k, v) -> v.toIntOrNull()?.takeIf { it in -1440..1440 }?.let { k to it } }.toMap()
+        set(value) { writeStringMap("live_epg_shift_min_v1", value.mapValues { it.value.toString() }) }
 
-    /** Desloca o guia de um canal em horas (passo 1 h, -24..+24; 0 limpa). */
-    fun setLiveEpgShift(channelId: String, hours: Int) {
+    /** Desloca o guia de um canal em minutos (passo 30 min, -24 h..+24 h; 0 limpa). */
+    fun setLiveEpgShift(channelId: String, minutes: Int) {
         if (channelId.isBlank()) return
-        val m = liveEpgShift.toMutableMap()
-        if (hours == 0) m.remove(channelId) else m[channelId] = hours.coerceIn(-24, 24)
-        liveEpgShift = m
+        val m = liveEpgShiftMinutes.toMutableMap()
+        if (minutes == 0) m.remove(channelId) else m[channelId] = minutes.coerceIn(-1440, 1440)
+        liveEpgShiftMinutes = m
     }
 
     /** Logo próprio de um canal (id → URL). Vazio = a logo da lista. */
@@ -1951,6 +1986,38 @@ class PlatformPrefs @Inject constructor(
         sportsChannelFixes = sportsChannelFixes - mapKey
     }
 
+    // Frente 2 (item 2.4, v1.52.0) — memória automática do canal por
+    // competição/rede: o usuário que toca um jogo da liga X no canal Y vê o
+    // canal Y primeiro na folha do PRÓXIMO jogo da liga X (e da rede que
+    // casou). Diferente do FixChannel manual (sports_fix_channel_v1): este é
+    // automático e NUNCA sobrescreve a escolha explícita do usuário — o
+    // FixChannel continua vencendo na resolução. Mapa JSON chave
+    // ("comp:<idLiga>" / "net:<rede>") → {c: canal, n: nome, t: quando},
+    // no mesmo padrão do FixChannel; no máximo 64 (os mais recentes). Por
+    // perfil (SCOPED_KEYS). Sem fluxo: só a folha do jogo lê e grava.
+    var sportsChannelMemory: Map<String, Pair<String, Long>>
+        get() = runCatching {
+            val o = org.json.JSONObject(prefs.getString(sk("sports_channel_memory_v1"), null) ?: "{}")
+            o.keys().asSequence().mapNotNull { k ->
+                val v = o.optJSONObject(k) ?: return@mapNotNull null
+                val channelId = v.optString("c")
+                if (channelId.isBlank()) null else k to (channelId to v.optLong("t", 0L))
+            }.toMap()
+        }.getOrDefault(emptyMap())
+        set(value) {
+            val o = org.json.JSONObject()
+            value.entries.sortedByDescending { it.value.second }.take(64).forEach { (k, pair) ->
+                o.put(k, org.json.JSONObject().put("c", pair.first).put("t", pair.second))
+            }
+            prefs.edit().putString(sk("sports_channel_memory_v1"), o.toString()).apply()
+        }
+
+    /** Lembra o canal usado num jogo da competição/rede (chamado ao tocar). */
+    fun rememberSportsChannel(key: String, channelId: String, at: Long = System.currentTimeMillis()) {
+        if (key.isBlank() || channelId.isBlank()) return
+        sportsChannelMemory = sportsChannelMemory + (key to (channelId to at))
+    }
+
     // ── Lote 15 — Aba de Esportes (v1.25.0, Bloco 1) ─────────────────────
     // Ligas ligadas no seletor da aba ("sports_tab_leagues_v1", lista de ids
     // de SPORTS_LEAGUES): null (chave ausente) = TODAS ligadas; lista vazia
@@ -2561,6 +2628,52 @@ class PlatformPrefs @Inject constructor(
         get() = _omdbApiKey.value
         set(value) { val clean = value.trim(); secPutGlobal("omdb_api_key", clean); _omdbApiKey.value = clean }
 
+    // Frente 2 (item 2.2, v1.52.0) — chave PREMIUM da TheSportsDB, DO USUÁRIO
+    // (global, do aparelho — igual à do OMDb/TheTVDB). Nada é embutido no app:
+    // sem a chave, a fonte `eventsday`/`eventstv` fica desligada e a aba
+    // Esportes se comporta exatamente como antes. Segredo: cifrado em repouso
+    // (SECURE_AT_REST) e só viaja no backup com o toggle de segredos ligado
+    // (SECRET_GLOBAL_KEYS).
+    private val _sportsDbApiKey = MutableStateFlow(secGetGlobal("sports_thesportsdb_key"))
+    val sportsDbApiKeyFlow: StateFlow<String> = _sportsDbApiKey.asStateFlow()
+    var sportsDbApiKey: String
+        get() = _sportsDbApiKey.value
+        set(value) { val clean = value.trim(); secPutGlobal("sports_thesportsdb_key", clean); _sportsDbApiKey.value = clean }
+
+    // ── Frente 4 (item 4.1, v1.52.0) — Motor Usenet (NNTP) + Newznab ───────
+    // Tudo DO USUÁRIO (provedor + indexador), NADA embutido: sem cadastro, a
+    // Usenet continua só pelo TorBox, como antes. Credenciais (usuário/senha
+    // do provedor e API key do indexador) cifradas em repouso como as demais
+    // chaves; host/porta/SSL/base/UA são config do aparelho (GLOBAL_KEYS do
+    // backup). Os segredos viajam só com o toggle de segredos ligado
+    // (SECRET_GLOBAL_KEYS do AotvBackup — mesmo precedente do OMDb/MDBList).
+    var usenetHost: String
+        get() = prefs.getString("usenet_host", "")?.trim().orEmpty()
+        set(value) { prefs.edit().putString("usenet_host", value.trim()).apply() }
+    var usenetPort: Int
+        get() = prefs.getInt("usenet_port", 563)
+        set(value) { prefs.edit().putInt("usenet_port", value.coerceIn(1, 65535)).apply() }
+    var usenetSsl: Boolean
+        get() = prefs.getBoolean("usenet_ssl", true)
+        set(value) { prefs.edit().putBoolean("usenet_ssl", value).apply() }
+    var usenetUser: String
+        get() = secGetGlobal("usenet_user")
+        set(value) { secPutGlobal("usenet_user", value.trim()) }
+    var usenetPass: String
+        get() = secGetGlobal("usenet_pass")
+        set(value) { secPutGlobal("usenet_pass", value.trim()) }
+    var newznabBase: String
+        get() = prefs.getString("newznab_base", "")?.trim().orEmpty()
+        set(value) { prefs.edit().putString("newznab_base", value.trim().trimEnd('/')).apply() }
+    var newznabApiKey: String
+        get() = secGetGlobal("newznab_apikey")
+        set(value) { secPutGlobal("newznab_apikey", value.trim()) }
+    /** User agent do cliente NNTP/Newznab — editável, como o JOTV 1.0.28 pede. */
+    var usenetUserAgent: String
+        get() = prefs.getString("usenet_ua", "")?.trim().takeUnless { it.isNullOrBlank() }
+            ?: "AOTV/${com.aotv.app.BuildConfig.VERSION_NAME} (Android)"
+        set(value) { prefs.edit().putString("usenet_ua", value.trim()).apply() }
+
     // Lote 24 (v1.34.0), item 3 — Último código de setup de addons gerado
     // (global, do aparelho). O código em si não tem segredo: é só a lista de
     // addons instalados codificada p/ compartilhar com outro aparelho.
@@ -2786,6 +2899,22 @@ class PlatformPrefs @Inject constructor(
     var sourceFormat: String
         get() = _sourceFormat.value
         set(value) { prefs.edit().putString(sk("pref_source_format_v1"), value).apply(); _sourceFormat.value = value }
+
+    // Frente 4 (item 4.3c, v1.52.0): modo de exibição do cartão de fonte —
+    // "padrao" = o de sempre (pills de qualidade, codec, tamanho…), "addon" =
+    // o texto CRU que o addon mandou (releaseText/label — dado bruto nunca
+    // reescrito), "aiostreams" = linha única no modelo do formatador do
+    // AIOStreams ("4K | HEVC | DD+ | Dublado | 2,3 GB"), montada SÓ do que o
+    // app já sabe de fato (nunca inventa campo).
+    private val _sourceVisualMode = MutableStateFlow(prefs.getString(sk("source_visual_v1"), "padrao") ?: "padrao")
+    /** Modo de exibição do cartão de fonte (item 4.3c): "padrao" / "addon" / "aiostreams". */
+    val sourceVisualModeFlow: StateFlow<String> = _sourceVisualMode.asStateFlow()
+    var sourceVisualMode: String
+        get() = _sourceVisualMode.value
+        set(value) {
+            val v = if (value in listOf("padrao", "addon", "aiostreams")) value else "padrao"
+            prefs.edit().putString(sk("source_visual_v1"), v).apply(); _sourceVisualMode.value = v
+        }
 
     /** Saúde aprendida por host (ver [SourceHealth]): o que funciona neste aparelho. */
     var sourceHealth: Map<String, com.aotv.app.data.remote.SourceHealth>
@@ -3369,6 +3498,13 @@ class PlatformPrefs @Inject constructor(
         get() = _durationGuard.value
         set(value) { prefs.edit().putBoolean(sk("pref_duration_guard"), value).apply(); _durationGuard.value = value }
 
+    private val _sourcesOnlyPlayer = MutableStateFlow(prefs.getBoolean(sk("pref_sources_only_player"), false))
+    /** "Fontes só no player" (Frente 4, item 4.6, v1.52.0): com o toggle ligado, o detalhe esconde o cartão "Ver fontes" e o Assistir escolhe a fonte sozinho (a troca de fonte fica na folha DENTRO do player). Desligado por padrão. */
+    val sourcesOnlyPlayerFlow: StateFlow<Boolean> = _sourcesOnlyPlayer.asStateFlow()
+    var sourcesOnlyPlayer: Boolean
+        get() = _sourcesOnlyPlayer.value
+        set(value) { prefs.edit().putBoolean(sk("pref_sources_only_player"), value).apply(); _sourcesOnlyPlayer.value = value }
+
     private val _playerSourceTimeout = MutableStateFlow(prefs.getInt(sk("pref_player_source_timeout"), 12))
     /** Tempo que o watchdog espera antes de trocar de fonte, em segundos (8/12/20/30/45/60). */
     val playerSourceTimeoutFlow: StateFlow<Int> = _playerSourceTimeout.asStateFlow()
@@ -3708,15 +3844,38 @@ class PlatformPrefs @Inject constructor(
 
     private fun readAddonEntries(): List<AddonEntry> {
         val raw = prefs.getString(scopedKey(KEY_ADDONS_V2, addonOwnerId()), null)
-        if (raw != null) return decodeEntries(raw)
+        if (raw != null) return seedCinemeta(decodeEntries(raw))
         // Migração do formato legado (texto com uma URL por linha). A lista
         // antiga era do aparelho: só o principal a herda; os demais perfis
         // começam sem addon nenhum — cada um escolhe e instala pela Loja.
-        if (addonOwnerId() != MAIN_PROFILE) return emptyList()
+        if (addonOwnerId() != MAIN_PROFILE) return seedCinemeta(emptyList())
         val legacy = prefs.getString("stremio_addons", null)
-        return (legacy?.split("\n", ",") ?: emptyList()).map { it.trim() }
+        return seedCinemeta((legacy?.split("\n", ",") ?: emptyList()).map { it.trim() }
             .filter { it.startsWith("http") }
-            .map { AddonEntry(it, true) }
+            .map { AddonEntry(it, true) })
+    }
+
+    /** Frente 4 (item 3.1, v1.52.0) — Cinemeta (catálogo público do Stremio, sem
+     * chave) vem instalado por padrão: primeira instalação ou perfil que ainda não
+     * o tem. UMA única vez por perfil, marcada por "cinemeta_seed_v1" (não viaja no
+     * backup — é estado de ciclo de vida do seed, não dado do perfil). Se o addon
+     * já está na lista (veio pela sync da conta Stremio, por exemplo), nada é
+     * adicionado — casa por URL ou pelo id do manifest, igual [addonIndex]. Quem
+     * remover depois fica sem: a marca impede o re-seed. A lista aumentada é
+     * PERSISTIDA aqui mesmo (o getter não pode depender de uma escrita futura para
+     * a 2ª leitura devolver o mesmo). */
+    private fun seedCinemeta(list: List<AddonEntry>): List<AddonEntry> {
+        if (prefs.getBoolean(sk("cinemeta_seed_v1"), false)) return list
+        prefs.edit().putBoolean(sk("cinemeta_seed_v1"), true).apply()
+        if (list.any { it.url.equals(CINEMETA_URL, true) || it.id.equals(CINEMETA_ID, true) }) return list
+        val seeded = list + AddonEntry(CINEMETA_URL, true, CINEMETA_ID)
+        prefs.edit().putString(scopedKey(KEY_ADDONS_V2, addonOwnerId()), encodeEntries(seeded)).apply()
+        autoOnBases = autoOnBases + baseOf(CINEMETA_URL)
+        // Se o fluxo já existe (construção terminou), avisar quem observa — o
+        // gerenciador de addons e a Início veem o Cinemeta sem reiniciar.
+        @Suppress("SENSELESS_COMPARISON")
+        if (_addons != null) _addons.value = seeded
+        return seeded
     }
 
     private val _addons = MutableStateFlow(addonEntries)
@@ -3963,11 +4122,19 @@ class PlatformPrefs @Inject constructor(
         set(value) { prefs.edit().putBoolean("plugin_auto_update", value).apply() }
 
     /**
-     * Plugins rodando ao mesmo tempo na folha de fontes (1–32, padrão 10, o teto da v1.0.11).
+     * Plugins rodando ao mesmo tempo na folha de fontes (1–32, o teto da v1.0.11).
      * 32 é o do JOTV ("Buscar em paralelo"); 1 é "Um de cada vez".
+     * v1.52.0 (Frente 4, item 4.2): o DEFAULT se ajusta à velocidade do
+     * aparelho (aparelho fraco abre menos motores ao mesmo tempo — cada
+     * runtime QuickJS custa RAM + uma thread dedicada). Só o default: se o
+     * usuário já escolheu um valor, a escolha dele vence (a pref só existe
+     * gravada quando o usuário mudou).
      */
     var pluginConcurrency: Int
-        get() = prefs.getInt("plugin_concurrency", 10).coerceIn(1, 32)
+        get() = prefs.getInt(
+            "plugin_concurrency",
+            com.aotv.app.data.plugins.PluginDeviceProfile.defaultConcurrency(),
+        ).coerceIn(1, 32)
         set(value) { prefs.edit().putInt("plugin_concurrency", value.coerceIn(1, 32)).apply() }
 
     /** Último resultado de cada plugin (id -> PluginLastRun, p/ diagnóstico). */
@@ -4328,6 +4495,8 @@ class PlatformPrefs @Inject constructor(
         _sourceManualOrder.value = readStringList("pref_source_manual_order_v1")
         _sourceHideUnplayable.value = prefs.getBoolean(sk("pref_source_hide_unplayable_v1"), true)
         _sourceRememberPick.value = prefs.getBoolean(sk("pref_source_remember_pick_v1"), true)
+        // Frente 4 (item 4.3c, v1.52.0): modo de exibição do cartão de fonte.
+        _sourceVisualMode.value = prefs.getString(sk("source_visual_v1"), "padrao") ?: "padrao"
         _playerButtons.value = readStringList("pref_player_buttons")
         _playerTopActions.value = readStringList("pref_player_top_actions")
         _playerTapSeek.value = prefs.getBoolean(sk("pref_player_tap_seek"), true)
@@ -4387,6 +4556,8 @@ class PlatformPrefs @Inject constructor(
         _playerAutoNextDelay.value = prefs.getInt(sk("pref_player_auto_next_delay"), 10)
         _playerAutoSwitch.value = prefs.getBoolean(sk("pref_player_auto_switch"), true)
         _durationGuard.value = prefs.getBoolean(sk("pref_duration_guard"), true)
+        // Frente 4 (item 4.6, v1.52.0) — "Fontes só no player".
+        _sourcesOnlyPlayer.value = prefs.getBoolean(sk("pref_sources_only_player"), false)
         _playerSourceTimeout.value = prefs.getInt(sk("pref_player_source_timeout"), 12)
         // Lote 19 item 7 (v1.29.0) — Opções de Reprodução do JOTV.
         _playerAutoUpgrade.value = prefs.getBoolean(sk("pref_player_auto_upgrade"), true)
@@ -4399,7 +4570,10 @@ class PlatformPrefs @Inject constructor(
         // Lote v1.45.0.
         _mpvVolume.value = prefs.getInt(sk("pref_mpv_volume_v1"), 100).coerceIn(0, 200)
         _introDbBaseUrl.value = readIntroDbBaseUrl()
-        _sourceRace.value = prefs.getBoolean(sk("pref_source_race_v1"), true)
+        // Frente 4 (item 4.4, v1.52.0): o default aqui tem que ser o MESMO do
+        // inicializador (_sourceRace acima) — com "true", toda troca de perfil
+        // religava a corrida p/ quem nunca escolheu nada.
+        _sourceRace.value = prefs.getBoolean(sk("pref_source_race_v1"), false)
         _sourceRaceWifiOnly.value = prefs.getBoolean(sk("pref_source_race_wifi_only_v1"), true)
         _autoplayAddonPriority.value = prefs.getString(sk("pref_autoplay_addon_priority_v1"), "") ?: ""
         _autoplayQualityPriority.value = prefs.getString(sk("pref_autoplay_quality_priority_v1"), "1080p,720p,2160p,480p") ?: "1080p,720p,2160p,480p"
@@ -4436,6 +4610,17 @@ class PlatformPrefs @Inject constructor(
         // Lote 2 itens 2 e 7 (v1.47.0): addons visíveis e estilo da aba, por perfil.
         _liveVisibleAddonIds.value = readLiveVisibleAddonIds()
         _liveStyle.value = prefs.getString(sk("live_style_v1"), "novo") ?: "novo"
+        // Frente 1 (item 1.4, v1.52.0): migração do shift em horas (chave
+        // antiga) p/ minutos — roda uma vez e remove a chave antiga.
+        runCatching {
+            val oldShift = readStringMap("live_epg_shift_v1")
+            if (oldShift.isNotEmpty()) {
+                val cur = liveEpgShiftMinutes.toMutableMap()
+                oldShift.forEach { (k, v) -> v.toIntOrNull()?.takeIf { it != 0 }?.let { h -> cur.putIfAbsent(k, h * 60) } }
+                liveEpgShiftMinutes = cur
+                prefs.edit().remove(sk("live_epg_shift_v1")).apply()
+            }
+        }
         // Redesign Lote 2 (v1.50.0): estilo da aba Esportes, por perfil.
         _sportsStyle.value = prefs.getString(sk("sports_style_v1"), "novo") ?: "novo"
         _liveHiddenChannels.value = readStringList("live_hidden_channels_v1")
@@ -4564,7 +4749,10 @@ class PlatformPrefs @Inject constructor(
         return clean
     }
 
-    private val _sourceRace = MutableStateFlow(prefs.getBoolean(sk("pref_source_race_v1"), true))
+    // Frente 4 (item 4.4, v1.52.0): default agora é DESLIGADA — link direto vai
+    // direto pro player, sem a sonda de 1 KB antes de tocar (o play começa na
+    // hora; link morto cai pelo teto de 30 s). Quem ligou de propósito mantém.
+    private val _sourceRace = MutableStateFlow(prefs.getBoolean(sk("pref_source_race_v1"), false))
     /** Corrida de fontes ligada (item 6): testa até 8 links em paralelo e toca o 1º com vídeo de verdade. */
     val sourceRaceFlow: StateFlow<Boolean> = _sourceRace.asStateFlow()
     var sourceRace: Boolean

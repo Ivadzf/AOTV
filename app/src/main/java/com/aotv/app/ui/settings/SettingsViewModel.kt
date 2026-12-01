@@ -160,6 +160,15 @@ class SettingsViewModel @Inject constructor(
 
     val sportsScoreDelaySec: StateFlow<Int> = platformPrefs.sportsScoreDelaySecFlow
     fun setSportsScoreDelaySec(v: Int) { platformPrefs.sportsScoreDelaySec = v }
+    /**
+     * Frente 2 (item 2.2 — fix pós-teste): chave TheSportsDB salva PELO SINGLETON
+     * (mesmo padrão da chave do OMDb). A tela gravava por uma SEGUNDA instância de
+     * PlatformPrefs criada no composable — o SharedPreferences é o mesmo, mas o
+     * StateFlow em memória da instância injetada (usada por SportsTabViewModel/
+     * TheSportsDb) nunca era atualizado, e a chave só valia depois de reiniciar.
+     */
+    val sportsDbApiKey: StateFlow<String> = platformPrefs.sportsDbApiKeyFlow
+    fun setSportsDbApiKey(v: String) { platformPrefs.sportsDbApiKey = v }
 
     val sportsLiveScores: StateFlow<Boolean> = platformPrefs.sportsLiveScoresFlow
     fun setSportsLiveScores(v: Boolean) { platformPrefs.sportsLiveScores = v }

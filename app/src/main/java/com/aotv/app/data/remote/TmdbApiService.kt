@@ -282,7 +282,11 @@ interface TmdbApiService {
         @Query("page")                 page: Int = 1,
         @Query("vote_average.gte")     voteGte: Float? = null,
         @Query("vote_count.gte")       voteCountGte: Int? = 40,
-        @Query("primary_release_year") year: Int? = null,
+        // Frente 4 (item 4.7, v1.52.0): intervalo de anos no Descobrir. O TMDB aceita
+        // datas completas em primary_release_date.gte/lte (ex.: "2020-01-01"), o que
+        // cobre tanto o ano único (01/01→31/12) quanto a faixa de–até.
+        @Query("primary_release_date.gte") dateGte: String? = null,
+        @Query("primary_release_date.lte") dateLte: String? = null,
         @Query("certification_country") certCountry: String? = null,
         @Query("certification")        certification: String? = null,
         @Query("language")             lang: String = "pt-BR",
@@ -301,7 +305,9 @@ interface TmdbApiService {
         @Query("page")                  page: Int = 1,
         @Query("vote_average.gte")      voteGte: Float? = null,
         @Query("vote_count.gte")        voteCountGte: Int? = 40,
-        @Query("first_air_date_year")   year: Int? = null,
+        // Frente 4 (item 4.7, v1.52.0): intervalo de anos p/ séries (data de estreia).
+        @Query("first_air_date.gte")    dateGte: String? = null,
+        @Query("first_air_date.lte")    dateLte: String? = null,
         @Query("language")              lang: String = "pt-BR",
         @Query("include_adult")         includeAdult: Boolean = false,
         @Query("watch_region")          watchRegion: String = "BR",

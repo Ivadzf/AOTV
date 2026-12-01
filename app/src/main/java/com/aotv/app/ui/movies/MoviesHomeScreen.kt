@@ -549,11 +549,14 @@ private fun CatalogTab(
 
 // ── Media card (poster) ────────────────────────────────────────────────────
 /**
- * Key estável da fileira/grid: tipo + id do TMDB; item de addon sem id usa o
- * embedId — tmdbId = 0 colidia (vários itens com a mesma key 0, reciclagem errada).
+ * Key estável da fileira/grid: tipo + id do TMDB; item de addon sem id usa
+ * tipo + embedId (ou título). O tipo no fallback é OBRIGATÓRIO: os itens do
+ * Continuar nascem com embedId = tmdbId.toString() — sem o tipo, filme e série
+ * com tmdbId 0 colidiam na mesma key ("embed:0") e crashavam a fileira
+ * (IllegalArgumentException de chave duplicada; fix do crash "MOVIE:0" da TV).
  */
 internal fun rowKey(item: MovieItem) =
-    com.aotv.app.data.local.posterKey(item).ifBlank { "embed:${item.embedId.ifBlank { item.title }}" }
+    com.aotv.app.data.local.posterKey(item).ifBlank { "embed:${item.type}:${item.embedId.ifBlank { item.title }}" }
 
 /**
  * On Demand → MovieItem p/ reaproveitar a fileira padrão. tmdbId 0: o toque

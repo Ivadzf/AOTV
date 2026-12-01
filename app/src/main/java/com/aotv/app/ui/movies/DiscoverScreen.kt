@@ -226,7 +226,17 @@ private fun ActiveFiltersBar(state: DiscoverViewModel.UiState, vm: DiscoverViewM
         }
         if (state.cert.isNotBlank()) FilterChipPill(state.cert, true, onClick = { vm.setCert(state.cert) })
         state.minRating?.let { r -> FilterChipPill("${r.toInt()}+", true, onClick = { vm.setMinRating(r) }) }
-        state.year?.let { y -> FilterChipPill(y.toString(), true, onClick = { vm.setYear(y) }) }
+        // Frente 4 (item 4.7, v1.52.0): chip do intervalo de anos ("2020 – 2025",
+        // ano único, "desde 2020" ou "até 2025"). Tocar limpa os dois lados.
+        if (state.yearFrom != null || state.yearTo != null) {
+            val label = when {
+                state.yearFrom != null && state.yearFrom == state.yearTo -> state.yearFrom.toString()
+                state.yearFrom != null && state.yearTo != null -> "${state.yearFrom} – ${state.yearTo}"
+                state.yearFrom != null -> "desde ${state.yearFrom}"
+                else -> "até ${state.yearTo}"
+            }
+            FilterChipPill(label, true, onClick = { vm.setYearFrom(null); vm.setYearTo(null) })
+        }
     }
 }
 
@@ -395,11 +405,19 @@ private fun FiltersPanel(state: DiscoverViewModel.UiState, vm: DiscoverViewModel
         }
 
         FilterDivider()
-        // Ano é naturalmente longo e ordenado, então aqui rolar horizontal faz mais sentido
+        // Frente 4 (item 4.7, v1.52.0): intervalo de anos — dois seletores (De/Até) no
+        // lugar do ano único. Ano único continua em 2 toques (mesmo ano nos dois lados);
+        // a validação de ≤ até fica no ViewModel (o outro lado acompanha se inverter).
+        // Ano é naturalmente longo e ordenado, então rolar horizontal faz mais sentido
         // que quebrar em cinco linhas de número.
-        FilterGroup("Ano", wrap = false, count = if (state.year != null) 1 else 0) {
+        FilterGroup("Ano (de)", wrap = false, count = if (state.yearFrom != null) 1 else 0) {
             (2026 downTo 1990).forEach { y ->
-                FilterChipPill(y.toString(), state.year == y, onClick = { vm.setYear(y) })
+                FilterChipPill(y.toString(), state.yearFrom == y, onClick = { vm.setYearFrom(if (state.yearFrom == y) null else y) })
+            }
+        }
+        FilterGroup("Ano (até)", wrap = false, count = if (state.yearTo != null) 1 else 0) {
+            (2026 downTo 1990).forEach { y ->
+                FilterChipPill(y.toString(), state.yearTo == y, onClick = { vm.setYearTo(if (state.yearTo == y) null else y) })
             }
         }
         Spacer(Modifier.height(10.dp))

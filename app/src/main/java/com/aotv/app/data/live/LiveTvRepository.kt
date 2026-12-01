@@ -6,12 +6,17 @@ import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.Request
 import org.json.JSONArray
@@ -61,6 +66,10 @@ class LiveTvRepository @Inject constructor(
     private val client = com.aotv.app.data.remote.AppDns.mediaClient.newBuilder()
         .callTimeout(90, TimeUnit.SECONDS).readTimeout(60, TimeUnit.SECONDS).build()
     private val lock = Mutex()
+
+    // Frente 1 (item 1.5, v1.52.0): índice SQLite do guia — consultas por
+    // janela instantâneas no lugar do cache JSON, com feed + alias p/ variantes.
+    private val epgDb by lazy { EpgDb(context) }
 
     // Lote 8 (v1.18.0): avisos de formato Xtream da última atualização (fonte
     // que não libera o formato escolhido) e a hora da última atualização de
@@ -147,9 +156,36 @@ class LiveTvRepository @Inject constructor(
 
     init {
         // Abre com o que estava em arquivo. A atualização pela rede vem quando a tela pede.
+        // Frente 1 (item 1.5, v1.52.0): o guia agora vive no índice SQLite —
+        // o epg.json legado migra na primeira abertura e o resto lê do banco.
         val s = _state.value.sources.filter { it.enabled }
         val chans = s.flatMap { readChannels(it.id)?.first.orEmpty() }
-        _state.update { it.copy(channels = chans, epg = readEpg()?.first.orEmpty()) }
+        migrateLegacyEpgJson()
+        val now = System.currentTimeMillis()
+        _state.update {
+            it.copy(
+                channels = chans,
+                epg = epgDb.all(
+                    now,
+                    platformPrefs.liveGuideHoursBack.coerceIn(0, 48),
+                    platformPrefs.liveGuideDaysAhead.coerceIn(1, 7),
+                ),
+            )
+        }
+    }
+
+    /** Frente 1 (1.5): importa o epg.json legado para o SQLite na 1ª abertura e apaga o arquivo. */
+    private fun migrateLegacyEpgJson() {
+        val legacy = readEpg() ?: return
+        if (epgDb.isEmpty()) {
+            val feeds = HashMap<String, List<LiveProgram>>()
+            val alias = HashMap<String, String>()
+            legacy.first.forEach { (ch, progs) ->
+                if (progs.isNotEmpty()) { feeds["f$ch"] = progs; alias[ch] = "f$ch" }
+            }
+            if (feeds.isNotEmpty()) epgDb.replaceAll(feeds, alias)
+        }
+        runCatching { File(dir, "epg.json").delete() }
     }
 
     // ── Fontes ──────────────────────────────────────────────────────────────────
@@ -607,48 +643,234 @@ class LiveTvRepository @Inject constructor(
             ?.let { XtreamParser.vodInfo(it, item) } ?: item
     }
 
-    private fun refreshEpg(channels: List<LiveChannel>, urls: List<String>, force: Boolean) {
-        if (urls.isEmpty() || channels.isEmpty()) return
+    private suspend fun refreshEpg(channels: List<LiveChannel>, urls: List<String>, force: Boolean) {
+        if (channels.isEmpty()) return
         // Lote 8 (v1.18.0): a janela do guia vem das prefs (dias à frente e
-        // horas para trás); mudar a janela invalida o cache guardado.
+        // horas para trás). Frente 1 (item 1.5, v1.52.0): até 48 h para trás
+        // (padrão) — mudar a janela invalida o cache guardado.
         val daysAhead = platformPrefs.liveGuideDaysAhead.coerceIn(1, 7)
-        val hoursBack = platformPrefs.liveGuideHoursBack.coerceIn(0, 24)
-        val sig = (urls.sorted().joinToString("|") + channels.size + "|$daysAhead|$hoursBack").hashCode().toString()
-        val cached = readEpg()
-        if (!force && cached != null && cached.second == sig && System.currentTimeMillis() - cached.third < epgIntervalMs()) {
-            _state.update { it.copy(epg = cached.first) }
+        val hoursBack = platformPrefs.liveGuideHoursBack.coerceIn(0, 48)
+        val now = System.currentTimeMillis()
+        // O Assign EPG entra na assinatura: trocar a associação força o
+        // download do guia novo junto com o resto.
+        val sig = (urls.sorted().joinToString("|") + channels.size + "|$daysAhead|$hoursBack|" + platformPrefs.liveEpgAssign.hashCode())
+        if (!force && epgDb.meta("sig") == sig && now - (epgDb.meta("at")?.toLongOrNull() ?: 0L) < epgIntervalMs()) {
+            _state.update { it.copy(epg = epgDb.all(now, hoursBack, daysAhead)) }
             lastEpgAt = System.currentTimeMillis()
             return
         }
         _state.update { it.copy(epgLoading = true) }
+        // Casamento multi-chave (Frente 1, item 1.3): id exato, nome
+        // normalizado e chave regional guide-region:<país>:<nome>.
         val wanted = HashMap<String, MutableList<String>>()
         val names = HashMap<String, MutableList<String>>()
+        val regions = HashMap<String, String>()
         channels.forEach { c ->
             // Lote 12 (v1.22.0): o Assign EPG manual também entra no
             // "wanted" — o guia associado é baixado junto com o resto.
             val effId = effectiveEpgId(c)
             if (effId.isNotBlank()) wanted.getOrPut(effId.lowercase()) { mutableListOf() } += c.id
-            names.getOrPut(XmltvParser.norm(c.name)) { mutableListOf() } += c.id
-        }
-        val merged = HashMap<String, List<LiveProgram>>()
-        for (u in urls) {
-            runCatching {
-                client.newCall(Request.Builder().url(u).header("User-Agent", "AOTV").build()).execute().use { r ->
-                    if (!r.isSuccessful) return@use
-                    val raw = BufferedInputStream(r.body!!.byteStream())
-                    raw.mark(2)
-                    val gz = raw.read() == 0x1f && raw.read() == 0x8b
-                    raw.reset()
-                    val input = if (gz || u.substringBefore('?').endsWith(".gz", true)) GZIPInputStream(raw) else raw
-                    XmltvParser.parse(input, wanted, names, hoursBack = hoursBack, daysAhead = daysAhead).forEach { (k, v) -> if ((merged[k]?.size ?: 0) < v.size) merged[k] = v }
+            // Sentinela "nenhum guia" (Frente 1, item 1.4 — fix pós-teste): o
+            // canal marcado com EPG_NONE fica SEM programação DE VERDADE. Sem
+            // isto o effId só tirava o canal do casamento por id, mas ele
+            // continuava no casamento por nome/regional — o bug do "A&E HD ²":
+            // escolher "Nenhum guia (esconder a programação)" não escondia nada.
+            if (platformPrefs.liveEpgAssign[c.id] == com.aotv.app.data.local.PlatformPrefs.EPG_NONE) return@forEach
+            val norm = XmltvParser.norm(c.name)
+            if (norm.isNotBlank()) {
+                names.getOrPut(norm) { mutableListOf() } += c.id
+                val region = XmltvParser.regionOf(c.name)
+                if (region.isNotBlank()) {
+                    regions[c.id] = region
+                    // Canais do mesmo país com o mesmo nome-base partilham a
+                    // identidade — variantes HD/FHD/SD/LQ de um canal casam
+                    // mesmo quando só uma tem o id do provedor.
+                    names.getOrPut("r:$region:$norm") { mutableListOf() } += c.id
                 }
             }
         }
+        val merged = HashMap<String, List<LiveProgram>>()
+        fun downloadParse(u: String): Map<String, List<LiveProgram>>? = runCatching {
+            client.newCall(Request.Builder().url(u).header("User-Agent", "AOTV").build()).execute().use { r ->
+                if (!r.isSuccessful) return@use null
+                val raw = BufferedInputStream(r.body!!.byteStream())
+                raw.mark(2)
+                val gz = raw.read() == 0x1f && raw.read() == 0x8b
+                raw.reset()
+                val input = if (gz || u.substringBefore('?').endsWith(".gz", true)) GZIPInputStream(raw) else raw
+                XmltvParser.parse(input, wanted, names, now, hoursBack, daysAhead, regions)
+            }
+        }.getOrNull()
+        for (u in urls) {
+            val parsed = downloadParse(u) ?: continue
+            for ((k, v) in parsed) if ((merged[k]?.size ?: 0) < v.size) merged[k] = v
+        }
+        // Frente 1 (item 1.1): fontes M3U sem url-tvg (ex.: lista Ramys) —
+        // deriva o xmltv.php do painel das URLs de stream e tenta os
+        // candidatos com medição de cobertura.
+        discoverPanelEpg(channels, merged, wanted, names, regions, now, hoursBack, daysAhead)
         if (merged.isNotEmpty()) {
-            writeEpg(merged, sig)
+            // Frente 1 (item 1.3): programas guardados UMA vez por feed + alias
+            // canal → feed. Canais que casam com o mesmo elemento do guia
+            // (variantes HD/FHD/SD) apontam para o MESMO feed — o dado não é
+            // duplicado no banco nem em memória.
+            val feeds = HashMap<String, List<LiveProgram>>()
+            val alias = HashMap<String, String>()
+            val keyOf = java.util.IdentityHashMap<List<LiveProgram>, String>()
+            merged.forEach { (ch, list) ->
+                if (list.isEmpty()) return@forEach
+                val feed = keyOf.getOrPut(list) { "f$ch" }
+                feeds[feed] = list
+                alias[ch] = feed
+            }
+            epgDb.replaceAll(feeds, alias)
+            epgDb.putMeta("sig", sig)
+            epgDb.putMeta("at", System.currentTimeMillis().toString())
             lastEpgAt = System.currentTimeMillis()
         }
-        _state.update { it.copy(epg = if (merged.isNotEmpty()) merged else cached?.first ?: it.epg, epgLoading = false) }
+        // Frente 1 (item 1.2): short EPG por stream_id — vence onde cobre
+        // (dado mais fresco do que o XMLTV tem prioridade).
+        fetchShortEpg(channels, now)
+        _state.update {
+            it.copy(epg = epgDb.all(System.currentTimeMillis(), hoursBack, daysAhead), epgLoading = false)
+        }
+    }
+
+    /**
+     * Frente 1 (item 1.1, v1.52.0): para cada fonte M3U com canais sem guia,
+     * extrai as credenciais Xtream das URLs de stream e tenta os candidatos
+     * de guia do painel ([XtreamEpg.xmltvCandidates]) em ordem, medindo a
+     * cobertura (canais da fonte que ganharam programas). Para na
+     * cobertura-alvo (60%). A melhor URL fica nas prefs — a próxima rodada
+     * tenta ela primeiro, sem re-probar a lista inteira.
+     */
+    private fun discoverPanelEpg(
+        channels: List<LiveChannel>,
+        merged: HashMap<String, List<LiveProgram>>,
+        wanted: Map<String, List<String>>,
+        names: Map<String, List<String>>,
+        regions: Map<String, String>,
+        now: Long,
+        hoursBack: Int,
+        daysAhead: Int,
+    ) {
+        val sources = _state.value.sources.filter { it.enabled && it.type == LiveSourceType.M3U }
+        for (s in sources) {
+            val chans = channels.filter { it.sourceId == s.id }
+            if (chans.isEmpty()) continue
+            val needing = chans.filter { merged[it.id].isNullOrEmpty() }
+            if (needing.isEmpty()) continue
+            val panel = chans.firstNotNullOfOrNull { XtreamEpg.credentialsFromStreamUrl(it.url) } ?: continue
+            val cacheKey = "derived_epg_${s.id}"
+            var candidates = XtreamEpg.xmltvCandidates(panel)
+            prefs.getString(cacheKey, null)?.takeIf { it.isNotBlank() }?.let { cached ->
+                candidates = listOf(cached) + candidates.filter { it != cached }
+            }
+            var bestUrl: String? = null
+            var bestParsed: Map<String, List<LiveProgram>>? = null
+            var bestCoverage = 0f
+            val target = 0.6f
+            for (u in candidates) {
+                val parsed = runCatching {
+                    client.newCall(Request.Builder().url(u).header("User-Agent", "AOTV").build()).execute().use { r ->
+                        if (!r.isSuccessful) return@use null
+                        val raw = BufferedInputStream(r.body!!.byteStream())
+                        // Probe barato: só parseia quando o corpo é XML/HTML
+                        // (o get.php sem type pode devolver a M3U inteira).
+                        raw.mark(8192)
+                        val head = ByteArray(4096).let { b ->
+                            val n = raw.read(b); String(b, 0, maxOf(0, n), Charsets.ISO_8859_1)
+                        }
+                        raw.reset()
+                        if (!head.contains("<")) return@use null
+                        val gz = raw.read() == 0x1f && raw.read() == 0x8b
+                        raw.reset()
+                        val input = if (gz || u.substringBefore('?').endsWith(".gz", true)) GZIPInputStream(raw) else raw
+                        XmltvParser.parse(input, wanted, names, now, hoursBack, daysAhead, regions)
+                    }
+                }.getOrNull() ?: continue
+                val coverage = if (needing.isEmpty()) 0f
+                else needing.count { parsed[it.id]?.isNotEmpty() == true }.toFloat() / needing.size
+                if (coverage > bestCoverage) {
+                    bestCoverage = coverage; bestUrl = u; bestParsed = parsed
+                }
+                if (coverage >= target) break
+            }
+            val accepted = bestParsed
+            if (accepted != null && bestCoverage > 0f && !bestUrl.isNullOrBlank()) {
+                accepted.forEach { (k, v) -> if ((merged[k]?.size ?: 0) < v.size) merged[k] = v }
+                prefs.edit().putString(cacheKey, bestUrl).apply()
+            }
+        }
+    }
+
+    /**
+     * Frente 1 (item 1.2, v1.52.0): `get_short_epg` por `stream_id` para os
+     * canais M3U/Xtream cuja URL revela as credenciais do painel. Concorrência
+     * 2, visível-primeiro (favoritos e recentes na frente), teto de 150 canais
+     * por rodada e cache de 45 min por canal — na internet lenta a rodada
+     * seguinte cobre o resto. Onde cobre, vence por cima do XMLTV (mais
+     * fresco): o alias do canal aponta para o feed curto.
+     */
+    private suspend fun fetchShortEpg(channels: List<LiveChannel>, now: Long) {
+        val creds = ArrayList<Pair<LiveChannel, XtreamEpg.Panel>>()
+        channels.forEach { c ->
+            // Sentinela "nenhum guia" (Frente 1, item 1.4 — fix pós-teste):
+            // o short EPG do painel não entra num canal marcado com EPG_NONE
+            // (antes era gravado no banco sem checar a sentinela).
+            if (platformPrefs.liveEpgAssign[c.id] == com.aotv.app.data.local.PlatformPrefs.EPG_NONE) return@forEach
+            val p = XtreamEpg.credentialsFromStreamUrl(c.url) ?: return@forEach
+            if (p.streamId.isBlank()) return@forEach
+            creds += c to p
+        }
+        if (creds.isEmpty()) return
+        val favs = _state.value.favorites
+        val recents = _state.value.recents
+        val ordered = creds.sortedWith(
+            compareByDescending<Pair<LiveChannel, XtreamEpg.Panel>> { it.first.id in favs }
+                .thenBy { recents.indexOf(it.first.id).let { i -> if (i < 0) Int.MAX_VALUE else i } },
+        )
+        val todo = ordered
+            .filter { now - (epgDb.meta("sep:${it.first.id}")?.toLongOrNull() ?: 0L) > 45 * 60_000L }
+            .take(150)
+        if (todo.isEmpty()) return
+        val sem = kotlinx.coroutines.sync.Semaphore(2)
+        coroutineScope {
+            todo.map { (c, p) ->
+                launch(Dispatchers.IO) {
+                    sem.withPermit {
+                        val progs = fetchShortPrograms(p, now)
+                        if (progs.isNotEmpty()) {
+                            epgDb.putFeed("sep:${c.id}", progs, listOf(c.id))
+                            epgDb.putMeta("sep:${c.id}", System.currentTimeMillis().toString())
+                        }
+                    }
+                }
+            }.joinAll()
+        }
+    }
+
+    /** Cadeia do short EPG: com `limit`, sem `limit` e `get_simple_data_table`. */
+    private fun fetchShortPrograms(p: XtreamEpg.Panel, now: Long): List<LiveProgram> {
+        XtreamEpg.shortEpgUrl(p, p.streamId)?.let { url ->
+            getText(url)?.let { text ->
+                val progs = XtreamEpg.parseShortEpg(text, now)
+                if (progs.isNotEmpty()) return progs
+            }
+        }
+        XtreamEpg.shortEpgUrlNoLimit(p, p.streamId)?.let { url ->
+            getText(url)?.let { text ->
+                val progs = XtreamEpg.parseShortEpg(text, now)
+                if (progs.isNotEmpty()) return progs
+            }
+        }
+        XtreamEpg.simpleTableUrl(p, p.streamId)?.let { url ->
+            getText(url)?.let { text ->
+                val progs = XtreamEpg.parseSimpleDataTable(text, now)
+                if (progs.isNotEmpty()) return progs
+            }
+        }
+        return emptyList()
     }
 
     /**
@@ -700,11 +922,16 @@ class LiveTvRepository @Inject constructor(
     }
 
     /** Id do guia efetivo de um canal (Assign EPG manual, ou o tvg-id da lista). */
-    fun effectiveEpgId(channel: LiveChannel): String =
-        platformPrefs.liveEpgAssign[channel.id]?.takeIf { it.isNotBlank() } ?: channel.epgId
+    fun effectiveEpgId(channel: LiveChannel): String {
+        val assigned = platformPrefs.liveEpgAssign[channel.id] ?: return channel.epgId
+        // Sentinela "nenhum guia" (Frente 1, item 1.4): guia claramente errado —
+        // o canal fica SEM programação de propósito, nem o tvg-id da lista vale.
+        if (assigned == com.aotv.app.data.local.PlatformPrefs.EPG_NONE) return ""
+        return assigned.takeIf { it.isNotBlank() } ?: channel.epgId
+    }
 
-    /** Deslocamento do guia de um canal, em horas (-24..+24; 0 = sem deslocar). */
-    fun epgShiftHours(channelId: String): Int = platformPrefs.liveEpgShift[channelId] ?: 0
+    /** Deslocamento do guia de um canal, em MINUTOS (Frente 1, item 1.4: passo de 30 min, ±24 h). */
+    fun epgShiftMinutes(channelId: String): Int = platformPrefs.liveEpgShiftMinutes[channelId] ?: 0
 
     /**
      * Guia de um canal com Assign EPG + time shift aplicados. O deslocamento
@@ -712,19 +939,78 @@ class LiveTvRepository @Inject constructor(
      * só vale p/ este canal. Sem associação nem deslocamento, é o guia cru.
      */
     fun epgForChannel(channelId: String): List<LiveProgram> {
+        // Sentinela "nenhum guia" (Frente 1, item 1.4 — correção da rodada 2,
+        // v1.52.0): o guarda vale na LEITURA também, não só no download. Sem
+        // isto, quem marca "Nenhum guia" continua vendo o guia já guardado
+        // (mapa em memória/SQLite) na MESMA sessão — só a próxima abertura
+        // do Ao vivo reconstruiria o estado.
+        if (platformPrefs.liveEpgAssign[channelId] == com.aotv.app.data.local.PlatformPrefs.EPG_NONE) return emptyList()
         // O Assign EPG já vale no download (ver refreshEpg): o guia
         // associado chega guardado sob o id deste canal. Aqui só desloca.
         // Canal de addon (id "addon-tv:...") lê o guia derivado do meta.
         val base = _state.value.epg[channelId]
+            // Frente 1 (1.5): canal que não veio no carregamento em massa
+            // consulta o índice SQLite por janela (instantâneo, indexado).
+            ?: epgDb.window(
+                channelId,
+                System.currentTimeMillis() - 48 * 3_600_000L,
+                System.currentTimeMillis() + 8L * 24 * 3_600_000L,
+            ).ifEmpty { null }
             ?: synchronized(addonEpg) { addonEpg[channelId] }.orEmpty()
-        val shift = platformPrefs.liveEpgShift[channelId] ?: 0
+        val shift = epgShiftMinutes(channelId)
         if (shift == 0) return base
-        val delta = shift * 3_600_000L
+        val delta = shift * 60_000L
         return base.map { it.copy(start = it.start + delta, stop = it.stop + delta) }
     }
 
     /** Hora da última atualização do guia (epoch ms, 0 = nunca) — p/ a grade mostrar "guia salvo de HH:mm". */
     fun lastEpgAtMs(): Long = lastEpgAt
+
+    /**
+     * Frente 2 (item 2.3, v1.52.0): títulos do guia de UM canal numa janela
+     * (±3 h do jogo) — usado p/ os candidatos "confirmados" da folha do
+     * jogo (o EPG do canal no horário da partida menciona os 2 times).
+     * Consulta direta no índice SQLite (Frente 1, item 1.5) — instantânea.
+     * Aplica o time shift do canal (o mesmo da exibição).
+     */
+    fun epgTitlesBetween(channelId: String, fromMs: Long, toMs: Long): List<String> {
+        if (channelId.isBlank()) return emptyList()
+        // Mesmo guarda da sentinela de [epgForChannel]: canal marcado com
+        // "Nenhum guia" não confirma candidato de jogo pelo EPG dele.
+        if (platformPrefs.liveEpgAssign[channelId] == com.aotv.app.data.local.PlatformPrefs.EPG_NONE) return emptyList()
+        val shift = epgShiftMinutes(channelId) * 60_000L
+        return epgDb.window(channelId, fromMs - shift, toMs - shift).map { it.title }
+    }
+
+    /**
+     * Frente 2 (item 2.6, v1.52.0): eventos AO VIVO dos addons de esporte
+     * anexados a um jogo do guia por IDENTIDADE + janela de ±2 h — canais de
+     * addon (id "addon-tv:...") cujo nome contém os dois times normalizados
+     * (nome do addon-evento, ex. "Flamengo x Palmeiras"). Quando o addon
+     * traz programação derivada do meta ([epgForChannel]), o casamento ainda
+     * exige que um programa dele intercepte a janela do jogo (identidade +
+     * horário); sem programação, o nome casado basta (o toque resolve o
+     * stream no addon na hora). Vira candidato "fonte de addon" na folha do
+     * jogo — nunca fonte embutida, só o que o usuário instalou.
+     */
+    fun sportsAddonChannels(homeTeam: String, awayTeam: String, gameStartMs: Long): List<LiveChannel> {
+        val home = com.aotv.app.data.sports.normalizeSportsName(homeTeam)
+        val away = com.aotv.app.data.sports.normalizeSportsName(awayTeam)
+        if (home.isBlank() || away.isBlank()) return emptyList()
+        val addons = _state.value.channels.filter { com.aotv.app.data.remote.AddonTvCatalogs.isAddonTvChannelId(it.id) }
+        if (addons.isEmpty()) return emptyList()
+        val from = gameStartMs - 2L * 3_600_000L
+        val to = gameStartMs + 2L * 3_600_000L
+        return addons.filter { c ->
+            val hay = com.aotv.app.data.sports.normalizeSportsName(c.name + " " + c.group)
+            if (home !in hay || away !in hay) return@filter false
+            val epg = epgForChannel(c.id)
+            // Sem programação no meta: o casamento de identidade vale sozinho.
+            if (epg.isEmpty()) return@filter true
+            // Com programação: um programa do addon tem de interceptar ±2 h.
+            epg.any { it.start < to && it.stop > from }
+        }.distinctBy { it.id }
+    }
 
     /**
      * Guia instantâneo (Lote 12, v1.22.0): a grade abre na hora com o EPG
@@ -745,6 +1031,23 @@ class LiveTvRepository @Inject constructor(
                 if (s.epgUrl.startsWith("http", true)) urls += s.epgUrl
             }
             refreshEpg(all, urls.toList(), false)
+        }
+    }
+
+    /**
+     * Reconstrói o mapa de guia em memória a partir do índice SQLite, SEM
+     * rede (mesma leitura do caminho "sem mudança" do refreshEpg). Correção
+     * da rodada 2 (v1.52.0): Assign EPG/shift passam a reemitir o estado na
+     * hora — a grade do Ao vivo reage na MESMA sessão (o combine do
+     * LiveTvViewModel relê epgForChannel, que já respeita a sentinela), em
+     * vez de esperar o próximo refresh/tick.
+     */
+    suspend fun rebuildEpgFromIndex() = lock.withLock {
+        withContext(Dispatchers.IO) {
+            val hoursBack = platformPrefs.liveGuideHoursBack.coerceIn(0, 48)
+            val daysAhead = platformPrefs.liveGuideDaysAhead.coerceIn(1, 7)
+            _state.update { it.copy(epg = epgDb.all(System.currentTimeMillis(), hoursBack, daysAhead)) }
+            lastEpgAt = System.currentTimeMillis()
         }
     }
 
@@ -842,16 +1145,7 @@ class LiveTvRepository @Inject constructor(
         Triple(chans, epg, o.optLong("at"))
     }.getOrNull()
 
-    private fun writeEpg(map: Map<String, List<LiveProgram>>, sig: String) = runCatching {
-        val root = JSONObject()
-        map.forEach { (k, v) ->
-            val a = JSONArray()
-            v.forEach { p -> a.put(JSONObject().put("s", p.start).put("e", p.stop).put("t", p.title).put("d", p.desc).put("i", p.image)) }
-            root.put(k, a)
-        }
-        File(dir, "epg.json").writeText(JSONObject().put("at", System.currentTimeMillis()).put("sig", sig).put("p", root).toString())
-    }
-
+    /** Frente 1 (1.5): mantido SÓ para a migração do epg.json legado. */
     private fun readEpg(): Triple<Map<String, List<LiveProgram>>, String, Long>? = runCatching {
         val f = File(dir, "epg.json")
         if (!f.exists()) return null

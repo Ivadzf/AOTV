@@ -96,3 +96,38 @@ data class PluginLastRun(
     /** Detalhe curto: mensagem do erro, ou "fetch: <status> · <duração>s" em ok/empty. */
     val detail: String = "",
 )
+
+/**
+ * Frente 4 (item 4.5, v1.52.0): motivo LEGÍVEL de uma falha de rede, p/ o
+ * usuário saber o que aconteceu em vez de "falhou (0) — sem resposta".
+ *
+ * Funciona nos dois caminhos que o erro chega:
+ *  - Exceção Kotlin real (OkHttp/Java): casa a CLASSE na cadeia de causas.
+ *  - Erro vindo do JS do plugin: a mensagem é texto — casa pelas frases
+ *    conhecidas do OkHttp/Java que aparecem dentro dela.
+ *
+ * null = sem motivo reconhecido (quem chama mostra a mensagem original).
+ */
+fun networkErrorReason(t: Throwable?): String? {
+    if (t == null) return null
+    // Cadeia inteira: mensagem + nome da classe de cada elo (até 6 níveis).
+    val chain = generateSequence(t) { it.cause }.take(6)
+        .joinToString(" | ") { e -> "${e.javaClass.simpleName} ${e.message ?: ""}" }
+    return when {
+        chain.contains("UnknownHostException", true) || chain.contains("Unable to resolve host", true) ->
+            "domínio inexistente (DNS não resolveu o endereço)"
+        chain.contains("SSLPeerUnverifiedException", true) || chain.contains("SSLException", true) ||
+            chain.contains("certificate", true) || chain.contains("SSLHandshake", true) ||
+            chain.contains("Trust anchor", true) ->
+            "certificado TLS inválido ou recusado pelo servidor"
+        chain.contains("SocketTimeoutException", true) || chain.contains("timed out", true) ||
+            chain.contains("timeout", true) ->
+            "prazo estourado (o servidor não respondeu a tempo)"
+        chain.contains("ConnectException", true) || chain.contains("ECONNREFUSED", true) ||
+            chain.contains("failed to connect", true) ->
+            "o servidor recusou a conexão"
+        chain.contains("cleartext", true) || chain.contains("CleartextNotAllowed", true) ->
+            "HTTP puro bloqueado pelo Android (cleartext) — o endereço precisa ser https"
+        else -> null
+    }
+}

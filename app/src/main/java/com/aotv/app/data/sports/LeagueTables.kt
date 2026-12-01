@@ -646,6 +646,12 @@ data class LeagueGame(
     val clock: String,
     val dateMs: Long,
     val venue: String = "",
+    /**
+     * Frente 2 (item 2.1, v1.52.0): emissoras DESSA partida, do placar da fonte
+     * (`broadcasts[].media` — mesmo campo que o detalhe já mostrava como texto).
+     * Preenchida quando o placar traz o dado; vazia quando não traz (nunca inventada).
+     */
+    val broadcasts: List<String> = emptyList(),
 ) {
     val isLive get() = status == GameStatus.LIVE || status == GameStatus.HALFTIME
     val isFinished get() = status == GameStatus.FULL_TIME
@@ -859,6 +865,20 @@ object EspnSportsApi {
             val comp = e.optJSONArray("competitions")?.optJSONObject(0) ?: continue
             val venue = e.optJSONObject("venue")?.optString("fullName").orEmpty()
                 .ifBlank { comp.optJSONObject("venue")?.optString("fullName").orEmpty() }
+            // Frente 2 (item 2.1, v1.52.0): parse defensivo das emissoras da partida —
+            // `broadcasts[]` pode vir dentro da competição (formato comum) ou no próprio
+            // evento. Mesmo padrão do detalhe (`broadcasts[].media.shortName/name`).
+            // Quando o placar não traz o campo, a lista fica vazia e o `resolveChannel`
+            // cai no comportamento de antes (lista fixa da liga).
+            val broadcasts = ArrayList<String>()
+            for (bcArr in arrayOf(comp.optJSONArray("broadcasts"), e.optJSONArray("broadcasts"))) {
+                if (bcArr == null) continue
+                for (bi in 0 until bcArr.length()) {
+                    val media = bcArr.optJSONObject(bi)?.optJSONObject("media") ?: continue
+                    val name = media.optString("shortName").ifBlank { media.optString("name") }
+                    if (name.isNotBlank() && name !in broadcasts) broadcasts += name
+                }
+            }
             var home: JSONObject? = null
             var away: JSONObject? = null
             val competitors = comp.optJSONArray("competitors") ?: continue
@@ -882,6 +902,7 @@ object EspnSportsApi {
                 awayLogo = logoOf(awayTeam),
                 awayScore = a.optString("score").toIntOrNull(),
                 status = status, clock = clock, dateMs = dateMs, venue = venue,
+                broadcasts = broadcasts,
             )
         }
         return out

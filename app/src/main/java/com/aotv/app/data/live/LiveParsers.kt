@@ -265,28 +265,37 @@ object XtreamParser {
 /**
  * Guia XMLTV. Lê em fluxo (o arquivo pode ter dezenas de MB) e guarda só os programas dos
  * canais pedidos, entre [hoursBack] horas atrás e [daysAhead] dias à frente (Lote 8, v1.18.0:
- * antes era fixo 3 h atrás e 24 h à frente). Sem guia, não há programação — nunca inventar.
+ * antes era fixo 3 h atrás e 24 h à frente; Frente 1, v1.52.0: até 48 h atrás). Sem guia, não
+ * há programação — nunca inventar.
  */
 object XmltvParser {
     private val FORMATS = listOf("yyyyMMddHHmmss Z", "yyyyMMddHHmmss", "yyyyMMddHHmm Z", "yyyyMMddHHmm")
 
     /**
      * [wanted] liga o id do guia (em minúsculas) aos canais que usam esse id. [names] faz o mesmo
-     * com o nome normalizado, para canal sem tvg-id. Devolve canal → programas em ordem.
+     * com o nome normalizado e com a chave regional `r:<país>:<nome>` (Frente 1, 1.3), para canal
+     * sem tvg-id. [regions] é canal → país extraído do nome ("", quando não declarado).
+     * Devolve canal → programas em ordem; canais que casam com o MESMO elemento `<channel>` do
+     * guia (variantes HD/FHD/SD/LQ, aliases) recebem a MESMA lista (uma vez por feed — o dado
+     * não é duplicado em memória nem no índice SQLite).
      */
     fun parse(
         input: InputStream,
         wanted: Map<String, List<String>>,
         names: Map<String, List<String>>,
         now: Long = System.currentTimeMillis(),
-        hoursBack: Int = 3,
+        hoursBack: Int = 48,
         daysAhead: Int = 1,
+        regions: Map<String, String> = emptyMap(),
     ): Map<String, List<LiveProgram>> {
-        val from = now - hoursBack.coerceIn(0, 24) * 3_600_000L
+        val from = now - hoursBack.coerceIn(0, 48) * 3_600_000L
         val to = now + daysAhead.coerceIn(1, 7) * 24 * 3_600_000L
         val p = XmlPullParserFactory.newInstance().newPullParser()
         p.setInput(input, null)
         val idToChannels = HashMap<String, List<String>>()
+        // Frente 1 (1.3): UMA lista de programas por feed (elemento <channel> do
+        // guia); todos os canais casados apontam para a mesma lista.
+        val feedLists = HashMap<String, MutableList<LiveProgram>>()
         val out = HashMap<String, MutableList<LiveProgram>>()
         var chId: String? = null
         var progCh: String? = null
@@ -298,6 +307,31 @@ object XmltvParser {
         // `<programme>`) — só quando o guia traz; vazio sem imagem.
         var image = ""
         var tag = ""
+        // Casamento por nome normalizado do display-name, SEM a supressão antiga:
+        // antes, se o id do elemento já tinha canais, o fallback por display-name
+        // era pulado — era o bug do "A&E HD ²" (tvg-id vazio) ficar sem guia
+        // enquanto os irmãos têm (Frente 1, item 1.3).
+        fun matchByName(displayName: String, xmltvId: String) {
+            val norm = norm(displayName)
+            if (norm.isBlank()) return
+            val candidates = LinkedHashMap<String, List<String>>()
+            names[norm]?.let { candidates[norm] = it }
+            val dRegion = regionOf(displayName)
+            if (dRegion.isNotBlank()) names["r:$dRegion:$norm"]?.let { candidates["r:$dRegion:$norm"] = it }
+            val already = idToChannels[xmltvId].orEmpty()
+            val extra = LinkedHashSet<String>()
+            for ((_, cands) in candidates) {
+                for (c in cands) {
+                    if (c in already || c in extra) continue
+                    // Conflito de país recusa o casamento: [PT] não casa com (BR).
+                    // Sem marca dos dois lados (ou marca igual), casa como sempre.
+                    val cr = regions[c]
+                    if (dRegion.isNotBlank() && !cr.isNullOrBlank() && dRegion != cr) continue
+                    extra += c
+                }
+            }
+            if (extra.isNotEmpty()) idToChannels[xmltvId] = already + extra
+        }
         while (true) {
             val ev = p.next()
             if (ev == XmlPullParser.END_DOCUMENT) break
@@ -325,9 +359,7 @@ object XmltvParser {
                 XmlPullParser.TEXT -> {
                     val t = p.text?.trim().orEmpty()
                     if (t.isNotEmpty()) when (tag) {
-                        "display-name" -> chId?.lowercase()?.let { id ->
-                            if (idToChannels[id] == null) names[norm(t)]?.let { idToChannels[id] = it }
-                        }
+                        "display-name" -> chId?.lowercase()?.let { id -> matchByName(t, id) }
                         "title" -> if (progCh != null && title.isEmpty()) title = t
                         "desc" -> if (progCh != null && desc.isEmpty()) desc = t
                     }
@@ -340,7 +372,15 @@ object XmltvParser {
                             val chans = id?.let { idToChannels[it] ?: wanted[it] }
                             if (chans != null && stop > from && start < to && title.isNotEmpty()) {
                                 val prog = LiveProgram(start, if (stop > start) stop else start + 3_600_000L, title, desc.take(400), image.take(500))
-                                chans.forEach { c -> out.getOrPut(c) { mutableListOf() } += prog }
+                                // Mesma lista p/ todos os canais deste feed (1.3).
+                                val list = feedLists.getOrPut(id) { mutableListOf() }
+                                list += prog
+                                chans.forEach { c ->
+                                    val existing = out[c]
+                                    // Canal que casa com 2 elementos do guia (guia duplicado):
+                                    // acumula na lista que ele já tem — sem perder programas.
+                                    if (existing == null) out[c] = list else if (existing !== list) existing += prog
+                                }
                             }
                             progCh = null
                         }
@@ -349,7 +389,22 @@ object XmltvParser {
                 }
             }
         }
-        return out.mapValues { (_, v) -> v.sortedBy { it.start }.distinctBy { it.start } }
+        // Ordena cada lista UMA vez, no lugar — as compartilhadas seguem
+        // compartilhadas (não criar listas novas aqui).
+        val seen = java.util.IdentityHashMap<MutableList<LiveProgram>, Boolean>()
+        out.values.forEach { list ->
+            if (seen.put(list, true) == null) {
+                list.sortBy { it.start }
+                if (list.size > 1) {
+                    var w = 1
+                    for (i in 1 until list.size) {
+                        if (list[i].start != list[w - 1].start) { list[w] = list[i]; w++ }
+                    }
+                    while (list.size > w) list.removeAt(list.size - 1)
+                }
+            }
+        }
+        return out
     }
 
     internal fun time(s: String?): Long {
@@ -371,5 +426,12 @@ object XmltvParser {
         s = s.replace(Regex("^[a-z]{2,3}\\s*[:|]\\s*"), "")
         s = s.replace(Regex("\\b(fhd|uhd|hd|sd|4k|hevc|h265|1080p?|720p?|480p?)\\b"), " ")
         return s.replace(Regex("[^a-z0-9]"), "")
+    }
+
+    /** Marca de país no nome: `[BR]`, `(BR)`, `BR:` no prefixo ou `.br` no sufixo (Frente 1, 1.3). */
+    fun regionOf(name: String): String {
+        val m = Regex("\\[([A-Za-z]{2,3})]|\\(([A-Za-z]{2,3})\\)|^\\s*([A-Za-z]{2,3})\\s*[:|]|\\.([A-Za-z]{2,3})\\s*$")
+            .find(name.trim()) ?: return ""
+        return (1..4).map { m.groupValues[it] }.firstOrNull { it.isNotBlank() }?.lowercase().orEmpty()
     }
 }

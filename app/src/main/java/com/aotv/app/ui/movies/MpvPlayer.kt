@@ -831,7 +831,13 @@ class MpvPlayer(
         /** MediaItem só p/ reaproveitar o MIME (.m3u8) na hora de resolver a URL — o mpv toca a URL direta. */
         internal fun playUrlFor(context: Context, url: String): String {
             val (clean, _) = splitKodiStreamHeaders(url)
-            return if (TorrentMagnet.isMagnet(clean)) Torrents.get(context).playUrl(clean) else clean
+            return when {
+                TorrentMagnet.isMagnet(clean) -> Torrents.get(context).playUrl(clean)
+                // Frente 4 (item 4.1, v1.52.0): Usenet vira HTTP local com Range,
+                // igual no ExoPlayer (ver mediaItemFor em MoviePlayerScreen).
+                clean.startsWith("nntp://nzb/") -> com.aotv.app.data.usenet.Usenet.get(context).playUrl(clean)
+                else -> clean
+            }
         }
     }
 }

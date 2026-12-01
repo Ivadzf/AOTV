@@ -26,9 +26,15 @@ import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.foundation.border
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
@@ -72,6 +78,25 @@ import com.aotv.app.ui.movies.RecordProgramDialog
 import com.aotv.app.ui.movies.buildColorEffects
 import com.aotv.app.ui.theme.*
 import kotlinx.coroutines.delay
+
+/**
+ * Frente 4 pós-teste (item 2.2, v1.52.0): destaque de foco do D-pad nos botões do
+ * overlay do player ao vivo — SÓ na TV (o celular não muda nada: o foco visual só
+ * aparece com navegação por controle, e no celular ele não é usado). Borda anelar
+ * ([FocusRing]) + leve fundo claro quando focado, igual ao vocabulário da TV.
+ * Também avisa quando o foco entrou/saiu p/ o overlay pausar o auto-hide.
+ */
+private fun Modifier.liveControlFocus(onInOverlay: (Boolean) -> Unit = {}): Modifier = composed {
+    val isTv = com.aotv.app.ui.common.LocalIsTv.current
+    if (!isTv) return@composed this
+    var focused by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(10.dp)
+    this
+        .onFocusChanged { focused = it.isFocused; onInOverlay(it.isFocused) }
+        .clip(shape)
+        .background(if (focused) Color.White.copy(alpha = 0.14f) else Color.Transparent)
+        .border(if (focused) 2.dp else 0.dp, FocusRing, shape)
+}
 
 /**
  * Player de canal ao vivo. Toca HLS ou TS com os cabeçalhos que a lista pede, mostra o que está
@@ -125,6 +150,11 @@ fun LivePlayerScreen(
     var audioAppliedFor by remember { mutableStateOf<String?>(null) }
     // Lote 12 — Frente 2: gravar o programa atual (ou o de catch-up).
     var showRecordDialog by remember { mutableStateOf(false) }
+    // Frente 3 (item 3.1, v1.52.0): gravação manual SEM programa no guia —
+    // duração escolhida (title, start, stop calculados na escolha) e o
+    // MESMO diálogo/serviço do fluxo com programa (nada duplicado).
+    var showManualDuration by remember { mutableStateOf(false) }
+    var manualRec by remember { mutableStateOf<Triple<String, Long, Long>?>(null) }
     val recordStore = remember { RecordingStore(context) }
     val recordPrefs = remember { PlatformPrefs(context) }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -385,7 +415,34 @@ fun LivePlayerScreen(
     fun onRecordClick() {
         val c = channel ?: return
         if (recordTitle == null || recordStartMs <= 0L || recordStopMs <= recordStartMs) {
-            Toast.makeText(context, "Sem programa no guia para gravar agora", Toast.LENGTH_LONG).show()
+            // Frente 3 (item 3.1, v1.52.0): SEM programa no guia, o botão abre
+            // a gravação MANUAL em vez do toast — o usuário escolhe a duração
+            // (30 min/1 h/2 h/3 h) e o serviço existente grava o canal e para
+            // sozinho. Em catch-up continua o aviso (a gravação de catch-up
+            // precisa da janela do programa).
+            if (inCatchup) {
+                Toast.makeText(context, "Sem programa no guia para gravar agora", Toast.LENGTH_LONG).show()
+                return
+            }
+            // As mesmas salvaguardas do fluxo com programa (uma gravação por
+            // vez + espaço livre).
+            if (recordStore.list().any { it.status == ScheduledRecording.STATUS_RECORDING }) {
+                Toast.makeText(context, "Já há uma gravação em andamento", Toast.LENGTH_LONG).show()
+                return
+            }
+            val freeMb = runCatching {
+                android.os.StatFs(context.filesDir.path).availableBytes / (1024L * 1024L)
+            }.getOrDefault(0L)
+            val limitMb = recordPrefs.recordLowSpaceMb
+            if (limitMb > 0 && freeMb < limitMb) {
+                Toast.makeText(
+                    context,
+                    "Espaço livre abaixo de $limitMb MB ($freeMb MB livres) — libere espaço antes de gravar",
+                    Toast.LENGTH_LONG,
+                ).show()
+                return
+            }
+            showManualDuration = true
             return
         }
         // Uma gravação por vez (padrão do Lote 8): o serviço recusa a 2ª.
@@ -464,7 +521,22 @@ fun LivePlayerScreen(
             }
         }
     }
-    LaunchedEffect(overlay, panel) { if (overlay && !panel) { delay(5_000); overlay = false } }
+    // Frente 4 pós-teste (item 2.2): na TV o foco entra no overlay ao abrir e
+    // enquanto o usuário navega pelos botões o overlay NÃO some sozinho — o
+    // auto-hide só corre com o foco fora ([overlayNav] falso).
+    val isTv = com.aotv.app.ui.common.LocalIsTv.current
+    var overlayNav by remember { mutableStateOf(false) }
+    val overlayFirstControl = remember { FocusRequester() }
+    // EPG aberto também pausa (o usuário navega nos programas; fechar é pelo
+    // botão Guia ou ao escolher um programa — antes ele sumia em 5 s no meio).
+    LaunchedEffect(overlay, panel, overlayNav, showEpg) { if (overlay && !panel && !overlayNav && !showEpg) { delay(5_000); overlay = false } }
+    LaunchedEffect(overlay, panel, showEpg, showColorPanel, showAudioPicker) {
+        if (overlay && isTv && !panel && !showEpg && !showColorPanel && !showAudioPicker) {
+            withFrameNanos { }
+            delay(120)
+            runCatching { overlayFirstControl.requestFocus() }
+        }
+    }
 
     fun step(delta: Int) {
         if (siblings.isEmpty()) return
@@ -555,14 +627,16 @@ fun LivePlayerScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Voltar", tint = Color.White) }
+                    // Frente 4 pós-teste (item 2.2): o foco do D-pad entra aqui ao
+                    // abrir o overlay (1º botão) e navega por TODOS os botões.
+                    IconButton(onClick = onBack, modifier = Modifier.size(48.dp).focusRequester(overlayFirstControl).liveControlFocus { overlayNav = it }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Voltar", tint = Color.White) }
                     if (!channel?.logo.isNullOrBlank()) AsyncImage(channel!!.logo, null, contentScale = ContentScale.Fit, modifier = Modifier.size(40.dp))
                     Column(Modifier.weight(1f)) {
                         Text(channel?.name ?: "Canal", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         if (!channel?.group.isNullOrBlank()) Text(LiveTvViewModel.groupLabel(channel!!), color = TextSecondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     val fav = channel != null && channel.id in st.favorites
-                    IconButton(onClick = { channel?.let { viewModel.toggleFavorite(it.id) } }, modifier = Modifier.size(48.dp)) {
+                    IconButton(onClick = { channel?.let { viewModel.toggleFavorite(it.id) } }, modifier = Modifier.size(48.dp).liveControlFocus { overlayNav = it }) {
                         Icon(if (fav) Icons.Default.Star else Icons.Default.StarBorder, if (fav) "Tirar dos favoritos" else "Favoritar", tint = if (fav) Gold else Color.White)
                     }
                     IconButton(onClick = {
@@ -571,15 +645,15 @@ fun LivePlayerScreen(
                             if (cur == android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE) android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_USER
                             else android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                         overlay = true
-                    }, modifier = Modifier.size(48.dp)) {
+                    }, modifier = Modifier.size(48.dp).liveControlFocus { overlayNav = it }) {
                         Icon(Icons.Default.ScreenRotation, "Girar a tela", tint = Color.White)
                     }
-                    IconButton(onClick = { panel = !panel; overlay = true }, modifier = Modifier.size(48.dp)) {
+                    IconButton(onClick = { panel = !panel; overlay = true }, modifier = Modifier.size(48.dp).liveControlFocus { overlayNav = it }) {
                         Icon(Icons.Default.List, "Lista de canais", tint = Color.White)
                     }
                     // Lote 12 (v1.22.0): guia a partir do player — voltar do
                     // guia retorna a este player (rota por cima na pilha).
-                    IconButton(onClick = { channel?.let { onOpenGuide(it.id) } }, modifier = Modifier.size(48.dp)) {
+                    IconButton(onClick = { channel?.let { onOpenGuide(it.id) } }, modifier = Modifier.size(48.dp).liveControlFocus { overlayNav = it }) {
                         Icon(Icons.Default.GridView, "Guia de programação", tint = Color.White)
                     }
                 }
@@ -613,27 +687,27 @@ fun LivePlayerScreen(
                             onBackToLive = { forceLive = true; channel?.let { play(it) } },
                         )
                     }
-                    IconButton(onClick = { step(-1) }, modifier = Modifier.size(48.dp)) { Icon(Icons.Default.KeyboardArrowUp, "Canal anterior", tint = Color.White) }
-                    IconButton(onClick = { step(1) }, modifier = Modifier.size(48.dp)) { Icon(Icons.Default.KeyboardArrowDown, "Próximo canal", tint = Color.White) }
+                    IconButton(onClick = { step(-1) }, modifier = Modifier.size(48.dp).liveControlFocus { overlayNav = it }) { Icon(Icons.Default.KeyboardArrowUp, "Canal anterior", tint = Color.White) }
+                    IconButton(onClick = { step(1) }, modifier = Modifier.size(48.dp).liveControlFocus { overlayNav = it }) { Icon(Icons.Default.KeyboardArrowDown, "Próximo canal", tint = Color.White) }
                     // Lote 8 (v1.18.0): faixa de áudio — a escolha fica guardada
                     // neste canal e volta sozinha na próxima vez.
-                    TextButton(onClick = { showAudioPicker = true }) {
+                    TextButton(onClick = { showAudioPicker = true }, modifier = Modifier.liveControlFocus { overlayNav = it }) {
                         Text("Áudio", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                     }
                     // Lote 16 item 8: filtro de cor no ao vivo (mesmo painel
                     // do player de filmes, mesmas prefs do perfil).
-                    TextButton(onClick = { showColorPanel = true }) {
+                    TextButton(onClick = { showColorPanel = true }, modifier = Modifier.liveControlFocus { overlayNav = it }) {
                         Text("Cor", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                     }
                     // v1.45.0 (item 3): guia EPG do canal sob o preview —
                     // atual com progresso, próximos abaixo, passados acima.
-                    TextButton(onClick = { showEpg = !showEpg; overlay = true }) {
+                    TextButton(onClick = { showEpg = !showEpg; overlay = true }, modifier = Modifier.liveControlFocus { overlayNav = it }) {
                         Text("Guia", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                     }
                     // Lote 12 — Frente 2: gravar o programa atual (em
                     // catch-up, grava o programa em catch-up). Só com o app
                     // aberto — o diálogo avisa (ver RecordProgramDialog).
-                    TextButton(onClick = { onRecordClick() }) {
+                    TextButton(onClick = { onRecordClick() }, modifier = Modifier.liveControlFocus { overlayNav = it }) {
                         Text("Gravar", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                     }
                 }
@@ -753,24 +827,76 @@ fun LivePlayerScreen(
             )
         }
 
+        // Frente 3 (item 3.1, v1.52.0): escolha da duração da gravação MANUAL
+        // (sem programa no guia). O título é canal + data/hora (nada
+        // inventado), começa agora e para sozinho após a duração.
+        if (showManualDuration && channel != null) {
+            val c = channel
+            AlertDialog(
+                onDismissRequest = { showManualDuration = false },
+                containerColor = com.aotv.app.ui.theme.BackgroundCard,
+                title = { Text("Gravar ${c.name}", color = TextPrimary, fontWeight = FontWeight.ExtraBold) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            "Sem programa no guia para este canal agora. A gravação começa já e para sozinha depois da duração escolhida.",
+                            color = TextSecondary, fontSize = 14.sp,
+                        )
+                        listOf(
+                            "30 minutos" to 30L,
+                            "1 hora" to 60L,
+                            "2 horas" to 120L,
+                            "3 horas" to 180L,
+                        ).forEach { (label, minutes) ->
+                            TextButton(
+                                onClick = {
+                                    val start = System.currentTimeMillis()
+                                    val title = "${c.name} — gravação manual " +
+                                        java.text.SimpleDateFormat("dd/MM HH:mm", java.util.Locale("pt", "BR")).format(java.util.Date(start))
+                                    manualRec = Triple(title, start, start + minutes * 60_000L)
+                                    showManualDuration = false
+                                    showRecordDialog = true
+                                },
+                            ) {
+                                Text(label, color = Accent, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                        Text(
+                            "Com o app fechado, a gravação só acontece com o app aberto — igual às outras gravações.",
+                            color = TextSecondary, fontSize = 13.sp,
+                        )
+                    }
+                },
+                confirmButton = {},
+                dismissButton = {
+                    TextButton(onClick = { showManualDuration = false }) { Text("Cancelar", color = TextSecondary) }
+                },
+            )
+        }
         // Lote 12 — Frente 2: diálogo de gravar (reuso do Lote 8). Em
         // catch-up, grava pela URL de catch-up (o ao vivo não tem o programa
         // passado); ao vivo, pelo canal. A janela é início−2min/fim+5min
         // (prefs do perfil); o programa atual já está na janela, então o
         // serviço começa na hora. Só com o app aberto — o diálogo avisa.
-        if (showRecordDialog && channel != null && recordTitle != null && recordStartMs > 0L && recordStopMs > recordStartMs) {
+        // Frente 3 (item 3.1, v1.52.0): com gravação manual escolhida, o MESMO
+        // diálogo abre com título/datas da gravação manual.
+        val effRecordTitle = manualRec?.first ?: recordTitle
+        val effRecordStart = manualRec?.second ?: recordStartMs
+        val effRecordStop = manualRec?.third ?: recordStopMs
+        if (showRecordDialog && channel != null && effRecordTitle != null && effRecordStart > 0L && effRecordStop > effRecordStart) {
             val c = channel
             RecordProgramDialog(
                 channelId = c.id,
                 channelName = c.name,
                 channelUrl = if (inCatchup) viewModel.getCatchupUrl(c, catchupStart, catchupStop) ?: c.url else c.url,
                 channelHeaders = c.headers,
-                programTitle = recordTitle,
-                startMs = recordStartMs,
-                stopMs = recordStopMs,
-                onDismiss = { showRecordDialog = false },
+                programTitle = effRecordTitle,
+                startMs = effRecordStart,
+                stopMs = effRecordStop,
+                onDismiss = { showRecordDialog = false; manualRec = null },
                 onScheduled = { rec ->
                     showRecordDialog = false
+                    manualRec = null
                     RecordingService.start(context, rec.id)
                     Toast.makeText(context, "Gravação iniciada: ${rec.programTitle}", Toast.LENGTH_LONG).show()
                 },

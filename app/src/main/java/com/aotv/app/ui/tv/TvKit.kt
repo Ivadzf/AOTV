@@ -79,8 +79,12 @@ fun remDp(): Float = LocalConfiguration.current.let { tvRem(it.screenWidthDp, it
  * problema era a escala, não o piso. Numa 1080p (960×540 dp) o rem vai de
  * 8 dp para 10 dp: o pôster de 12.5r vai de 100 dp para 125 dp (a fileira
  * mostra ~6 em vez de ~8, continua cabendo e rolando) e o título da
- * fileira de 1.65rs vai de 13.2 sp para 16.5 sp. */
-const val TV_REM_SCALE = 1.25f
+ * fileira de 1.65rs vai de 13.2 sp para 16.5 sp.
+ * Frente 4 pós-teste (item 2.1, v1.52.0): 1.25 → 1.45 — a TV ainda parecia o
+ * celular esticado; à distância de sofá o texto e os cartões precisam ser
+ * maiores (referência: Nuvio, projetado p/ TV). Tudo em rem escala junto;
+ * o celular não usa este fator (só ui.tv). */
+const val TV_REM_SCALE = 1.45f
 
 /**
  * Nº de pôsteres por linha nas grades da TV (Lote 14 item 5, v1.24.0):
@@ -91,7 +95,7 @@ const val TV_REM_SCALE = 1.25f
 const val TV_GRID_COLUMNS = 8
 
 internal fun tvRem(widthDp: Int, heightDp: Int): Float =
-    (minOf(widthDp / 120f, heightDp / 67.5f) * TV_REM_SCALE).coerceAtLeast(1.25f)
+    (minOf(widthDp / 120f, heightDp / 67.5f) * TV_REM_SCALE).coerceAtLeast(1.45f)
 
 /**
  * URL do pôster na TV (Lote 13, v1.23.0 — Bug 2): w500 em vez de w342. O
@@ -319,7 +323,9 @@ fun TvPoster(
     val image = remember(context, item.posterUrl, item.backdropUrl) {
         ImageRequest.Builder(context).data(tvPosterUrl(item.posterUrl.ifBlank { item.backdropUrl })).build()
     }
-    val s = tvFocusScale(focused, 1.06f)
+    // Frente 4 pós-teste (item 2.1): foco mais ÓBVIO à distância de sofá —
+    // cresce mais e o anel engrossa (era 1.06f / 0.22r).
+    val s = tvFocusScale(focused, 1.09f)
     val shape = RoundedCornerShape(0.9.r)
     Column(modifier.then(if (width == Dp.Unspecified) Modifier.fillMaxWidth() else Modifier.width(width))) {
         Box(
@@ -327,10 +333,10 @@ fun TvPoster(
                 .fillMaxWidth()
                 .aspectRatio(2f / 3f)
                 .scale(s)
-                .shadow(if (focused) 1.2.r else 0.dp, shape)
+                .shadow(if (focused) 1.6.r else 0.dp, shape)
                 .clip(shape)
                 .background(BackgroundCard2)
-                .then(if (focused) Modifier.border(0.22.r, FocusRing, shape) else Modifier)
+                .then(if (focused) Modifier.border(0.3.r, FocusRing, shape) else Modifier)
                 .onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocus() }
                 .tvClick(onClick, onLongClick),
         ) {
@@ -400,15 +406,19 @@ fun TvWideCard(
     width: Dp = 22.r,
     onFocus: () -> Unit = {},
     onLongClick: (() -> Unit)? = null,
+    /** Frente 4 pós-teste (item 2.3, v1.52.0): texto descritivo sob o subtítulo
+     * (sinopse do episódio no detalhe da TV). null/"" = sem linha nenhuma. */
+    description: String? = null,
 ) {
     var focused by remember { mutableStateOf(false) }
-    val s = tvFocusScale(focused, 1.05f)
+    // Frente 4 pós-teste (item 2.1): foco mais óbvio (era 1.05f / 0.22r).
+    val s = tvFocusScale(focused, 1.07f)
     val shape = RoundedCornerShape(0.9.r)
     Column(modifier.width(width)) {
         Box(
             Modifier.fillMaxWidth().aspectRatio(16f / 9f).scale(s)
-                .shadow(if (focused) 1.2.r else 0.dp, shape).clip(shape).background(BackgroundCard2)
-                .then(if (focused) Modifier.border(0.22.r, FocusRing, shape) else Modifier)
+                .shadow(if (focused) 1.6.r else 0.dp, shape).clip(shape).background(BackgroundCard2)
+                .then(if (focused) Modifier.border(0.3.r, FocusRing, shape) else Modifier)
                 .onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocus() }
                 .tvClick(onClick, onLongClick),
         ) {
@@ -436,6 +446,11 @@ fun TvWideCard(
             subtitle, color = TextTertiary, fontSize = 0.85.rs, fontFamily = Inter, maxLines = 1,
             overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 0.2.r),
         )
+        if (!description.isNullOrBlank()) Text(
+            description, color = TextTertiary, fontSize = 0.85.rs, fontFamily = Inter,
+            maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 1.3.rs,
+            modifier = Modifier.padding(top = 0.2.r),
+        )
     }
 }
 
@@ -444,14 +459,15 @@ fun TvWideCard(
 @Composable
 fun TvCastCard(name: String, role: String, photo: String, onClick: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
-    val s = tvFocusScale(focused, 1.07f)
+    // Frente 4 pós-teste (item 2.1): foco mais óbvio (era 1.07f / 0.22r).
+    val s = tvFocusScale(focused, 1.09f)
     Column(
         Modifier.width(9.6.r).onFocusChanged { focused = it.hasFocus }.tvClick(onClick),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box(
             Modifier.size(8.6.r).scale(s).clip(CircleShape).background(Surface2)
-                .then(if (focused) Modifier.border(0.22.r, FocusRing, CircleShape) else Modifier),
+                .then(if (focused) Modifier.border(0.28.r, FocusRing, CircleShape) else Modifier),
             contentAlignment = Alignment.Center,
         ) {
             // Lote 21 (v1.31.0): a foto do elenco usa w500 em vez de w342
@@ -482,7 +498,8 @@ fun TvButton(
     busy: Boolean = false,
 ) {
     var focused by remember { mutableStateOf(false) }
-    val s = tvFocusScale(focused, 1.05f)
+    // Frente 4 pós-teste (item 2.1): foco mais óbvio (era 1.05f / 0.22r).
+    val s = tvFocusScale(focused, 1.07f)
     val bg = when {
         !enabled -> Surface2
         primary -> FocusSurface
@@ -498,7 +515,7 @@ fun TvButton(
     Row(
         modifier
             .scale(s)
-            .then(if (focused) Modifier.border(0.22.r, FocusRing, shape).padding(0.2.r) else Modifier.padding(0.2.r))
+            .then(if (focused) Modifier.border(0.28.r, FocusRing, shape).padding(0.2.r) else Modifier.padding(0.2.r))
             .height(3.6.r)
             .clip(shape)
             .background(bg)
@@ -521,12 +538,13 @@ fun TvButton(
 @Composable
 fun TvChip(label: String, selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier, icon: ImageVector? = null) {
     var focused by remember { mutableStateOf(false) }
-    val s = tvFocusScale(focused, 1.06f)
+    // Frente 4 pós-teste (item 2.1): foco mais óbvio (era 1.06f / 0.2r).
+    val s = tvFocusScale(focused, 1.08f)
     val shape = RoundedCornerShape(50)
     Row(
         modifier.scale(s).height(2.7.r).clip(shape)
             .background(if (selected) Accent else Surface2)
-            .then(if (focused) Modifier.border(0.2.r, FocusRing, shape) else Modifier)
+            .then(if (focused) Modifier.border(0.26.r, FocusRing, shape) else Modifier)
             .onFocusChanged { focused = it.isFocused }
             .tvClick(onClick)
             .padding(horizontal = 1.2.r),

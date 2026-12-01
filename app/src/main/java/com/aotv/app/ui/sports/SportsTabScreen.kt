@@ -62,12 +62,15 @@ import com.aotv.app.data.live.LiveChannel
 import com.aotv.app.data.live.LiveTvRepository
 import com.aotv.app.data.local.PlatformPrefs
 import com.aotv.app.data.sports.ChannelFix
+import com.aotv.app.data.sports.EspnSportsApi
 import com.aotv.app.data.sports.EspnSportsRepository
 import com.aotv.app.data.sports.GameStatus
 import com.aotv.app.data.sports.LeagueGame
 import com.aotv.app.data.sports.LeagueTable
 import com.aotv.app.data.sports.SPORTS_LEAGUES
 import com.aotv.app.data.sports.SportsLeague
+import com.aotv.app.data.sports.TheSportsDb
+import com.aotv.app.data.sports.TsdbEvent
 import com.aotv.app.data.sports.leagueChannels
 import com.aotv.app.data.sports.networkPriority
 import com.aotv.app.data.sports.normalizeSportsName
@@ -84,11 +87,15 @@ import com.aotv.app.ui.theme.TextTertiary
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -162,12 +169,60 @@ fun sportsGameMatches(game: LeagueGame, league: SportsLeague, query: String): Bo
     return needle.split(" ").all { it in hay }
 }
 
+// ── Frente 2 (item 2.2, v1.52.0) — TheSportsDB: jogos fora das 85 ligas da ESPN ──
+
+/**
+ * Ligas sintéticas que agrupam os jogos da TheSportsDB (uma por esporte).
+ * Não são ligas de verdade: sem tabela, sem slug ESPN, sem keywords de
+ * rede — só agrupamento e rótulo do esporte p/ os filtros da aba.
+ */
+private val TSDB_LEAGUES = listOf(
+    SportsLeague(
+        "tsdb:soccer", "Outros (TheSportsDB) — Futebol", "", 0, "", 0,
+        networkKeywords = emptyList(), espnSport = "soccer", sportLabel = "Futebol", hasTable = false,
+    ),
+    SportsLeague(
+        "tsdb:americanfootball", "Outros (TheSportsDB) — Futebol Americano", "", 0, "", 0,
+        networkKeywords = emptyList(), espnSport = "football", sportLabel = "Futebol Americano", hasTable = false,
+    ),
+    SportsLeague(
+        "tsdb:basketball", "Outros (TheSportsDB) — Basquete", "", 0, "", 0,
+        networkKeywords = emptyList(), espnSport = "basketball", sportLabel = "Basquete", hasTable = false,
+    ),
+    SportsLeague(
+        "tsdb:hockey", "Outros (TheSportsDB) — Hóquei", "", 0, "", 0,
+        networkKeywords = emptyList(), espnSport = "hockey", sportLabel = "Hóquei", hasTable = false,
+    ),
+    SportsLeague(
+        "tsdb:baseball", "Outros (TheSportsDB) — Beisebol", "", 0, "", 0,
+        networkKeywords = emptyList(), espnSport = "baseball", sportLabel = "Beisebol", hasTable = false,
+    ),
+)
+
+/** Liga por id: as 85 da ESPN ou a sintética da TheSportsDB. */
+fun sportsLeagueFor(leagueId: String): SportsLeague? =
+    SPORTS_LEAGUES.firstOrNull { it.id == leagueId }
+        ?: TSDB_LEAGUES.firstOrNull { it.id == leagueId }
+
+/** O id é de liga sintética da TheSportsDB (sem detalhe/tabela na ESPN). */
+fun isTsdbLeague(leagueId: String): Boolean = leagueId.startsWith("tsdb:")
+
+/** Esporte na nomenclatura da TheSportsDB (o `s=` do eventsday). */
+private val TSDB_SPORTS = mapOf(
+    "tsdb:soccer" to "Soccer",
+    "tsdb:americanfootball" to "American Football",
+    "tsdb:basketball" to "Basketball",
+    "tsdb:hockey" to "Ice Hockey",
+    "tsdb:baseball" to "Baseball",
+)
+
 // ── ViewModel ─────────────────────────────────────────────────────────────
 
 @HiltViewModel
 class SportsTabViewModel @Inject constructor(
     private val repo: EspnSportsRepository,
     private val liveRepo: LiveTvRepository,
+    private val tsdb: TheSportsDb,
     private val prefs: PlatformPrefs,
 ) : ViewModel() {
     enum class Section { MINE, ALL, SEARCH, FOLLOWING, NETWORKS }
@@ -194,10 +249,23 @@ class SportsTabViewModel @Inject constructor(
         val tableSummary: LeagueTable? = null,
         val tableSummaryLeagueId: String? = null,
         val tableSummaryLoading: Boolean = false,
+        /**
+         * Frente 2 (item 2.2, v1.52.0): grade de TV da TheSportsDB por jogo
+         * (`eventstv`) — id do jogo → nomes de emissoras. Só entra o que a
+         * fonte devolveu; jogo sem grade não entra no mapa.
+         */
+        val tvListings: Map<String, List<String>> = emptyMap(),
     )
 
     private val _ui = MutableStateFlow(Ui())
     val ui: StateFlow<Ui> = _ui.asStateFlow()
+
+    /**
+     * Frente 2 (item 2.2, v1.52.0): eventos do dia na TheSportsDB — usado
+     * p/ casar um jogo da ESPN com a grade de TV da fonte (por time e
+     * horário) sem pedido novo por jogo.
+     */
+    @Volatile private var tsdbEvents: List<TsdbEvent> = emptyList()
 
     /** Ligas ligadas no seletor (só as que o app conhece — 85). */
     fun enabledLeagues(): List<SportsLeague> {
@@ -276,7 +344,122 @@ class SportsTabViewModel @Inject constructor(
                     recordTeamGames = prefs.recordTeamGames,
                 )
             }
+            // Frente 2 (item 2.2, v1.52.0): TheSportsDB — jogos FORA das ligas
+            // da ESPN + grade de TV por partida. Só com a chave do usuário
+            // (Configurações → Esportes); sem chave, nada muda (regra dura:
+            // nada embutido).
+            loadTsdbGames(dayMs, games)
         }
+    }
+
+    /**
+     * Jogos da TheSportsDB num dia, agrupados por esporte na liga sintética
+     * (`tsdb:<esporte>`). Jogo que a ESPN já cobre NÃO entra (mesmo par de
+     * times normalizados, tolerância de 3 h de relógio) — a fonte da ESPN
+     * continua dona do jogo dela. Jogo sem `strTimestamp` não entra (sem
+     * hora, não dá p/ ordenar nem casar emissora — nunca inventar).
+     */
+    private suspend fun loadTsdbGames(dayMs: Long, espnGames: Map<String, List<LeagueGame>>) {
+        val key = prefs.sportsDbApiKey
+        if (key.isBlank()) {
+            tsdbEvents = emptyList()
+            _ui.update { it.copy(tvListings = emptyMap()) }
+            return
+        }
+        val ymd = EspnSportsApi.ymd(dayMs)
+        val espnPairs = espnGames.values.flatten().map { g ->
+            val h = normalizeSportsName(g.homeTeam)
+            val a = normalizeSportsName(g.awayTeam)
+            if (h.isBlank() || a.isBlank()) null else listOf(h, a).sorted() to g.dateMs
+        }.filterNotNull()
+        val fetched = coroutineScope {
+            TSDB_SPORTS.entries.map { (leagueId, tsdbSport) ->
+                async { leagueId to runCatching { tsdb.eventsDay(key, tsdbSport, ymd) }.getOrDefault(emptyList()) }
+            }.awaitAll()
+        }
+        val byLeague = LinkedHashMap<String, List<LeagueGame>>()
+        val allEvents = ArrayList<TsdbEvent>()
+        for ((leagueId, events) in fetched) {
+            allEvents += events
+            val mapped = events.mapNotNull { e ->
+                val pair = listOf(normalizeSportsName(e.homeTeam), normalizeSportsName(e.awayTeam)).sorted()
+                if (pair.first().isBlank() || pair.last().isBlank()) return@mapNotNull null
+                val duplicate = espnPairs.any { (p, ms) -> p == pair && kotlin.math.abs(ms - e.dateMs) <= 3L * 60 * 60 * 1000 }
+                if (duplicate) return@mapNotNull null
+                LeagueGame(
+                    // Prefixo evita colisão de id numérico com eventos da ESPN
+                    // (FixChannel é chaveado por eventId).
+                    eventId = "tsdb-${e.idEvent}", leagueId = leagueId,
+                    homeTeam = e.homeTeam, homeLogo = e.homeLogo,
+                    homeScore = e.homeScore,
+                    awayTeam = e.awayTeam, awayLogo = e.awayLogo,
+                    awayScore = e.awayScore,
+                    status = e.status, clock = "", dateMs = e.dateMs,
+                )
+            }.sortedBy { it.dateMs }
+            if (mapped.isNotEmpty()) byLeague[leagueId] = mapped
+        }
+        tsdbEvents = allEvents
+        if (byLeague.isNotEmpty()) {
+            _ui.update { it.copy(games = it.games + byLeague) }
+            fetchTsdbTvListings(key, byLeague.values.flatten())
+        }
+    }
+
+    /**
+     * Grade de TV (`eventstv`) dos jogos AO VIVO da TheSportsDB — concorrência
+     * 2, teto de 20 partidas (internet lenta primeiro: o jogo ao vivo é o que
+     * o usuário quer assistir agora). O resto vai sob demanda na folha do jogo
+     * ([ensureTvListings]).
+     */
+    private suspend fun fetchTsdbTvListings(key: String, tsdbGames: List<LeagueGame>) {
+        val live = tsdbGames.filter { it.isLive }.take(20)
+        if (live.isEmpty()) return
+        val sem = Semaphore(2)
+        coroutineScope {
+            live.map { g ->
+                launch {
+                    sem.withPermit {
+                        val names = runCatching {
+                            tsdb.eventTv(key, g.eventId.removePrefix("tsdb-"))
+                                .map { it.channel }.filter { it.isNotBlank() }.distinct()
+                        }.getOrDefault(emptyList())
+                        if (names.isNotEmpty()) {
+                            _ui.update { it.copy(tvListings = it.tvListings + (g.eventId to names)) }
+                        }
+                    }
+                }
+            }.joinAll()
+        }
+    }
+
+    /**
+     * Garante a grade de TV de UM jogo (folha do jogo / candidatos — item 2.3):
+     * para jogos da TheSportsDB chama direto; p/ jogos da ESPN casa por time +
+     * janela de 3 h com os eventos do dia já buscados. Cacheado em memória —
+     * abrir a folha de novo não refaz o pedido.
+     */
+    suspend fun ensureTvListings(game: LeagueGame): List<String> {
+        _ui.value.tvListings[game.eventId]?.let { return it }
+        val key = prefs.sportsDbApiKey
+        if (key.isBlank()) return emptyList()
+        val idEvent = if (game.eventId.startsWith("tsdb-")) {
+            game.eventId.removePrefix("tsdb-")
+        } else {
+            val h = normalizeSportsName(game.homeTeam)
+            val a = normalizeSportsName(game.awayTeam)
+            tsdbEvents.firstOrNull { e ->
+                listOf(normalizeSportsName(e.homeTeam), normalizeSportsName(e.awayTeam)).sorted() ==
+                    listOf(h, a).sorted() && kotlin.math.abs(e.dateMs - game.dateMs) <= 3L * 60 * 60 * 1000
+            }?.idEvent ?: return emptyList()
+        }
+        val names = runCatching {
+            tsdb.eventTv(key, idEvent).map { it.channel }.filter { it.isNotBlank() }.distinct()
+        }.getOrDefault(emptyList())
+        if (names.isNotEmpty()) {
+            _ui.update { it.copy(tvListings = it.tvListings + (game.eventId to names)) }
+        }
+        return names
     }
 
     fun setLeagueEnabled(league: SportsLeague, enabled: Boolean) {
@@ -325,8 +508,50 @@ class SportsTabViewModel @Inject constructor(
     }
 
     /**
+     * Frente 2 (item 2.1, v1.52.0): canais do usuário que casam com as emissoras
+     * DESSA partida (`game.broadcasts` — parseado do placar da fonte). O casamento
+     * é por nome normalizado (sem acento/qualidade), no nome do canal + grupo da
+     * playlist — igual ao casamento das League Networks. Ordem: a emissora da
+     * partida vem na ordem que a fonte mandou. Vazio = a partida não declarou
+     * emissora ou nenhum canal do usuário casa (nunca inventado).
+     */
+    fun gameBroadcasterChannels(game: LeagueGame): List<LiveChannel> {
+        val channels = _ui.value.channels
+        if (channels.isEmpty() || game.broadcasts.isEmpty()) return emptyList()
+        val out = ArrayList<LiveChannel>()
+        for (bc in game.broadcasts) {
+            val key = normalizeSportsName(bc)
+            if (key.isBlank()) continue
+            for (c in channels) {
+                if (out.any { it.id == c.id }) continue
+                val hay = normalizeSportsName(c.name + " " + c.group)
+                if (key in hay) out += c
+            }
+        }
+        return out
+    }
+
+    /**
+     * Frente 2 (item 2.2, v1.52.0): 1º canal do usuário que casa com um dos
+     * nomes de emissora (na ordem da fonte) — usado pela grade de TV da
+     * TheSportsDB e pelos candidatos da folha do jogo (item 2.3).
+     */
+    fun channelsMatchingNames(names: List<String>): LiveChannel? {
+        val channels = _ui.value.channels
+        if (channels.isEmpty()) return null
+        for (name in names) {
+            val key = normalizeSportsName(name)
+            if (key.isBlank()) continue
+            channels.firstOrNull { c -> key in normalizeSportsName(c.name + " " + c.group) }
+                ?.let { return it }
+        }
+        return null
+    }
+
+    /**
      * Canal p/ tocar um jogo: Fix Channel primeiro (jogo > time > rede),
-     * senão o 1º canal da League Networks. null = nenhum canal achado —
+     * senão a emissora DA PARTIDA (`broadcasts[].media` — Frente 2, item 2.1,
+     * v1.52.0), senão o 1º canal da League Networks. null = nenhum canal achado —
      * a tela mostra "Não está nos seus canais", sem inventar.
      */
     fun resolveChannel(game: LeagueGame, league: SportsLeague): LiveChannel? {
@@ -339,6 +564,14 @@ class SportsTabViewModel @Inject constructor(
         if (fix != null) {
             channels.firstOrNull { it.id == fix.channelId }?.let { return it }
         }
+        // Frente 2 (item 2.1, v1.52.0): a emissora da partida vence a lista fixa
+        // da liga — um jogo da Serie A na DAZN resolve p/ o DAZN do usuário, e não
+        // p/ a ESPN que encabeça as keywords da liga. Só cai na lista fixa quando
+        // o placar não trouxe emissora (ou nenhuma casou com a playlist).
+        gameBroadcasterChannels(game).firstOrNull()?.let { return it }
+        // Frente 2 (item 2.2, v1.52.0): grade de TV da TheSportsDB da partida
+        // (`eventstv` — strChannel), quando o jogo tem uma na fonte.
+        channelsMatchingNames(_ui.value.tvListings[game.eventId].orEmpty())?.let { return it }
         // Lote v1.47.2 item 5: a emissora mais relevante vence (o networkKeywords
         // da liga já vem em ordem de prioridade) — não o 1º da playlist do usuário.
         return networkChannels(league).minByOrNull { networkPriority(league, it) }
@@ -387,7 +620,9 @@ fun SportsTabScreen(
     val recordTeamGames = ui.recordTeamGames
     val allGames = remember(gamesByLeague) {
         gamesByLeague.entries.flatMap { (leagueId, games) ->
-            val league = SPORTS_LEAGUES.firstOrNull { it.id == leagueId } ?: return@flatMap emptyList()
+            // Frente 2 (item 2.2, v1.52.0): `sportsLeagueFor` também resolve as
+            // ligas sintéticas da TheSportsDB (jogos fora das 85 da ESPN).
+            val league = sportsLeagueFor(leagueId) ?: return@flatMap emptyList()
             games.map { league to it }
         }
     }
@@ -532,7 +767,9 @@ fun SportsTabScreen(
         // só as ligas com jogos no dia; filtrar por liga mostra o resumo da
         // tabela dela (Top 4 + seguidos) acima dos jogos.
         val leaguesToday = remember(gamesByLeague) {
-            gamesByLeague.keys.mapNotNull { id -> SPORTS_LEAGUES.firstOrNull { it.id == id } }
+            // Frente 2 (item 2.2, v1.52.0): as ligas sintéticas da TheSportsDB
+            // também entram como chip quando têm jogos no dia.
+            gamesByLeague.keys.mapNotNull { id -> sportsLeagueFor(id) }
         }
         if (leaguesToday.size > 1) {
             LazyRow(
@@ -924,8 +1161,13 @@ private fun SportsHeroCard(
                     "Assistir: ${resolved.name}", { onPlayChannel(resolved.id) },
                     icon = Icons.Default.PlayArrow, tone = com.aotv.app.ui.common.ButtonTone.PRIMARY, compact = true,
                 )
-                TextButton(onClick = { onOpenGame(league.id, game.eventId) }) {
-                    Text("Info do jogo ›", color = Accent, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                // Frente 2 (item 2.2, v1.52.0): jogos da TheSportsDB não têm
+                // detalhe na ESPN — sem "Info do jogo" (a folha carregaria
+                // dados de outra liga).
+                if (!isTsdbLeague(league.id)) {
+                    TextButton(onClick = { onOpenGame(league.id, game.eventId) }) {
+                        Text("Info do jogo ›", color = Accent, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    }
                 }
                 TextButton(onClick = { onFixChannel(league, game) }) {
                     Text("Corrigir canal", color = TextSecondary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
@@ -1206,7 +1448,9 @@ private fun SportsTabGameCard(
                     "Assistir: ${resolved.name}", { onPlayChannel(resolved.id) },
                     icon = Icons.Default.PlayArrow, tone = com.aotv.app.ui.common.ButtonTone.PRIMARY, compact = true,
                 )
-                if (newStyle) {
+                // Frente 2 (item 2.2, v1.52.0): jogos da TheSportsDB não têm
+                // detalhe na ESPN — sem "Info do jogo".
+                if (newStyle && !isTsdbLeague(league.id)) {
                     TextButton(onClick = { onOpenGame(league.id, game.eventId) }) {
                         Text("Info do jogo ›", color = Accent, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                     }
@@ -1338,6 +1582,87 @@ private fun SportsTabFollowingList(
 
 // ── Redes ──────────────────────────────────────────────────────────────────
 
+// Frente 2 (item 2.5, v1.52.0) — Redes por MARCA (independente de liga):
+// DAZN, beIN, TNT Sports... com até 6 canais por marca, quando a playlist
+// do usuário tem o canal. Palavras-chave por marca casam com nome do canal
+// + grupo, normalizados — nada embutido de fonte: só organiza o que o
+// usuário já tem.
+private data class SportsBrand(val label: String, val keywords: List<String>)
+
+private val SPORTS_BRANDS = listOf(
+    SportsBrand("DAZN", listOf("dazn")),
+    SportsBrand("beIN Sports", listOf("bein")),
+    SportsBrand("TNT Sports", listOf("tnt")),
+    SportsBrand("Eurosport", listOf("eurosport")),
+    SportsBrand("ESPN", listOf("espn")),
+    SportsBrand("Premiere", listOf("premiere")),
+    SportsBrand("SporTV", listOf("sportv", "spor tv")),
+    SportsBrand("Globo", listOf("globo")),
+    SportsBrand("CazéTV", listOf("caze")),
+    SportsBrand("Band", listOf("band")),
+    SportsBrand("Record", listOf("record")),
+    SportsBrand("Sport TV", listOf("sport tv", "sporttv")),
+    SportsBrand("Sky Sports", listOf("sky")),
+)
+
+/** Canais da playlist do usuário de UMA marca (até 6 — nunca inventados). */
+private fun sportsBrandChannels(brand: SportsBrand, channels: List<LiveChannel>): List<LiveChannel> {
+    val keys = brand.keywords.map { normalizeSportsName(it) }.filter { it.isNotBlank() }
+    return channels.filter { c ->
+        val hay = normalizeSportsName(c.name + " " + c.group)
+        keys.any { it in hay }
+    }.distinctBy { it.id }.take(6)
+}
+
+/** Tiles das marcas com canais na playlist; tocar num tile abre os canais dele. */
+@Composable
+private fun SportsBrandTilesRow(
+    viewModel: SportsTabViewModel,
+    onPlayChannel: (String) -> Unit,
+) {
+    val channels = viewModel.ui.collectAsStateWithLifecycle().value.channels
+    val brandsWithChannels = remember(channels) {
+        SPORTS_BRANDS.map { it to sportsBrandChannels(it, channels) }.filter { it.second.isNotEmpty() }
+    }
+    if (brandsWithChannels.isEmpty()) return
+    var selectedBrand by remember(channels) { mutableStateOf<String?>(null) }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(brandsWithChannels, key = { "brand:${it.first.label}" }) { (brand, list) ->
+                val selected = selectedBrand == brand.label
+                Row(
+                    Modifier.clip(RoundedCornerShape(12.dp))
+                        .background(if (selected) Accent else BackgroundCard2)
+                        .clickable { selectedBrand = if (selected) null else brand.label }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        brand.label,
+                        color = if (selected) com.aotv.app.ui.theme.TextPrimary else TextPrimary,
+                        fontSize = 13.sp, fontWeight = FontWeight.ExtraBold,
+                    )
+                    Text(
+                        "${list.size}",
+                        color = if (selected) com.aotv.app.ui.theme.TextPrimary else TextSecondary,
+                        fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+        }
+        selectedBrand?.let { label ->
+            brandsWithChannels.firstOrNull { it.first.label == label }?.let { (_, list) ->
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    list.forEach { channel ->
+                        SportsTabNetworkRow(channel, onPlay = { onPlayChannel(channel.id) })
+                    }
+                }
+            }
+        }
+    }
+}
+
 /** League Networks por liga: canal de cada liga, ou "sem canal mapeado". */
 @Composable
 private fun SportsTabNetworksList(
@@ -1351,6 +1676,17 @@ private fun SportsTabNetworksList(
         contentPadding = PaddingValues(start = pad, end = pad, top = 4.dp, bottom = 96.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        // Frente 2 (item 2.5, v1.52.0): fileira de marcas (DAZN, beIN...) —
+        // independente de liga; some quando a playlist não tem canal de marca.
+        item(key = "brands-header") {
+            com.aotv.app.ui.common.SectionHeader(title = "Redes por marca", underline = true, compact = true)
+        }
+        item(key = "brands-row") {
+            SportsBrandTilesRow(viewModel, onPlayChannel)
+        }
+        item(key = "networks-header") {
+            com.aotv.app.ui.common.SectionHeader(title = "Por liga", underline = true, compact = true)
+        }
         if (leagues.isEmpty()) {
             item(key = "networks-none") {
                 Text("Nenhuma liga ligada — ligue ao menos uma no seletor de ligas.", color = TextTertiary, fontSize = 14.sp)

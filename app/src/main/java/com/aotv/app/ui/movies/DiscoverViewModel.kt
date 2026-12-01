@@ -69,8 +69,12 @@ class DiscoverViewModel @Inject constructor(
         val cert: String = "",
         /** Nota mínima (null = qualquer). */
         val minRating: Float? = null,
-        /** Ano de lançamento (null = qualquer). */
-        val year: Int? = null,
+        /**
+         * Intervalo de anos de lançamento (Frente 4, item 4.7, v1.52.0).
+         * Um só ano = de == até. Só "de" = a partir de; só "até" = até. null = qualquer.
+         */
+        val yearFrom: Int? = null,
+        val yearTo: Int? = null,
         val items: List<MovieItem> = emptyList(),
         val page: Int = 1,
         val totalPages: Int = 1,
@@ -107,7 +111,9 @@ class DiscoverViewModel @Inject constructor(
                 }
             } else {
                 selectedGenres.size + (if (cert.isNotBlank()) 1 else 0) +
-                    (if (minRating != null) 1 else 0) + (if (year != null) 1 else 0)
+                    (if (minRating != null) 1 else 0) +
+                    // O intervalo inteiro (de/até) conta como UM filtro no botão limpar.
+                    (if (yearFrom != null || yearTo != null) 1 else 0)
             }
 
         /** Filtros que o catálogo selecionado declara (vazio no modo TMDB). */
@@ -295,15 +301,34 @@ class DiscoverViewModel @Inject constructor(
         reload()
     }
 
-    fun setYear(year: Int?) {
-        _uiState.update { it.copy(year = if (it.year == year) null else year) }
+    /**
+     * Intervalo de anos (Frente 4, item 4.7, v1.52.0). Tocar no mesmo valor limpa o lado.
+     * Validação de–até: se o novo "de" passa do "até" (ou o novo "até" fica antes do
+     * "de"), o outro lado acompanha — o intervalo nunca fica invertido.
+     */
+    fun setYearFrom(year: Int?) {
+        _uiState.update {
+            val from = if (it.yearFrom == year) null else year
+            val to = it.yearTo?.let { t -> if (from != null && from > t) from else t }
+            it.copy(yearFrom = from, yearTo = to)
+        }
+        reload()
+    }
+
+    fun setYearTo(year: Int?) {
+        _uiState.update {
+            val to = if (it.yearTo == year) null else year
+            val from = it.yearFrom?.let { f -> if (to != null && to < f) to else f }
+            it.copy(yearFrom = from, yearTo = to)
+        }
         reload()
     }
 
     fun clearFilters() {
         _uiState.update {
             it.copy(
-                selectedGenres = emptySet(), cert = "", minRating = null, year = null,
+                selectedGenres = emptySet(), cert = "", minRating = null,
+                yearFrom = null, yearTo = null,
                 selectedExtras = requiredDefaults(it.selectedCatalog),
             )
         }
@@ -503,7 +528,10 @@ class DiscoverViewModel @Inject constructor(
                     sort = s.sort,
                     page = page,
                     voteGte = s.minRating,
-                    year = s.year,
+                    // Intervalo de anos (Frente 4, item 4.7): datas completas no TMDB —
+                    // ano único = 01/01→31/12 do mesmo ano; lado faltante = só um bound.
+                    dateGte = s.yearFrom?.let { "$it-01-01" },
+                    dateLte = s.yearTo?.let { "$it-12-31" },
                     certCountry = if (s.cert.isNotBlank()) "BR" else null,
                     certification = s.cert.takeIf { it.isNotBlank() },
                     apiKey = apiKey,
@@ -520,7 +548,8 @@ class DiscoverViewModel @Inject constructor(
                     sort = if (s.sort == SORT_TITLE) "name.asc" else s.sort,
                     page = page,
                     voteGte = s.minRating,
-                    year = s.year,
+                    dateGte = s.yearFrom?.let { "$it-01-01" },
+                    dateLte = s.yearTo?.let { "$it-12-31" },
                     apiKey = apiKey,
                 )
                 Page(

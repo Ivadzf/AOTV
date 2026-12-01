@@ -9,8 +9,14 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Hub
+import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.NetworkCheck
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -202,6 +208,20 @@ fun SourceCard(
     scoreText: String? = null,
     /** Motivo do score em palavras simples ("1080p · rápido · 0 falhas"). */
     scoreReason: String? = null,
+    /**
+     * Frente 4 (item 4.3a, v1.52.0) — selo "Testada": resultado REAL desta
+     * abertura ("tocou" / "falhou" / "probe"). Vazio = não testada agora.
+     */
+    testState: String = "",
+    /**
+     * Frente 4 (item 4.3b, v1.52.0) — tipo da fonte: "Debrid", "P2P",
+     * "Direto", "Usenet". Vazio = não determinado (não inventa).
+     */
+    sourceType: String = "",
+    /** Frente 4 (item 4.3c, v1.52.0): "padrao" / "addon" (texto cru) / "aiostreams" (modelo). */
+    visualMode: String = "padrao",
+    /** Texto cru do addon (releaseText/label) p/ o modo "addon" — dado bruto nunca reescrito. */
+    rawText: String = "",
 ) {
     val interaction = remember { MutableInteractionSource() }
     var focused by remember { mutableStateOf(false) }
@@ -229,6 +249,20 @@ fun SourceCard(
             Text(if (selected) "Tocando agora" else "Melhor opção", color = Accent,
                 fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
         }
+        // Frente 4 (item 4.3a, v1.52.0) — selo "Testada" por fonte: só o que
+        // aconteceu DE VERDADE nesta abertura (tocou / falhou / respondeu na
+        // sonda). Sem resultado, nada aparece — nunca inventa teste.
+        if (testState.isNotBlank()) {
+            val (tIcon, tColor, tLabel) = when (testState) {
+                "tocou" -> Triple(Icons.Default.CheckCircle, Ok, "Testada · tocou")
+                "falhou" -> Triple(Icons.Default.ErrorOutline, LiveRed, "Testada · não carregou")
+                else -> Triple(Icons.Default.NetworkCheck, TextSecondary, "Testada · respondeu na sonda")
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Icon(tIcon, null, tint = tColor, modifier = Modifier.size(13.dp))
+                Text(tLabel, color = tColor, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+            }
+        }
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val font = androidx.compose.ui.platform.LocalDensity.current.fontScale
             if (maxWidth < (280f * font.coerceAtLeast(1f)).dp) Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -252,21 +286,39 @@ fun SourceCard(
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    if (logoBadges.isNotEmpty()) {
-                        // Fileira de selos com logo, estilo Fusion/Elite: 4K,
-                        // Dolby Vision, DTS-HD MA… e o SIZE como pill de texto.
-                        logoBadges.forEach { badge -> LogoBadge(badge) }
-                        if (cardPrefs.showSize && info.size.isNotBlank()) SourcePill("SIZE ${info.size}")
-                    } else {
-                        if (info.quality.isNotBlank()) com.aotv.app.ui.common.Badge(info.quality,
-                            if (info.quality in listOf("4K", "2K")) Gold else Accent)
-                        // "pills": o tamanho sai do canto e vira pill aqui (só o que o provider informou).
-                        if (cardPrefs.sizeAsPill && cardPrefs.showSize && info.size.isNotBlank()) SourcePill(info.size)
-                        info.tags.filter { cardPrefs.showCodec || it !in CODEC_TAGS }.take(10).forEach { SourcePill(it) }
-                        if (cardPrefs.showLang && info.language.isNotBlank()) SourcePill(info.language)
+                    // Frente 4 (item 4.3b, v1.52.0) — tipo da fonte no 1º pill,
+                    // com ícone: Debrid ⚡ (dourado), P2P (nós), Direto (globo).
+                    if (sourceType.isNotBlank()) SourceTypePill(sourceType)
+                    if (visualMode == "padrao") {
+                        if (logoBadges.isNotEmpty()) {
+                            // Fileira de selos com logo, estilo Fusion/Elite: 4K,
+                            // Dolby Vision, DTS-HD MA… e o SIZE como pill de texto.
+                            logoBadges.forEach { badge -> LogoBadge(badge) }
+                            if (cardPrefs.showSize && info.size.isNotBlank()) SourcePill("SIZE ${info.size}")
+                        } else {
+                            if (info.quality.isNotBlank()) com.aotv.app.ui.common.Badge(info.quality,
+                                if (info.quality in listOf("4K", "2K")) Gold else Accent)
+                            // "pills": o tamanho sai do canto e vira pill aqui (só o que o provider informou).
+                            if (cardPrefs.sizeAsPill && cardPrefs.showSize && info.size.isNotBlank()) SourcePill(info.size)
+                            info.tags.filter { cardPrefs.showCodec || it !in CODEC_TAGS }.take(10).forEach { SourcePill(it) }
+                            if (cardPrefs.showLang && info.language.isNotBlank()) SourcePill(info.language)
+                        }
                     }
                     if (tag.isNotBlank()) com.aotv.app.ui.common.Badge(tag, tagColor)
                 }
+                // Frente 4 (item 4.3c, v1.52.0) — modos alternativos de exibição:
+                // "addon" mostra o texto CRU que o addon mandou (dado bruto,
+                // sem reescrever); "aiostreams" mostra a linha única no modelo
+                // do formatador do AIOStreams, montada só do que já sabemos.
+                if (visualMode == "addon" && rawText.isNotBlank()) Text(
+                    rawText, color = if (focus) TextOnLight else Color.White,
+                    fontSize = 13.sp, lineHeight = 18.sp, maxLines = 5, overflow = TextOverflow.Ellipsis,
+                )
+                if (visualMode == "aiostreams") Text(
+                    aiostreamsLine(info), color = if (focus) TextOnLight else Color.White,
+                    fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis,
+                )
                 if (info.providers.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     info.providers.distinct().take(3).forEach { SourcePill(it) }
                     if (info.providers.distinct().size > 3) SourcePill("+${info.providers.distinct().size - 3}")
@@ -401,3 +453,36 @@ fun CollectionPoster(
         }
     }
 }
+
+// ── Frente 4 (item 4.3b/c, v1.52.0) ─────────────────────────────────────────
+
+/** Pill do TIPO da fonte com ícone: Debrid ⚡, P2P, Direto, Usenet/NNTP. */
+@Composable
+fun SourceTypePill(type: String) {
+    val (icon, tint) = when {
+        type.equals("Debrid", true) -> Icons.Default.Bolt to Gold
+        type.equals("P2P", true) -> Icons.Default.Hub to TextSecondary
+        type.startsWith("Usenet", true) || type.equals("NNTP", true) -> Icons.Default.Hub to TextSecondary
+        else -> Icons.Default.Language to Accent
+    }
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp),
+        modifier = Modifier.clip(RoundedCornerShape(999.dp))
+            .background(Color.White.copy(alpha = 0.08f)).padding(horizontal = 8.dp, vertical = 3.dp)) {
+        Icon(icon, null, tint = tint, modifier = Modifier.size(12.dp))
+        Text(type, color = tint, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+    }
+}
+
+/**
+ * Linha única no modelo do formatador do AIOStreams (item 4.3c): qualidade,
+ * código, áudio/idioma, tamanho e seeders, na ordem canônica, separados por
+ * " | ". Montada SÓ do que o [SourceInfo] já tem de fato — campo vazio some
+ * da linha (nunca inventa).
+ */
+internal fun aiostreamsLine(info: SourceInfo): String = listOf(
+    info.quality,
+    info.tags.firstOrNull { it in CODEC_TAGS },
+    info.language,
+    info.size,
+    info.seeds.takeIf { it > 0 }?.let { "👤 $it" },
+).filterNotNull().filter { it.isNotBlank() }.joinToString(" | ")

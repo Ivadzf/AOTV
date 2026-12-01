@@ -208,6 +208,9 @@ class PlayerPrefsViewModel @Inject constructor(
     /** Guarda de duração (Lote 11, v1.21.0): avisar antes de tocar um arquivo com duração >10% diferente da do título. */
     val durationGuard: StateFlow<Boolean> = prefs.durationGuardFlow
     fun setDurationGuard(v: Boolean) { prefs.durationGuard = v }
+    /** "Fontes só no player" (Frente 4, item 4.6, v1.52.0). */
+    val sourcesOnlyPlayer: StateFlow<Boolean> = prefs.sourcesOnlyPlayerFlow
+    fun setSourcesOnlyPlayer(v: Boolean) { prefs.sourcesOnlyPlayer = v }
 
     /** Tempo do watchdog antes de trocar de fonte, em segundos (8/12/20/30/45/60). */
     val sourceTimeout: StateFlow<Int> = prefs.playerSourceTimeoutFlow

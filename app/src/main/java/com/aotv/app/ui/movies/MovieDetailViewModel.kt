@@ -597,9 +597,13 @@ class MovieDetailViewModel @Inject constructor(
                 // update apagaria as fontes do outro.
                 val plugins = if (tmdbId > 0) pluginService.enabledPlugins("movie") else emptyList()
                 val pluginSlots = arrayOfNulls<List<com.aotv.app.data.remote.StremioStream>>(plugins.size)
-                fun mergedSources() = (slots.filterNotNull() + pluginSlots.filterNotNull())
+                // Frente 4 (item 4.1, v1.52.0): slot da Usenet — release do
+                // indexador DO USUÁRIO (provedor NNTP + Newznab em Configurações;
+                // sem cadastro, o slot fica vazio e nada muda).
+                val usenetSlot = arrayOfNulls<List<com.aotv.app.data.remote.StremioStream>>(1)
+                fun mergedSources() = (slots.filterNotNull() + pluginSlots.filterNotNull() + usenetSlot.filterNotNull())
                     .flatMap { g -> g.sortedByDescending { it.qualityRank } }
-                fun sourcesPending() = slots.any { it == null } || pluginSlots.any { it == null }
+                fun sourcesPending() = slots.any { it == null } || pluginSlots.any { it == null } || usenetSlot[0] == null
                 if (addons.isNotEmpty() && (tmdbId > 0 || stremioId.isNotBlank())) {
                     // PROGRESSIVO por addon: cada um aparece assim que chega, na ORDEM dos addons
                     // (FrostStream 1º). Addon morto/lento preenche seu slot vazio no timeout, mas
@@ -644,18 +648,55 @@ class MovieDetailViewModel @Inject constructor(
                     }
                 }
 
+                // Frente 4 (item 4.1, v1.52.0): fonte da Usenet entra na folha
+                // (busca Newznab; sem cadastro devolve vazio na hora).
+                srcJobs += launch {
+                    if (!com.aotv.app.data.usenet.UsenetService.configured(prefs)) {
+                        usenetSlot[0] = emptyList(); return@launch
+                    }
+                    _uiState.update { it.copy(stremioLoading = true) }
+                    usenetSlot[0] = com.aotv.app.data.usenet.UsenetService.sourcesFor(
+                        prefs, stubItem?.title.orEmpty(),
+                        resolvedEmbedId.takeIf { it.startsWith("tt") }.orEmpty(),
+                    )
+                    val merged = withContext(Dispatchers.Default) { prefs.sortStreams(mergedSources()) }
+                    updateStreamsDebounced { st ->
+                        st.copy(
+                            stremioStreams = dropUncached(merged, st),
+                            stremioLoading = sourcesPending(),
+                        )
+                    }
+                }
+
                 val detail = detailDto?.toMovieItem(resolvedEmbedId)
+                // Frente 4 (item 3.2, v1.52.0): o TMDB não resolveu (sem chave, sem par
+                // ou chamada falhou) — o detalhe abre a partir do meta do addon de
+                // catálogo (Cinemeta vem por padrão; sem ele, os demais addons na
+                // ordem). O TMDB continua ganhando quando resolve; o que o addon manda
+                // de verdade é exibido, e o que ele não manda fica vazio (nunca inventa).
+                val metaDetail = if (detail == null) runCatching {
+                    stremio.getCatalogMetaFor("movie", stremioId, tmdbId)
+                }.getOrNull() else null
+                val detailFinal = detail ?: metaDetail?.let { m ->
+                    MovieItem(
+                        tmdbId = tmdbId, embedId = resolvedEmbedId, title = m.name,
+                        overview = m.description, posterUrl = m.poster, backdropUrl = m.background,
+                        year = m.releaseInfo.take(4), rating = m.imdbRating.toDoubleOrNull() ?: 0.0,
+                        genres = m.genres, type = MediaType.MOVIE,
+                    )
+                }
                 val castList = detailDto?.credits?.cast.orEmpty()
                     .filter { it.name.isNotBlank() }.take(20).map { it.toCastMember() }
+                    .ifEmpty { metaDetail?.cast?.take(20)?.map { n -> com.aotv.app.domain.model.CastMember(0, n, "", "") } ?: emptyList() }
                 val relatedList = detailDto?.recommendations?.results.orEmpty()
                     .filterNot { it.adult }.map { it.toMovieItem() }.take(20)
 
                 // Mostra o filme JÁ (hero). As fontes dos addons entram conforme chegam.
                 val trailer = detailDto?.videos.bestTrailerKey()
                 val trailers = detailDto?.videos.trailerKeys()
-                _uiState.update { it.copy(item = detail, runtimeMin = detailDto?.runtime ?: 0, originalTitle = detailDto?.originalTitle.orEmpty(), budget = detailDto?.budget ?: 0, revenue = detailDto?.revenue ?: 0, cast = castList, directors = detailDto?.credits.crewNames("Director").orEmpty(), writers = detailDto?.credits.crewNames("Writer", "Screenplay", "Story").orEmpty(), studios = detailDto?.productionCompanies.orEmpty().map { c -> c.name }.filter { it.isNotBlank() }, studioDetails = detailDto?.productionCompanies.orEmpty(), related = relatedList, trailerKey = trailer, trailerKeys = trailers, isLoading = false, error = if (detailDto == null && apiKey.isNotBlank() && tmdbId > 0) LOAD_ERROR_MSG else null) }
+                _uiState.update { it.copy(item = detailFinal, runtimeMin = detailDto?.runtime ?: metaDetail?.runtime?.takeWhile { c -> c.isDigit() }?.toIntOrNull() ?: 0, originalTitle = detailDto?.originalTitle.orEmpty(), budget = detailDto?.budget ?: 0, revenue = detailDto?.revenue ?: 0, cast = castList, directors = detailDto?.credits.crewNames("Director").orEmpty(), writers = detailDto?.credits.crewNames("Writer", "Screenplay", "Story").orEmpty(), studios = detailDto?.productionCompanies.orEmpty().map { c -> c.name }.filter { it.isNotBlank() }, studioDetails = detailDto?.productionCompanies.orEmpty(), related = relatedList, trailerKey = trailer, trailerKeys = trailers, isLoading = false, error = if (detailDto == null && metaDetail == null && apiKey.isNotBlank() && tmdbId > 0) LOAD_ERROR_MSG else null) }
 
-                loadDetailExtras(tmdbId, detail?.title.orEmpty(), detail?.year?.toIntOrNull(), true, detailDto?.originalTitle.orEmpty())
+                loadDetailExtras(tmdbId, detailFinal?.title.orEmpty(), detailFinal?.year?.toIntOrNull(), true, detailDto?.originalTitle.orEmpty())
 
                 // Franquia (Harry Potter, Velozes…): carrega em paralelo e ordena por data de
                 // lançamento, que é a ordem cronológica que o usuário espera assistir.
@@ -718,11 +759,37 @@ class MovieDetailViewModel @Inject constructor(
                     else emptyList()
                 }
                 val detailDto = detailDtoD.await()
-                val seriesDetail = detailDto?.toDomain(embedId)
+                // Frente 4 (item 3.2, v1.52.0): TMDB não resolveu — o detalhe da série
+                // abre a partir do meta do addon de catálogo (Cinemeta por padrão),
+                // incluindo a lista de episódios dos vídeos do meta (sem chave TMDB a
+                // série ficava sem episódio nenhum). TMDB continua ganhando quando
+                // resolve; episódio sem temporada/nº no meta fica de fora.
+                val metaSeries = if (detailDto == null) runCatching {
+                    stremio.getCatalogMetaFor("series", embedId.takeIf { it.startsWith("tt") }.orEmpty(), tmdbId)
+                }.getOrNull() else null
+                val seriesDetail = detailDto?.toDomain(embedId) ?: metaSeries?.let { m ->
+                    SeriesItem(
+                        tmdbId = tmdbId, embedId = embedId, title = m.name,
+                        overview = m.description, posterUrl = m.poster, backdropUrl = m.background,
+                        firstAirYear = m.releaseInfo.take(4), rating = m.imdbRating.toDoubleOrNull() ?: 0.0,
+                        // Correção (v1.52.0, rodada 2): conta só temporadas reais
+                        // (>= 1) — especiais (0) não criam aba fantasma e o total
+                        // bate com o mapa de episódios agrupado por temporada.
+                        numberOfSeasons = m.videos.map { it.season }.filter { it >= 1 }.distinct().size.coerceAtLeast(1),
+                        genres = m.genres,
+                    )
+                }
+                val metaEpisodes = metaSeries?.videos?.takeIf { it.isNotEmpty() }?.map { v ->
+                    EpisodeItem(
+                        episodeNumber = v.episode, seasonNumber = v.season, name = v.title,
+                        overview = v.overview, stillUrl = v.thumbnail, airDate = v.released,
+                    )
+                }.orEmpty()
                 val seriesImdb = seriesImdbD.await()
                 val episodes = episodesD.await()
                 val castList = detailDto?.credits?.cast.orEmpty()
                     .filter { it.name.isNotBlank() }.take(20).map { it.toCastMember() }
+                    .ifEmpty { metaSeries?.cast?.take(20)?.map { n -> com.aotv.app.domain.model.CastMember(0, n, "", "") } ?: emptyList() }
                 val relatedList = detailDto?.recommendations?.results.orEmpty()
                     .filterNot { it.adult }.map { it.toMovieItem() }.take(20)
                 val trailer = detailDto?.videos.bestTrailerKey()
@@ -749,12 +816,30 @@ class MovieDetailViewModel @Inject constructor(
                         // com a T1 vazia) apagava os episódios que acabaram de
                         // aparecer. Lista vazia NÃO é cacheada (ver loadSeason/
                         // retry): preserva o que já existe.
-                        seasons = episodes.orEmpty().takeIf { it.isNotEmpty() }?.let { eps -> state.seasons + (1 to eps) } ?: state.seasons,
+                        //
+                        // Correção (v1.52.0, rodada 2 — hotfix 3.2): os episódios
+                        // do meta do addon de catálogo vão para a temporada DE
+                        // CADA um (o vídeo do Cinemeta traz seasonNumber). Antes
+                        // TODOS caíam na chave 1: numa série de várias temporadas
+                        // a aba "Temporada 1" mostrava tudo misturado e as abas
+                        // 2+ ficavam vazias (o loadSeason retorna cedo sem chave
+                        // TMDB). O ramo TMDB continua na chave 1 (getSeason(tmdbId, 1)).
+                        // Temporada 0 (especiais) fica de fora — não há aba pra ela
+                        // e misturá-la na T1 era parte do bug.
+                        seasons = (episodes?.takeIf { it.isNotEmpty() } ?: metaEpisodes.takeIf { it.isNotEmpty() })
+                            ?.let { eps ->
+                                if (episodes != null && episodes.isNotEmpty()) state.seasons + (1 to eps)
+                                else {
+                                    val bySeason = eps.groupBy { it.seasonNumber }.filterKeys { it >= 1 }
+                                    if (bySeason.isEmpty()) state.seasons else state.seasons + bySeason
+                                }
+                            }
+                            ?: state.seasons,
                         seriesImdbId = seriesImdb,
                         isLoading = false,
                         sourcesLoading = false,
                         error = when {
-                            detailDto == null && apiKey.isNotBlank() && tmdbId > 0 -> LOAD_ERROR_MSG
+                            detailDto == null && metaSeries == null && apiKey.isNotBlank() && tmdbId > 0 -> LOAD_ERROR_MSG
                             episodes == null && apiKey.isNotBlank() && tmdbId > 0 -> "Não foi possível carregar os episódios. Verifique a conexão e toque em Tentar novamente."
                             else -> null
                         },
@@ -1281,12 +1366,16 @@ class MovieDetailViewModel @Inject constructor(
             episodePluginJobRunning = BooleanArray(plugins.size)
         }
         val pluginSlots = episodePluginCacheSlots
-        val canSearch = ((imdb.isNotBlank() || seriesTmdb > 0) && addons.isNotEmpty()) || plugins.isNotEmpty()
+        // Frente 4 (item 4.1, v1.52.0): Usenet entra na folha do episódio mesmo
+        // sem addon/plugin — é fonte independente (provedor + indexador do usuário).
+        val usenetOn = com.aotv.app.data.usenet.UsenetService.configured(prefs)
+        val canSearch = ((imdb.isNotBlank() || seriesTmdb > 0) && addons.isNotEmpty()) || plugins.isNotEmpty() || usenetOn
         if (canSearch) {
             val slots = arrayOfNulls<List<com.aotv.app.data.remote.StremioStream>>(addons.size)
-            fun mergedEpisodeSources() = (slots.filterNotNull() + pluginSlots.filterNotNull())
+            val usenetSlot = arrayOfNulls<List<com.aotv.app.data.remote.StremioStream>>(1)
+            fun mergedEpisodeSources() = (slots.filterNotNull() + pluginSlots.filterNotNull() + usenetSlot.filterNotNull())
                 .flatMap { g -> g.sortedByDescending { it.qualityRank } }
-            fun episodePending() = slots.any { it == null } || pluginSlots.any { it == null }
+            fun episodePending() = slots.any { it == null } || pluginSlots.any { it == null } || usenetSlot[0] == null
             fun pluginDone() = pluginSlots.count { it != null }
             fun maybeRememberPoster() {
                 if (slots.none { it == null } && pluginSlots.none { it == null }) {
@@ -1347,6 +1436,24 @@ class MovieDetailViewModel @Inject constructor(
                     } finally {
                         episodePluginJobRunning[idx] = false
                     }
+                }
+            }
+            // Frente 4 (item 4.1, v1.52.0): release da Usenet (indexador do
+            // usuário) entra na folha do episódio como fonte `nntp://nzb/…`.
+            viewModelScope.launch {
+                usenetSlot[0] = com.aotv.app.data.usenet.UsenetService.sourcesFor(
+                    prefs, stubItem?.title.orEmpty(), imdb, season, episode,
+                )
+                if (_uiState.value.selectedEpisode != (season to episode)) return@launch
+                val merged = withContext(Dispatchers.Default) { prefs.sortStreams(mergedEpisodeSources()) }
+                updateStreamsDebounced { st ->
+                    if (st.selectedEpisode != (season to episode)) st
+                    else st.copy(
+                        episodeStremioStreams = dropUncached(merged, st),
+                        episodeStremioLoading = episodePending(),
+                        episodePluginDone = pluginDone(),
+                        episodePluginTotal = plugins.size,
+                    )
                 }
             }
         } else {

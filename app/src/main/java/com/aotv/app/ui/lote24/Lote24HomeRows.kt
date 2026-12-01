@@ -170,7 +170,7 @@ fun PeakCinemaRow(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp),
         ) {
-            items(titles, key = { "${it.type}:${it.tmdbId}" }) { item ->
+            items(titles, key = { com.aotv.app.ui.movies.rowKey(it) }) { item ->
                 MediaPosterCard(
                     title = item.title,
                     imageUrl = item.posterUrl.ifBlank { null },

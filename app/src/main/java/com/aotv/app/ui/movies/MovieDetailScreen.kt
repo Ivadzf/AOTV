@@ -271,6 +271,10 @@ fun MovieDetailScreen(
     // arquivo da URL destoa >10% da duração do título no TMDB; null quando
     // toca direto (séries, guarda desligada, ou sem uma das durações).
     val durationGuardOn by detailPrefs.durationGuard.collectAsStateWithLifecycle()
+    // "Fontes só no player" (Frente 4, item 4.6, v1.52.0): o detalhe esconde o
+    // cartão/aba "Ver fontes" e o Assistir escolhe a fonte sozinho — a troca de
+    // fonte fica na folha DENTRO do player.
+    val sourcesOnlyPlayer by detailPrefs.sourcesOnlyPlayer.collectAsStateWithLifecycle()
     fun guardFor(url: String): Pair<Int, Int>? {
         if (item.type == MediaType.SERIES || !durationGuardOn) return null
         val runtime = state.runtimeMin
@@ -286,7 +290,9 @@ fun MovieDetailScreen(
     fun tryPrimaryPlay() {
         if (!primary.enabled) return
         // Filme sem retomada: escolhe a fonte na folha (não toca a melhor direto).
-        if (item.type != MediaType.SERIES && !primary.canResume) { movieSourcesOpen = true; return }
+        // Frente 4 (item 4.6, v1.52.0): com "Fontes só no player" ligado, o Assistir
+        // pula a folha e toca a melhor fonte direto (a troca fica no player).
+        if (item.type != MediaType.SERIES && !primary.canResume && !sourcesOnlyPlayer) { movieSourcesOpen = true; return }
         val g = primary.pendingMovieUrl?.let { guardFor(it) }
         if (g == null) { primary.play(); return }
         guardPending = GuardPending.Primary(fileMin = g.second, runtimeMin = g.first)
@@ -492,7 +498,8 @@ fun MovieDetailScreen(
     val detailTabList = buildList {
         if (isSeries) add("episodios" to "Episódios") else {
             if (overview.isNotBlank()) add("sobre" to "Sobre")
-            add("fontes" to "Fontes")
+            // Frente 4 (item 4.6, v1.52.0): "Fontes só no player" tira a aba Fontes.
+            if (!sourcesOnlyPlayer) add("fontes" to "Fontes")
         }
         if (state.cast.isNotEmpty()) add("elenco" to "Elenco")
         if (state.collectionItems.size > 1 || state.related.isNotEmpty()) add("mais" to "Mais como isto")
@@ -1269,7 +1276,8 @@ fun MovieDetailScreen(
 
             // Fontes do FILME (Lote 2 item 9d): a lista inline saiu — as fontes
             // vivem numa folha, aberta pelo Reproduzir ou por este cartão.
-            if (!isSeries && (!detailTabsOn || activeDetailTab == "fontes")) {
+            // Frente 4 (item 4.6, v1.52.0): "Fontes só no player" esconde a seção.
+            if (!isSeries && !sourcesOnlyPlayer && (!detailTabsOn || activeDetailTab == "fontes")) {
                 item {
                     val sourceCount = state.stremioStreams.size
                     Column(
@@ -2717,7 +2725,9 @@ private fun rememberSourceListData(
     fun fact(s: com.aotv.app.data.remote.StremioStream) = derived.byUrl[s.url]
         ?: com.aotv.app.data.remote.SourceFacts(s.url, s.addon, s.releaseText.ifBlank { s.label }, s.qualityRank)
     fun memberAddon(s: com.aotv.app.data.remote.StremioStream) =
-        fact(s).addon.ifBlank { s.addon }.ifBlank { "Outras fontes" }
+        // Frente 4 (item 4.3d): agregador (AIOStreams) agrupa pelo nome interno
+        // (Comet, Torrentio…) quando o stream o trouxe.
+        s.sourceAddon.ifBlank { fact(s).addon.ifBlank { s.addon } }.ifBlank { "Outras fontes" }
     fun playable(group: ReleaseGroup) =
         group.members.firstOrNull { !fact(it).dead && !fact(it).wrongTitle && (sourceFilter.isEmpty() || memberAddon(it) == sourceFilter) }
             ?: group.members.firstOrNull { !fact(it).dead && !fact(it).wrongTitle } ?: group.lead
@@ -2796,7 +2806,9 @@ private fun deriveSourceLists(
     fun fact(s: com.aotv.app.data.remote.StremioStream) = byUrl[s.url]
         ?: com.aotv.app.data.remote.SourceFacts(s.url, s.addon, s.releaseText.ifBlank { s.label }, s.qualityRank)
     fun memberAddon(s: com.aotv.app.data.remote.StremioStream) =
-        fact(s).addon.ifBlank { s.addon }.ifBlank { "Outras fontes" }
+        // Frente 4 (item 4.3d): agregador (AIOStreams) agrupa pelo nome interno
+        // (Comet, Torrentio…) quando o stream o trouxe.
+        s.sourceAddon.ifBlank { fact(s).addon.ifBlank { s.addon } }.ifBlank { "Outras fontes" }
     fun playable(group: ReleaseGroup) =
         group.members.firstOrNull { !fact(it).dead && !fact(it).wrongTitle && (sourceFilter.isEmpty() || memberAddon(it) == sourceFilter) }
             ?: group.members.firstOrNull { !fact(it).dead && !fact(it).wrongTitle } ?: group.lead
@@ -2896,8 +2908,10 @@ private fun SourceCardRow(
             val f = data.fact(source)
             // parseSourceLabel + ~10 regexes por linha: memorizado por URL
             // (antes rodava em toda linha visível, a cada recomposição).
-            var info = remember(source.url, mediaTitle, f.probe?.height) {
-                releaseInfo(source, mediaTitle, group.members.map { it.addon }.distinct())
+            var info = remember(source.url, mediaTitle, f.probe?.height, source.sourceAddon) {
+                // Frente 4 (item 4.3d): com nome interno (AIOStreams → Comet), ele é a
+                // linha principal do cartão; sem ele, o nome do addon externo, como antes.
+                releaseInfo(source, mediaTitle, group.members.map { it.sourceAddon.ifBlank { it.addon } }.distinct())
             }
             if (source.qualityRank == 0 && (f.probe?.height ?: 0) > 0) info = info.copy(quality = com.aotv.app.data.remote.heightLabel(f.probe!!.height))
             val ranked = data.rankedByUrl[source.url]
@@ -2910,10 +2924,18 @@ private fun SourceCardRow(
                 isLastPick -> "Última fonte neste título"
                 else -> null
             }
+            // Frente 4 (item 4.3b, v1.52.0): o tipo da fonte virou PILL COM
+            // ÍCONE (Debrid ⚡ / P2P / Direto / Usenet) no lugar do selo de
+            // texto ("DEBRID"/"P2P"). Mesma informação, visual novo.
+            val sourceType = when {
+                f.debrid >= 2 -> "Debrid"
+                f.p2p -> "P2P"
+                source.url.startsWith("nntp://", true) || source.url.startsWith("nzb://", true) -> "Usenet"
+                source.url.startsWith("http", true) -> "Direto"
+                else -> ""
+            }
             val (tag, color) = when {
                 f.wrongTitle -> "OUTRO" to LiveRed
-                f.debrid >= 2 -> debridTag.ifBlank { "DEBRID" } to Ok
-                f.p2p -> "P2P" to TextSecondary
                 else -> "" to TextTertiary
             }
             Box(Modifier.weight(1f)) {
@@ -2922,6 +2944,12 @@ private fun SourceCardRow(
                         suggested = group.members.any { it.url == data.best },
                         logoUrl = if (cardPrefs.showLogo) cardPrefs.logoOf(info.addon) else "",
                         cardPrefs = cardPrefs,
+                        // Frente 4 (item 4.3a/b/c, v1.52.0): tipo com ícone e o
+                        // modo de exibição da pref source_visual_v1 (o [debridTag]
+                        // do chamador ficou sem uso — o pill cobre o mesmo dado).
+                        sourceType = sourceType,
+                        visualMode = cardPrefs.visualMode,
+                        rawText = source.releaseText.ifBlank { source.label },
                         scoreText = ranked?.let { "#${it.rank} · ${it.score}" },
                         scoreReason = ranked?.reason)
                 }

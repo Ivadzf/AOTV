@@ -53,6 +53,36 @@ data class AddonMeta(
     val videos: List<AddonMetaVideo> = emptyList(),
 )
 
+/** Episódio do meta de um addon de catálogo (Frente 4 item 3.2, v1.52.0).
+ * Só campos que o addon mandou de verdade — sem inventar runtime nem nota. */
+data class AddonEpisodeMeta(
+    val season: Int,
+    val episode: Int,
+    val title: String,
+    val overview: String = "",
+    val thumbnail: String = "",
+    /** Data de exibição (yyyy-MM-dd, recortada do "released" ISO do addon). */
+    val released: String = "",
+)
+
+/** Meta completo de um addon de catálogo (recurso `meta`) — Frente 4 item 3.2.
+ * Fallback de metadados quando o TMDB não resolve (sem chave ou sem par):
+ * o detalhe abre a partir daqui. O TMDB continua ganhando quando resolve. */
+data class AddonCatalogMeta(
+    val id: String = "",
+    val name: String = "",
+    val poster: String = "",
+    val background: String = "",
+    val description: String = "",
+    /** Ex. "2024" (filme) / "2020–2025" (série) — texto do próprio addon. */
+    val releaseInfo: String = "",
+    val imdbRating: String = "",
+    val runtime: String = "",
+    val genres: List<String> = emptyList(),
+    val cast: List<String> = emptyList(),
+    val videos: List<AddonEpisodeMeta> = emptyList(),
+)
+
 /** Stream HTTP resolvido de um addon Stremio (toca direto no ExoPlayer). */
 data class StremioStream(
     val label: String,
@@ -71,6 +101,10 @@ data class StremioStream(
      * Lote v1.47.2 item 4: antes nunca era lido e o live por addon dava erro
      * de fonte — o Nuvio aplica esses cabeçalhos, agora o AOTV também. */
     val proxyHeaders: Map<String, String> = emptyMap(),
+    /** Frente 4 (item 4.3d, v1.52.0): nome do addon INTERNO que fez a fonte
+     * (Comet, Torrentio…), quando o addon externo é agregador (AIOStreams).
+     * Vem do dado real do stream (primeira linha do name); nunca inventado. */
+    val sourceAddon: String = "",
 )
 
 private data class StremioStreamDto(
@@ -186,6 +220,73 @@ class StremioAddonService @Inject constructor(
         }.getOrNull()
     }
 
+    /** Frente 4 (item 3.2, v1.52.0): lê {base}/meta/{type}/{id}.json de UM addon de
+     * catálogo (recurso `meta`). null se o addon não responde/não tem o título —
+     * quem decide o fallback é [getCatalogMetaFor]. */
+    suspend fun getCatalogMeta(baseOrManifest: String, type: String, id: String): AddonCatalogMeta? = withContext(Dispatchers.IO) {
+        val base = baseOrManifest.trim().removeSuffix("/manifest.json").removeSuffix("/")
+        if (base.isBlank() || id.isBlank()) return@withContext null
+        val body = runCatching {
+            client.newCall(Request.Builder().url("$base/meta/$type/${encodePath(id)}.json").build()).execute().use {
+                if (it.isSuccessful) it.body?.string() else null
+            }
+        }.getOrNull() ?: return@withContext null
+        runCatching {
+            val m = org.json.JSONObject(body).optJSONObject("meta") ?: return@runCatching null
+            AddonCatalogMeta(
+                id = m.optString("id"),
+                name = m.optString("name").ifBlank { m.optString("title") },
+                poster = m.optString("poster"),
+                background = m.optString("background").ifBlank { m.optString("logo") },
+                description = m.optString("description"),
+                releaseInfo = m.optString("releaseInfo"),
+                imdbRating = m.optString("imdbRating"),
+                runtime = m.optString("runtime"),
+                genres = m.optJSONArray("genres")?.let { a -> (0 until a.length()).map { a.optString(it) }.filter { it.isNotBlank() } }.orEmpty(),
+                cast = m.optJSONArray("cast")?.let { a -> (0 until a.length()).map { a.optString(it) }.filter { it.isNotBlank() } }.orEmpty(),
+                videos = m.optJSONArray("videos")?.let { arr ->
+                    (0 until arr.length()).mapNotNull { i ->
+                        val v = arr.optJSONObject(i) ?: return@mapNotNull null
+                        // O id do vídeo é "tt123:2:3"; season/episode no objeto são
+                        // mais confiáveis quando existem (nem todo addon manda).
+                        val parts = v.optString("id").split(":")
+                        val season = v.optInt("season", parts.getOrNull(parts.size - 2)?.toIntOrNull() ?: 0)
+                        val episode = v.optInt("episode", parts.lastOrNull()?.toIntOrNull() ?: 0)
+                        if (season <= 0 || episode <= 0) return@mapNotNull null
+                        AddonEpisodeMeta(
+                            season = season,
+                            episode = episode,
+                            title = v.optString("name").ifBlank { v.optString("title") },
+                            overview = v.optString("overview").ifBlank { v.optString("description") },
+                            thumbnail = v.optString("thumbnail"),
+                            released = v.optString("released").takeIf { it.length >= 10 }?.take(10).orEmpty(),
+                        )
+                    }
+                }.orEmpty(),
+            ).takeIf { it.name.isNotBlank() }
+        }.getOrNull()
+    }
+
+    /**
+     * Frente 4 (item 3.2, v1.52.0): meta do addon de catálogo p/ o título.
+     * Cinemeta primeiro (vem instalado por padrão — [seedCinemeta]); sem ele, os
+     * demais addons na ordem da lista, limitado a 4 tentativas p/ não martelar a
+     * rede do usuário. id aceita "tt…" (IMDb) ou "tmdb:{id}".
+     */
+    suspend fun getCatalogMetaFor(type: String, imdbId: String, tmdbId: Int = 0): AddonCatalogMeta? = withContext(Dispatchers.IO) {
+        val id = imdbId.trim().ifBlank { if (tmdbId > 0) "tmdb:$tmdbId" else "" }
+        if (id.isBlank()) return@withContext null
+        val entries = prefs.addonEntries.filter { it.enabled }
+        if (entries.isEmpty()) return@withContext null
+        val cinemeta = entries.firstOrNull {
+            it.url.contains("cinemeta", true) || it.id.equals("cinemeta", true)
+        }
+        val ordered = if (cinemeta != null) listOf(cinemeta) + (entries - cinemeta) else entries
+        ordered.take(4).firstNotNullOfOrNull { e ->
+            runCatching { getCatalogMeta(e.url, type, id) }.getOrNull()
+        }
+    }
+
     /** Busca streams de UM addon. baseOrManifest pode ser a URL do manifest ou a base. */
     suspend fun getStreams(
         baseOrManifest: String,
@@ -204,8 +305,10 @@ class StremioAddonService @Inject constructor(
         // Nome REAL do addon (do manifest). Se ainda não leu, lê AGORA em paralelo com os
         // streams, então não custa tempo nenhum. Sem isso a lista mostrava o host cru, e no
         // BestCine (configuração embutida na URL) mostrava a URL inteira como nome.
+        // Frente 4 (item 4.3d): o manifest inteiro fica à mão p/ detectar agregador
+        // (AIOStreams) pelo id — a ordem que ELE mandou precisa ser preservada.
         val nomeD = async {
-            addonNames[base] ?: getManifest("$base/manifest.json")?.name?.takeIf { it.isNotBlank() }
+            addonNames[base]?.let { null } ?: getManifest("$base/manifest.json")
         }
 
         fun idFor(root: String) =
@@ -227,7 +330,15 @@ class StremioAddonService @Inject constructor(
         }
         if (streams.isEmpty()) return@coroutineScope emptyList()
 
-        val addonName = nomeD.await() ?: hostOf(base)
+        val manifest = nomeD.await()
+        if (manifest?.name?.isNotBlank() == true) addonNames[base] = manifest.name
+        val addonName = manifest?.name?.takeIf { it.isNotBlank() }
+            ?: addonNames[base] ?: hostOf(base)
+        // AIOStreams (Frente 4, item 4.3d): agregador que devolve as fontes de VÁRIOS
+        // addons internos (Comet, Torrentio…) JÁ NA ORDEM que o usuário configurou nele.
+        // Detectado pelo id do manifest (aiostreams) ou pelo nome — a lista dele NÃO é
+        // re-ordenada por qualidade aqui (isso destruiria a ordem do agregador).
+        val isAio = manifest?.id?.contains("aiostreams", true) == true || addonName.contains("aiostreams", true)
         val ep = if (type == "series") episode else null
         val sn = if (type == "series") season else null
         streams.mapNotNull { s ->
@@ -254,14 +365,22 @@ class StremioAddonService @Inject constructor(
             } ?: return@mapNotNull null
             // Addon de torrent costuma pôr a resolução só no name, que então entra no rótulo pra aparecer na lista.
             val text = if (TorrentMagnet.isMagnet(url) && qualityRankOf(raw) == 0 && !s.name.isNullOrBlank() && s.name != raw) "${s.name} · $raw" else raw
+            // Nome interno (Comet, Torrentio…): no AIOStreams costuma ser a 1ª linha do
+            // name, quando difere do nome do agregador. Dado real do stream.
+            val internalAddon = if (isAio)
+                s.name.orEmpty().trim().lineSequence().firstOrNull()
+                    ?.takeIf { it.isNotBlank() && !it.equals(addonName, true) }?.take(40).orEmpty()
+            else ""
             StremioStream(
                 text.replace("\n", " · ").take(80), url, addon = addonName, qualityRank = rank,
                 hdr = hasHdr(full), dolbyVision = hasDolbyVision(full), atmos = hasAtmos(full), ptAudio = ptAudio(full),
                 releaseText = full, fileName = file.take(512),
                 fileSize = hint(s.behaviorHints, "videoSize")?.toLongOrNull()?.coerceAtLeast(0) ?: 0,
                 proxyHeaders = proxyHeadersOf(s.behaviorHints),
+                sourceAddon = internalAddon,
             )
-        }.sortedByDescending { it.qualityRank } // 4K primeiro, depois 1080p, 720p…
+            // 4K primeiro, depois 1080p, 720p… — EXCETO no agregador que manda a ordem.
+        }.let { if (isAio) it else it.sortedByDescending { s -> s.qualityRank } }
     } }
 
     private fun hostOf(url: String): String = AddonLinks.hostOf(url)
@@ -331,11 +450,15 @@ class StremioAddonService @Inject constructor(
         val slots = arrayOfNulls<List<StremioStream>>(list.size)
         list.mapIndexed { i, a ->
             launch {
-                slots[i] = runCatching { getStreams(a, type, imdbId, season, episode, tmdbId) }.getOrDefault(emptyList())
+                val l = runCatching { getStreams(a, type, imdbId, season, episode, tmdbId) }.getOrDefault(emptyList())
                 // Ordem = a do GERENCIADOR DE ADDONS (slots seguem a lista do usuário) e, dentro
                 // de cada addon, a maior qualidade primeiro. Antes ordenava só por qualidade e
                 // a prioridade que a pessoa montou não valia de nada.
-                onPartial(slots.filterNotNull().flatMap { it.sortedByDescending { s -> s.qualityRank } })
+                // Frente 4 (item 4.3d): agregador que manda a própria ordem (AIOStreams)
+                // entra SEM re-ordenar — a ordem configurada nele é a que aparece.
+                val aggregatorOrder = (addonNames[a] ?: a).contains("aiostreams", true)
+                slots[i] = if (aggregatorOrder) l else l.sortedByDescending { s -> s.qualityRank }
+                onPartial(slots.filterNotNull().flatMap { it })
             }
         }.joinAll()
     }

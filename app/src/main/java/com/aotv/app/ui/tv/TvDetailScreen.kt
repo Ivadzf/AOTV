@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -131,6 +132,8 @@ private fun TvDetailScreenBody(
 
     // Transição do pôster (Fase B): o destaque cresce e aparece ao abrir.
     val posterTransition by detailPrefs.posterTransition.collectAsStateWithLifecycle()
+    // Frente 4 pós-teste (item 2.3): seção de notas agregadas (mesma pref do celular).
+    val showAggregateRating by detailPrefs.showAggregateRating.collectAsStateWithLifecycle()
     var detailEntered by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { detailEntered = true }
     val introScale by animateFloatAsState(
@@ -292,6 +295,41 @@ private fun TvDetailScreenBody(
                         }
                     }
 
+                    // Frente 4 pós-teste (item 2.3, v1.52.0): o bloco de notas
+                    // agregadas do celular (TMDB/IMDb/OMDb/MDBList via MDBList) na
+                    // TV. Mesmo dado, mesmo comportamento de quando a chave não está
+                    // configurada: mostra o que tem — score, fonte por fonte — ou o
+                    // motivo do erro, sem inventar. A fonte dos dados já é carregada
+                    // pelo loadDetailExtras nos dois ramos (filme e série).
+                    if (showAggregateRating && (state.aggregateScore != null || state.aggregateError != null)) item(key = "ratings") {
+                        Column(
+                            Modifier.fillMaxWidth().padding(horizontal = tvPad, vertical = 0.6.r),
+                            verticalArrangement = Arrangement.spacedBy(0.6.r),
+                        ) {
+                            TvEyebrow("Nota agregada")
+                            state.aggregateScore?.let { score ->
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(0.8.r)) {
+                                    Text("$score", color = TextPrimary, fontSize = 2.2.rs, fontWeight = FontWeight.ExtraBold)
+                                    Text("de 100", color = TextTertiary, fontSize = 1.rs)
+                                }
+                                state.aggregateSources.forEach { src ->
+                                    Column(verticalArrangement = Arrangement.spacedBy(0.25.r)) {
+                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                            Text(src.source, color = TextSecondary, fontSize = 1.rs, fontWeight = FontWeight.SemiBold)
+                                            Text("${src.score100}", color = TextSecondary, fontSize = 1.rs)
+                                        }
+                                        Box(Modifier.fillMaxWidth().height(0.3.r).clip(RoundedCornerShape(50)).background(Surface2)) {
+                                            Box(Modifier.fillMaxWidth(src.score100 / 100f).fillMaxHeight().clip(RoundedCornerShape(50)).background(Accent))
+                                        }
+                                    }
+                                }
+                                Text("Média das fontes com nota (MDBList).", color = TextTertiary, fontSize = 0.95.rs)
+                            }
+                            state.aggregateError?.let { err ->
+                                Text("Não foi possível carregar as notas: $err", color = TextTertiary, fontSize = 1.rs)
+                            }
+                        }
+                    }
                     if (state.cast.isNotEmpty()) item(key = "cast") {
                         TvRail("Elenco") {
                             items(state.cast, key = { it.id }) { c ->
@@ -415,11 +453,20 @@ private fun TvEpisodes(
                 val k = "${ep.seasonNumber}:${ep.episodeNumber}"
                 val watching = state.watchingEpisode == k
                 val watched = k in state.watchedEpisodes
-                val meta = listOf(brDate(ep.airDate), if (ep.runtimeMin > 0) "${ep.runtimeMin} min" else "").filter { it.isNotBlank() }.joinToString(" · ")
+                // Frente 4 pós-teste (item 2.3, v1.52.0): a TV mostra o MESMO dado do
+                // celular — nota do episódio (quando o TMDB/enriquecimento trouxeram)
+                // e a sinopse dele, que antes existia só na versão de celular.
+                val ratingTxt = if (ep.rating > 0) "★ %.1f".format(ep.rating) else ""
+                val meta = listOf(
+                    brDate(ep.airDate),
+                    if (ep.runtimeMin > 0) "${ep.runtimeMin} min" else "",
+                    ratingTxt,
+                ).filter { it.isNotBlank() }.joinToString(" · ")
                 TvWideCard(
                     image = ep.stillUrl.ifBlank { item.backdropUrl },
                     title = "${ep.episodeNumber}. ${ep.name.ifBlank { "Episódio ${ep.episodeNumber}" }}",
                     subtitle = meta,
+                    description = ep.overview.ifBlank { null },
                     badges = listOfNotNull(
                         TvBadge("E${ep.episodeNumber}"),
                         when {

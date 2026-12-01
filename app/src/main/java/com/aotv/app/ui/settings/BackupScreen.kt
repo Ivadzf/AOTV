@@ -64,6 +64,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import android.net.Uri
 import com.aotv.app.data.backup.AotvBackup
 import com.aotv.app.data.remote.LanPinGuard
 import com.aotv.app.ui.common.AotvButton
@@ -153,7 +154,12 @@ fun BackupScreen(
 
     val createBackup = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (uri != null) scope.launch {
-            val built = viewModel.buildBackupJson()
+            // Frente 4 (item 4.8, v1.52.0): regra de segurança — arquivo salvo em
+            // Downloads NUNCA leva chaves/sessões, mesmo com o toggle ligado. Para
+            // incluir chaves o destino tem que ser outra pasta do seletor, Wi-Fi ou Drive.
+            val toDownloads = isDownloadsUri(uri)
+            val built = viewModel.buildBackupJson(secretsForceOff = if (toDownloads) true else null)
+            val secretsIncluded = state.includeSecrets && !toDownloads
             val result = built.mapCatching { json ->
                 withContext(Dispatchers.IO) {
                     context.contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use { it.write(json) }
@@ -163,7 +169,15 @@ fun BackupScreen(
             Toast.makeText(
                 context,
                 result.fold(
-                    onSuccess = { if (state.includeSecrets) "Backup salvo com chaves e sessões." else "Backup salvo sem senhas e sessões." },
+                    onSuccess = {
+                        when {
+                            toDownloads && state.includeSecrets ->
+                            "Backup salvo em Downloads SEM chaves e sessões (regra de segurança). " +
+                                "Escolha outra pasta no seletor — ou use Wi-Fi/Drive — para incluir as chaves."
+                            secretsIncluded -> "Backup salvo com chaves e sessões."
+                            else -> "Backup salvo sem senhas e sessões."
+                        }
+                    },
                     onFailure = { e -> e.message ?: "Não foi possível salvar o backup." },
                 ),
                 Toast.LENGTH_LONG,
@@ -352,8 +366,10 @@ fun BackupScreen(
             item {
                 SettingsRow(
                     icon = Icons.Default.CloudUpload,
+                    // Frente 4 (item 4.8, v1.52.0): o destino é escolhido no seletor e
+                    // Downloads nunca recebe chaves (regra de segurança do backup).
                     title = "Exportar arquivo (.json)",
-                    sub = "Salva na pasta Downloads",
+                    sub = "Escolher a pasta no seletor — em Downloads o arquivo sai sempre sem chaves",
                     onClick = { createBackup.launch("aotv-backup.json") },
                 )
             }
@@ -565,6 +581,18 @@ private fun WifiDeviceDialog(title: String, okLabel: String, onClose: () -> Unit
         dismissButton = { TextButton(onClick = onClose) { Text("Cancelar") } },
         containerColor = BackgroundCard, titleContentColor = TextPrimary, textContentColor = TextSecondary,
     )
+}
+
+/**
+ * Frente 4 (item 4.8, v1.52.0): o destino escolhido no seletor é a pasta Downloads?
+ * Cobre os providers comuns do SAF: o do app Downloads (com.android.providers.downloads)
+ * e o de armazenamento externo quando o caminho cai numa pasta "Download*".
+ */
+private fun isDownloadsUri(uri: Uri): Boolean {
+    val path = runCatching { uri.path }.getOrNull().orEmpty()
+    return uri.authority == "com.android.providers.downloads.documents" ||
+        path.contains("/Download", ignoreCase = true) ||
+        path.contains("primary:Download", ignoreCase = true)
 }
 
 /** Resumo antes de restaurar: o que o backup traz + confirmação. */

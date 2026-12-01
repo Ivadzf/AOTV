@@ -246,7 +246,13 @@ private fun mediaItemFor(context: android.content.Context, url: String): MediaIt
     // splitKodiStreamHeaders): a URI p/ o ExoPlayer tem que ser
     // limpa; os headers vão p/ a factory (ver o call site).
     val (clean, _) = splitKodiStreamHeaders(url)
-    val play = if (TorrentMagnet.isMagnet(clean)) Torrents.get(context).playUrl(clean) else clean
+    val play = when {
+        TorrentMagnet.isMagnet(clean) -> Torrents.get(context).playUrl(clean)
+        // Frente 4 (item 4.1, v1.52.0): fonte da Usenet vira HTTP local com Range
+        // (o motor baixa os artigos NNTP e serve; ver UsenetStreamer).
+        clean.startsWith("nntp://nzb/") -> com.aotv.app.data.usenet.Usenet.get(context).playUrl(clean)
+        else -> clean
+    }
     val b = MediaItem.Builder().setUri(play)
     if (play.substringBefore('?').endsWith(".m3u8", ignoreCase = true)) b.setMimeType(MimeTypes.APPLICATION_M3U8)
     return b.build()
@@ -947,7 +953,7 @@ private fun PlayerSourceEffects(s: PlayerSession) = with(s) {
             // Fontes PRÉ-CARREGADAS no meio do episódio anterior (Lote 4 item 5):
             // sem rede nenhuma quando o cache da sessão ainda vale (15 min).
             val eps = episodeVm.cachedEpisodeSources(tmdbId, curSeason, episode)
-                ?: episodeVm.stremioEpisodeSources(tmdbId, curSeason, episode)
+                ?: episodeVm.stremioEpisodeSources(tmdbId, curSeason, episode, title = title)
             if (eps.isNotEmpty()) {
                 currentSources = eps
                 val matchIdx = eps.indexOfFirst { it.url == activeUrl }
@@ -1647,7 +1653,7 @@ private fun PlayerPlaybackEffects(s: PlayerSession) = with(s) {
         }
         episodeVm.cachedEpisodeSources(tmdbId, curSeason, curEpisode)?.let { merge(it); return@LaunchedEffect }
         runCatching {
-            episodeVm.stremioEpisodeSourcesProgressive(tmdbId, curSeason, curEpisode) { merge(it) }
+            episodeVm.stremioEpisodeSourcesProgressive(tmdbId, curSeason, curEpisode, title = title) { merge(it) }
         }
     }
 
@@ -1680,7 +1686,13 @@ private fun PlayerPlaybackEffects(s: PlayerSession) = with(s) {
         // Lote VPN (v1.40.0): arquivo local nunca auto-troca — o erro
         // aparece (sourceFailed) e o usuário escolhe; sem isso o player
         // pulava do clipe baixado p/ uma fonte de addon.
-        if (userLockedSource || isLocalPlayback || !autoSwitchEnabled) sourceFailed = true
+        if (userLockedSource || isLocalPlayback || !autoSwitchEnabled) {
+            // Frente 4 (item 4.3a, v1.52.0): sem auto-troca, o guardião central
+            // (nextMovieSource) não roda — marca o teste da fonte aqui mesmo.
+            // Arquivo local não conta como falha de rede.
+            if (!isLocalPlayback) currentSources.getOrNull(currentSourceIdx)?.let { noteTestResult(it.url, "falhou") }
+            sourceFailed = true
+        }
         else if (!nextMovieSource()) sourceFailed = true
     }
     // Fonte que não inicia. Os espelhos do mesmo arquivo às vezes demoram 15 s para entregar o
@@ -1872,6 +1884,40 @@ private fun PlayerPlaybackEffects(s: PlayerSession) = with(s) {
             return@LaunchedEffect
         }
     }
+    // Frente 4 (item 4.4, v1.52.0): "conectou e não manda nada" — a fonte CHEGOU
+    // em READY (movieStarted) mas nunca tocou de verdade: posição em 0, sem
+    // reprodução e sem buffering. Os dois timeouts antigos saem cedo nesses
+    // casos (o de buffering exige buffering=true; o de início exige
+    // movieStarted=false) e a tela ficava minutos em 0 KB/s. Teto de ~30 s,
+    // como no JOTV. P2P/local/cast têm fluxos próprios — ficam de fora.
+    LaunchedEffect(streamUrl) {
+        val u = streamUrl ?: return@LaunchedEffect
+        if (isLocalPlayback || casting) return@LaunchedEffect
+        if (TorrentMagnet.isMagnet(u) && playVia != "debrid") return@LaunchedEffect
+        // Frente 4 (item 4.1, v1.52.0): a Usenet baixa artigos na demanda — o
+        // começo pode demorar bem mais de 30 s em arquivo grande. O teto de
+        // 30 s ("conectou e não manda nada") não vale p/ ela.
+        if (u.startsWith("nntp://")) return@LaunchedEffect
+        delay(30_000)
+        if (streamUrl != u) return@LaunchedEffect
+        if (!movieStarted || activeIsPlaying() || position > 1_000 || buffering) return@LaunchedEffect
+        // Usuário pausou de propósito (quer tocar e o motor não toca é outro caso):
+        // sem "quer tocar", não é link morto — é pausa.
+        val wantsPlay = when {
+            mpvActive -> mpvPlayer?.isPlaying() == true
+            casting && castPlayer != null -> runCatching { castPlayer!!.playWhenReady }.getOrDefault(false)
+            else -> runCatching { exoPlayer.playWhenReady }.getOrDefault(false)
+        }
+        if (!wantsPlay) return@LaunchedEffect
+        val msg = "Link conectou mas não entregou vídeo — desistindo em 30 s."
+        engineSwitching = false
+        // Frente 4 (item 4.3a, v1.52.0): conectou e não mandou nada = teste
+        // real falhou — o selo "não carregou" aparece na folha.
+        noteTestResult(u, "falhou")
+        if (userLockedSource || !autoSwitchEnabled) { noteTimeout(msg); sourceFailed = true }
+        else if (!nextMovieSource(slow = true)) { noteTimeout(msg); sourceFailed = true }
+    }
+
     // Todas as fontes falharam → avisa e volta ao detalhe (não deixa preso no preto).
     // v1.2.7 (Kodi): com diag, NÃO volta sozinho — o Davi precisa ler e mandar
     // o print do diagnóstico na tela de erro; ele volta pelo botão "Voltar".
@@ -1895,6 +1941,19 @@ private fun PlayerScreenContent(s: PlayerSession, partyVm: WatchPartyViewModel) 
     val focusRequester = remember { FocusRequester() }
     // Root é dono do foco (D-pad), inclusive enquanto a fonte ainda está sendo resolvida.
     LaunchedEffect(activeUrl, streamUrl) { runCatching { focusRequester.requestFocus() } }
+    // Frente 4 (item 4.4): amostragem da velocidade de rede do app (RX bytes do
+    // UID, delta a cada 2 s). -1 (UNSUPPORTED) ou contador que recuou = sem
+    // medição na janela → mostra nada, nunca inventa velocidade.
+    LaunchedEffect(Unit) {
+        val uid = android.os.Process.myUid()
+        var last = android.net.TrafficStats.getUidRxBytes(uid)
+        while (true) {
+            kotlinx.coroutines.delay(2_000)
+            val now = android.net.TrafficStats.getUidRxBytes(uid)
+            netSpeedBps = if (last in 0 until now) (now - last) * 1000L / 2_000L else 0L
+            if (now > 0) last = now
+        }
+    }
 
     Box(
         Modifier
@@ -2417,6 +2476,25 @@ private fun PlayerScreenContent(s: PlayerSession, partyVm: WatchPartyViewModel) 
                 }
 
                 AnimatedVisibility(controlsVisible && !inPip && !syncBarOpen, enter = sensoryEnterTransition(sensoryOn), exit = sensoryExitTransition(sensoryOn)) {
+                    // Frente 4 (item 4.4, v1.52.0): TIPO da fonte no player — Debrid
+                    // (conta de debrid resolvendo/cache), P2P (magnet pelo motor
+                    // local) ou Direto (link http do addon). Velocidade REAL medida
+                    // pelo aparelho entra como chip junto (0 = sem medição, some).
+                    val sourceType = run {
+                        val u = streamUrl ?: activeUrl
+                        when {
+                            u.isBlank() -> ""
+                            TorrentMagnet.isMagnet(u) && playVia != "debrid" -> "P2P"
+                            playVia == "debrid" -> "Debrid"
+                            u.startsWith("http") && episodeVm.debridCached(u) == true -> "Debrid"
+                            else -> "Direto"
+                        }
+                    }
+                    val netSpeedLabel = when {
+                        netSpeedBps >= 1_000_000L -> "%.1f MB/s".format(netSpeedBps / 1_000_000.0)
+                        netSpeedBps > 0L -> "${netSpeedBps / 1_000} KB/s"
+                        else -> ""
+                    }
                     CustomPlayerControls(
                         title = displayTitle,
                         clock = clockLine(System.currentTimeMillis(), position, duration, speeds[speedIdx]),
@@ -2454,7 +2532,10 @@ private fun PlayerScreenContent(s: PlayerSession, partyVm: WatchPartyViewModel) 
                         resolution = videoQualityLabel,
                         formatTags = currentSources.getOrNull(currentSourceIdx)?.let { source ->
                             releaseInfo(source.stream ?: com.aotv.app.data.remote.StremioStream(source.label, source.url, source.addon), title).tags
-                        }.orEmpty(),
+                        }.orEmpty() + listOfNotNull(
+                            sourceType.takeIf { it.isNotBlank() },
+                            netSpeedLabel.takeIf { it.isNotBlank() },
+                        ),
                         playbackInfo = listOf(
                             if (extUrl != null) "Som de outra fonte" else audioGroups.indexOfFirst { it.isSelected }
                                 .takeIf { it >= 0 }?.let { audioTrackLabel(audioGroups[it], it) }
@@ -2844,6 +2925,22 @@ class PlayerSession(
     var pinnedSource by run { mutableStateOf(false) }
     // Resolução real em reprodução (ex "1080p") — exibida junto do addon/fonte no player.
     var videoQualityLabel by run { mutableStateOf("") }
+    // Frente 4 (item 4.4, v1.52.0): velocidade REAL de download do app, medida
+    // no Android (RX bytes do UID, amostrados a cada 2 s). Funciona nos DOIS
+    // motores (ExoPlayer e mpv) porque mede a rede do aparelho, não o motor.
+    // 0 = parado/sem medição (TrafficStats não suportado no aparelho).
+    var netSpeedBps by run { mutableLongStateOf(0L) }
+    // Frente 4 (item 4.3a, v1.52.0) — selo "Testada": resultado REAL desta
+    // abertura do player, por URL ("tocou" = tocou de verdade; "falhou" =
+    // erro/timeout/conectou e não entregou; "probe" = só respondeu na sonda).
+    // Sessão do player: zera ao abrir de novo. A fonte atual que falhou
+    // CONTINUA escolhível — o selo informa, não bloqueia (retry existe).
+    var sourceTestResults by run { mutableStateOf<Map<String, String>>(emptyMap()) }
+    fun noteTestResult(url: String, result: String) {
+        if (url.isBlank()) return
+        if (sourceTestResults[url] == result) return
+        sourceTestResults = sourceTestResults + (url to result)
+    }
     // Episódio + TEMPORADA atuais (séries) — mudam ao avançar ep / próxima temporada.
     var curEpisode by run { mutableIntStateOf(episode) }
     var curSeason by run { mutableIntStateOf(season) }
@@ -3370,6 +3467,10 @@ class PlayerSession(
 
     /** Tocou de verdade: o host ganha um acerto (1x por URL nesta sessão). */
     fun noteSourceReady(url: String) {
+        // Frente 4 (item 4.3a, v1.52.0): o selo da folha registra ANTES da
+        // trava de 1x por URL — a saúde do host é 1x, o selo é o último
+        // resultado real (fonte que falhou e depois tocou mostra "tocou").
+        noteTestResult(url, "tocou")
         if (url.isBlank() || !healthRecordedUrls.add(url)) return
         val ms = episodeVm.probeCached(url)?.ms ?: 0
         prefs.sourceHealth = com.aotv.app.data.remote.recordSourceSuccess(
@@ -3380,6 +3481,8 @@ class PlayerSession(
     /** Falhou (não respondeu / erro): o host ganha uma falha. */
     fun noteSourceFailed(url: String) {
         if (url.isBlank()) return
+        // Frente 4 (item 4.3a, v1.52.0): o selo "não carregou" da folha.
+        noteTestResult(url, "falhou")
         prefs.sourceHealth = com.aotv.app.data.remote.recordSourceFailure(
             prefs.sourceHealth, url, System.currentTimeMillis(),
         )
@@ -5178,6 +5281,9 @@ class PlayerSession(
         com.aotv.app.data.kodi.KodiLocalProxy.stop()
         // Saiu do player, o aparelho para de baixar e de compartilhar o torrent.
         Torrents.ifStarted()?.let { e -> Thread { e.stopAll() }.start() }
+        // Frente 4 (item 4.1, v1.52.0): idem a Usenet — conexões NNTP fechadas
+        // e cache de segmentos liberado ao sair do player.
+        Thread { com.aotv.app.data.usenet.Usenet.stopAll() }.start()
     }
     // Salva o progresso ATUAL na hora (antes de trocar fonte/episódio e ao terminar) — evita
     // perder a posição do filme/série quando muda a fonte ou fecha.
@@ -5236,7 +5342,7 @@ class PlayerSession(
         scope.launch {
             // 1) Streams Stremio do novo episódio, TOCANDO NO PRIMEIRO ADDON QUE RESPONDER.
             var started = false
-            episodeVm.stremioEpisodeSourcesProgressive(tmdbId, season, target) { partial ->
+            episodeVm.stremioEpisodeSourcesProgressive(tmdbId, season, target, title = title) { partial ->
                 if (partial.isEmpty()) return@stremioEpisodeSourcesProgressive
                 if (!started) {
                     started = true
@@ -5295,6 +5401,23 @@ class PlayerSession(
     }
     // Troca de fonte DENTRO do player (usuário no seletor) — MANUAL → trava auto-fallback.
     fun selectMovieSource(src: MoviePlayerSource) = applyMovieSource(currentSources.indexOf(src), manual = true)
+
+    // Frente 4 (item 4.3b, v1.52.0): TIPO da fonte pelo que se sabe de fato —
+    // magnet sem cache no debrid = P2P; cache pronto (ou link via debrid) =
+    // Debrid; nntp/nzb = Usenet (motor 4.1); http = Direto. Sem pista, "".
+    fun sourceTypeOf(url: String): String = when {
+        url.startsWith("nntp://", true) || url.startsWith("nzb://", true) || url.startsWith("usenet://", true) -> "Usenet"
+        TorrentMagnet.isMagnet(url) -> if (episodeVm.debridCached(url) == true) "Debrid" else "P2P"
+        episodeVm.debridCached(url) == true -> "Debrid"
+        url.startsWith("http", true) -> "Direto"
+        else -> ""
+    }
+
+    // Frente 4 (item 4.3a, v1.52.0): estado do teste desta abertura p/ o selo.
+    // Prioridade p/ o que aconteceu de verdade; sem teste, a sonda do detalhe
+    // (se respondeu) vale como "respondeu na sonda" — nunca inventa resultado.
+    fun testStateOf(url: String): String =
+        sourceTestResults[url] ?: if (episodeVm.probeCached(url)?.ok == true) "probe" else ""
 
     // Fontes com o que se sabe delas (teste do detalhe, outro filme visto aqui).
     fun facts() = currentSources.map { s ->
@@ -5786,11 +5909,16 @@ class PlayerSession(
                     // O card já mostra o addon no título — o sub não repete.
                     // T/E entra no card quando for série (Lote 15 item 2).
                     val scored = scores[src.url]
+                    // Frente 4 (item 4.3a/b/c, v1.52.0): selo de teste, tipo da
+                    // fonte e o modo de exibição da pref source_visual_v1.
                     add(TvPlayerAction(src.label, true, src.url == playing, addon = src.addon, stream = stream,
                         sub = "#${rank + 1}" + (scored?.let { " · ${it.score}" }.orEmpty()) +
                             (if (best) " · Melhor fonte" else "") +
                             (scored?.reason?.takeIf { it.isNotBlank() }?.let { " — $it" }.orEmpty()) +
                             (if (episodeCode.isNotBlank()) " · $episodeCode" else ""),
+                        testState = testStateOf(src.url), sourceType = sourceTypeOf(src.url),
+                        visual = prefs.sourceVisualMode,
+                        rawText = stream.releaseText.ifBlank { stream.label },
                         header = if (rank == 0) "Ranking da melhor para a pior" else "") {
                         markSourceTouched(src.url)
                         if (src.url != playing) applyMovieSource(idx, manual = true)
@@ -5807,8 +5935,13 @@ class PlayerSession(
                 shownGroups.take(sourceLimit).forEach { group ->
                     val active = group.members.any { it.url == playing }
                     val src = group.members.firstOrNull { it.url == playing } ?: group.lead
+                    // Frente 4 (item 4.3a/b/c, v1.52.0): selo de teste, tipo da
+                    // fonte e o modo de exibição da pref source_visual_v1.
                     add(TvPlayerAction(src.label, true, active, addon = src.addon, stream = src,
                         sub = episodeCode,
+                        testState = testStateOf(src.url), sourceType = sourceTypeOf(src.url),
+                        visual = prefs.sourceVisualMode,
+                        rawText = src.releaseText.ifBlank { src.label },
                         providers = group.members.map { it.addon }.distinct()) {
                         markSourceTouched(src.url)
                         if (!active) applyMovieSource(currentSources.indexOfFirst { it.url == src.url }, manual = true)

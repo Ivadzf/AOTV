@@ -1,0 +1,317 @@
+package com.aotv.app.data.usenet
+
+import android.content.Context
+import com.aotv.app.data.local.PlatformPrefs
+import fi.iki.elonen.NanoHTTPD
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import java.io.StringReader
+import java.net.URLEncoder
+import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
+
+/**
+ * Motor Usenet (Frente 4, item 4.1, v1.52.0) — download de artigos NNTP de um
+ * NZB servido ao player por um HTTP local com Range (mesma arquitetura do
+ * motor de torrent: NanoHTTPD em 127.0.0.1 com token, seek mapeado).
+ *
+ * Onde cada peça mora:
+ *  - fonte na folha: `nntp://nzb/<id>?t=<título>&s=<bytes>` (o id é o GUID do
+ *    release no indexador Newznab do usuário — NADA embutido);
+ *  - [playUrl] devolve a URL local que o ExoPlayer/mpv abre;
+ *  - no 1º pedido o job busca o NZB no indexador, valida (arquivo único, sem
+ *    RAR — ver [NzbParser.rarReason]) e passa a servir artigos sob demanda:
+ *    Range → segmento(s) → [NntpClient.body] → [Yenc.decode] → stream.
+ *
+ * Cache de segmentos: ~32 artigos (o NZB típico tem 750 KB/artigo ⇒ ~24 MB),
+ * LRU — seek p/ trás reusa o que ainda está quente, o resto baixa de novo.
+ * 2 conexões com o provedor (o mínimo que acelera sem abusar da conta).
+ */
+object Usenet {
+
+    class Config(
+        val host: String,
+        val port: Int,
+        val ssl: Boolean,
+        val user: String,
+        val pass: String,
+        val newznabBase: String,
+        val newznabKey: String,
+        val userAgent: String,
+    ) {
+        val providerOk: Boolean get() = host.isNotBlank() && port > 0
+        val indexerOk: Boolean get() = newznabBase.isNotBlank() && newznabKey.isNotBlank()
+        val ready: Boolean get() = providerOk && indexerOk
+    }
+
+    fun config(prefs: PlatformPrefs): Config = Config(
+        host = prefs.usenetHost,
+        port = prefs.usenetPort,
+        ssl = prefs.usenetSsl,
+        user = prefs.usenetUser,
+        pass = prefs.usenetPass,
+        newznabBase = prefs.newznabBase,
+        newznabKey = prefs.newznabApiKey,
+        userAgent = prefs.usenetUserAgent,
+    )
+
+    @Volatile private var engine: UsenetStreamer? = null
+
+    fun get(prefs: PlatformPrefs): UsenetStreamer {
+        val c = config(prefs)
+        engine?.let { existing ->
+            existing.updateConfig(c)
+            return existing
+        }
+        synchronized(this) {
+            engine?.let { existing -> existing.updateConfig(c); return existing }
+            return UsenetStreamer(c).also { engine = it }
+        }
+    }
+
+    fun get(context: Context): UsenetStreamer = get(PlatformPrefs(context.applicationContext))
+
+    /** Há download da Usenet ativo agora (p/ avisos de saída, igual ao torrent). */
+    fun hasActiveDownload(): Boolean = engine?.hasReaders() == true
+
+    fun stopAll() {
+        engine?.closeAll()
+    }
+}
+
+class UsenetStreamer(private var cfg: Usenet.Config) {
+
+    init {
+        // Limpeza de ociosos (mesmo espírito do motor de torrent): job sem
+        // leitor há 10 min sai e fecha as conexões do provedor.
+        Thread({
+            while (true) {
+                Thread.sleep(5 * 60_000L)
+                runCatching { idleSweep() }
+            }
+        }, "usenet-limpeza").apply { isDaemon = true }.start()
+    }
+
+    private val token = ByteArray(16).also { java.security.SecureRandom().nextBytes(it) }
+        .joinToString("") { "%02x".format(it) }
+
+    @Volatile private var server: Server? = null
+    private val lock = Any()
+
+    /** Job por release: nzb preguiçoso (busca no 1º pedido do player). */
+    inner class Job(val releaseId: String) {
+        @Volatile var nzb: Nzb? = null
+        @Volatile var lastError: String? = null
+        @Volatile var lastUse = System.currentTimeMillis()
+        val readers = AtomicInteger()
+        // Cache LRU de segmentos decodificados (contagem — NZB típico ≈ 750 KB/artigo).
+        private val cache = object : LinkedHashMap<Int, ByteArray>(16, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, ByteArray>): Boolean = size > 32
+        }
+        // 2 conexões com o provedor, cada uma com dono exclusivo por fetch.
+        private val conns = arrayOfNulls<NntpClient>(2)
+        private val connLocks = Array(2) { Any() }
+
+        /** NZB resolvido (busca no indexador 1x; erro fica em [lastError]). */
+        fun resolve(): Nzb {
+            nzb?.let { return it }
+            synchronized(this) {
+                nzb?.let { return it }
+                if (!cfg.ready) throw IOException("Usenet: cadastre provedor e indexador Newznab em Configurações")
+                val api = NewznabClient(cfg.newznabBase, cfg.newznabKey, cfg.userAgent)
+                val raw = api.fetchNzb(releaseId)
+                val parsed = NzbParser.parse(StringReader(raw))
+                if (parsed.files.isEmpty()) throw IOException("NZB do release não tem artigos")
+                NzbParser.rarReason(parsed)?.let { throw IOException(it) }
+                nzb = parsed
+                return parsed
+            }
+        }
+
+        /** Baixa (com cache LRU) o segmento [i] decodificado. Erro lança com motivo. */
+        fun segment(i: Int): ByteArray {
+            val f = resolve().singleFile!!
+            synchronized(cache) { cache[i]?.let { return it } }
+            // Conexão livre: a que ninguém estiver usando (round-robin pelo índice).
+            val idx = (i % 2 + 2) % 2
+            synchronized(connLocks[idx]) {
+                synchronized(cache) { cache[i]?.let { return it } } // duplo-cheque pós espera
+                lastUse = System.currentTimeMillis()
+                val c = conns[idx] ?: NntpClient(cfg.host, cfg.port, cfg.ssl, cfg.user, cfg.pass, cfg.userAgent)
+                    .also { client ->
+                        client.connect()
+                        conns[idx] = client
+                    }
+                try {
+                    val seg = f.segments[i]
+                    val raw = c.body(seg.msgId, seg.group)
+                    val out = ByteArrayOutputStream(seg.bytes.toInt().coerceAtLeast(1024))
+                    Yenc.decode(raw.inputStream(), out)
+                    val data = out.toByteArray()
+                    if (data.size.toLong() != seg.bytes) {
+                        throw IOException("Segmento ${i + 1}/${f.segments.size} veio com ${data.size} bytes (esperado ${seg.bytes})")
+                    }
+                    synchronized(cache) { cache[i] = data }
+                    return data
+                } catch (e: Exception) {
+                    // Conexão quebrada não reaproveita estado: fecha p/ reconectar na próxima.
+                    runCatching { c.close() }
+                    conns[idx] = null
+                    throw e
+                }
+            }
+        }
+
+        fun closeAll() {
+            conns.forEach { runCatching { it?.close() } }
+            for (i in conns.indices) conns[i] = null
+            synchronized(cache) { cache.clear() }
+        }
+    }
+
+    private val jobs = ConcurrentHashMap<String, Job>()
+
+    fun hasReaders(): Boolean = jobs.values.any { it.readers.get() > 0 }
+
+    fun closeAll() {
+        jobs.values.forEach { it.closeAll() }
+    }
+
+    fun updateConfig(c: Usenet.Config) {
+        if (c.host != cfg.host || c.port != cfg.port || c.ssl != cfg.ssl || c.user != cfg.user || c.pass != cfg.pass) {
+            // Provedor mudou: conexões abertas não valem mais.
+            closeAll()
+            jobs.clear()
+        }
+        cfg = c
+    }
+
+    fun idleSweep() {
+        val now = System.currentTimeMillis()
+        jobs.entries.removeIf { (_, j) ->
+            j.readers.get() == 0 && now - j.lastUse > 10 * 60_000L
+        }
+    }
+
+    private fun idOf(nntpUrl: String): String? {
+        // nntp://nzb/<id>?t=…&s=…
+        val path = nntpUrl.removePrefix("nntp://nzb/").substringBefore('?')
+        return path.takeIf { it.isNotBlank() }
+    }
+
+    private fun jobId(nntpUrl: String): String =
+        MessageDigest.getInstance("SHA-256").digest(idOf(nntpUrl)?.toByteArray() ?: ByteArray(0))
+            .joinToString("") { "%02x".format(it) }.take(24)
+
+    /** URL local que o player abre no lugar do nntp://… (o NZB é buscado no 1º pedido). */
+    fun playUrl(nntpUrl: String): String {
+        if (!nntpUrl.startsWith("nntp://nzb/")) return nntpUrl
+        val jid = jobId(nntpUrl)
+        jobs.computeIfAbsent(jid) { Job(idOf(nntpUrl).orEmpty()) }
+        ensureServer()
+        return "http://127.0.0.1:${server?.listeningPort ?: 0}/$token/$jid?u=" + URLEncoder.encode(nntpUrl, "UTF-8")
+    }
+
+    private fun ensureServer(): Server = server ?: synchronized(lock) {
+        server ?: Server().also { it.start(NanoHTTPD.SOCKET_READ_TIMEOUT, true); server = it }
+    }
+
+    private inner class Server : NanoHTTPD("127.0.0.1", 0) {
+        override fun serve(s: IHTTPSession): Response {
+            val seg = s.uri.trim('/').split('/')
+            if (seg.size != 2 || seg[0] != token) return text(Response.Status.FORBIDDEN)
+            val job = jobs[seg[1]] ?: return text(Response.Status.NOT_FOUND, "Job da Usenet não existe mais")
+            val f = try { job.resolve().singleFile!! } catch (e: Exception) {
+                return text(Response.Status.SERVICE_UNAVAILABLE, e.message.orEmpty().ifBlank { "NZB indisponível" })
+            }
+            val range = s.headers["range"]?.takeIf { it.startsWith("bytes=") }
+            var start = 0L
+            var end = f.size - 1
+            if (range != null) {
+                val r = range.removePrefix("bytes=").substringBefore(',').trim()
+                val from = r.substringBefore('-')
+                val to = r.substringAfter('-', "")
+                if (from.isEmpty()) start = (f.size - (to.toLongOrNull() ?: 0L)).coerceAtLeast(0L)
+                else {
+                    start = from.toLongOrNull() ?: 0L
+                    to.toLongOrNull()?.let { end = minOf(it, f.size - 1) }
+                }
+            }
+            if (start >= f.size || start > end) {
+                return text(Response.Status.RANGE_NOT_SATISFIABLE).apply { addHeader("Content-Range", "bytes */${f.size}") }
+            }
+            val partial = range != null
+            job.readers.incrementAndGet()
+            return newFixedLengthResponse(
+                if (partial) Response.Status.PARTIAL_CONTENT else Response.Status.OK,
+                mime(f.name), SegmentStream(job, f, start, end), end - start + 1,
+            ).apply {
+                addHeader("Accept-Ranges", "bytes")
+                if (partial) addHeader("Content-Range", "bytes $start-$end/${f.size}")
+            }
+        }
+
+        private fun text(st: Response.Status, msg: String = "") = newFixedLengthResponse(st, MIME_PLAINTEXT, msg)
+    }
+
+    /** Stream que anda pelos segmentos do NZB entre [start] e [end]. */
+    private class SegmentStream(
+        private val job: Job,
+        private val f: NzbFile,
+        private var start: Long,
+        private val end: Long,
+    ) : InputStream() {
+        private var segIdx = f.segmentAt(start)
+        private var segData: ByteArray? = null
+        private var posInSeg = (start - f.starts[segIdx]).toInt()
+
+        override fun read(): Int {
+            val b = ByteArray(1)
+            return if (read(b, 0, 1) < 0) -1 else b[0].toInt() and 0xFF
+        }
+
+        override fun read(buffer: ByteArray, off: Int, len: Int): Int {
+            if (start > end) return -1
+            var written = 0
+            while (written < len && start <= end) {
+                var data = segData
+                if (data == null) {
+                    try {
+                        data = job.segment(segIdx)
+                    } catch (e: Exception) {
+                        throw IOException(e.message.orEmpty().ifBlank { "Falha ao baixar artigo da Usenet" }, e)
+                    }
+                    segData = data
+                    posInSeg = (start - f.starts[segIdx]).toInt()
+                }
+                val segEnd = f.starts[segIdx] + f.segments[segIdx].bytes
+                val remainingInSeg = (segEnd - start).toInt()
+                val n = minOf(len - written, remainingInSeg, (end - start + 1).toInt())
+                System.arraycopy(data, posInSeg, buffer, off + written, n)
+                written += n; start += n; posInSeg += n
+                if (posInSeg >= data.size || start > end) {
+                    segIdx++; segData = null; posInSeg = 0
+                }
+            }
+            return if (written == 0) -1 else written
+        }
+
+        override fun close() {
+            job.readers.decrementAndGet()
+            job.lastUse = System.currentTimeMillis()
+            super.close()
+        }
+    }
+
+    private fun mime(name: String) = when (name.substringAfterLast('.', "").lowercase()) {
+        "mp4", "m4v", "mov" -> "video/mp4"
+        "mkv" -> "video/x-matroska"
+        "webm" -> "video/webm"
+        "avi" -> "video/x-msvideo"
+        "ts", "m2ts" -> "video/mp2t"
+        else -> "application/octet-stream"
+    }
+}
