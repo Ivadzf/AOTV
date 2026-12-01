@@ -252,7 +252,7 @@ fun TvDiscoverScreen(
                             horizontalArrangement = Arrangement.spacedBy(1.r), verticalArrangement = Arrangement.spacedBy(1.5.r),
                             modifier = Modifier.fillMaxSize(),
                         ) {
-                            items(state.items, key = { "${it.type}:${it.tmdbId}" }) { item ->
+                            items(state.items, key = { com.aotv.app.ui.movies.rowKey(it) }) { item ->
                                 TvPoster(item, { onItemClick(item) }, width = Dp.Unspecified)
                             }
                         }

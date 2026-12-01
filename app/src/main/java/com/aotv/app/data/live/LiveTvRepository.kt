@@ -670,6 +670,12 @@ class LiveTvRepository @Inject constructor(
             // "wanted" — o guia associado é baixado junto com o resto.
             val effId = effectiveEpgId(c)
             if (effId.isNotBlank()) wanted.getOrPut(effId.lowercase()) { mutableListOf() } += c.id
+            // Sentinela "nenhum guia" (Frente 1, item 1.4 — fix pós-teste): o
+            // canal marcado com EPG_NONE fica SEM programação DE VERDADE. Sem
+            // isto o effId só tirava o canal do casamento por id, mas ele
+            // continuava no casamento por nome/regional — o bug do "A&E HD ²":
+            // escolher "Nenhum guia (esconder a programação)" não escondia nada.
+            if (platformPrefs.liveEpgAssign[c.id] == com.aotv.app.data.local.PlatformPrefs.EPG_NONE) return@forEach
             val norm = XmltvParser.norm(c.name)
             if (norm.isNotBlank()) {
                 names.getOrPut(norm) { mutableListOf() } += c.id
@@ -809,6 +815,10 @@ class LiveTvRepository @Inject constructor(
     private suspend fun fetchShortEpg(channels: List<LiveChannel>, now: Long) {
         val creds = ArrayList<Pair<LiveChannel, XtreamEpg.Panel>>()
         channels.forEach { c ->
+            // Sentinela "nenhum guia" (Frente 1, item 1.4 — fix pós-teste):
+            // o short EPG do painel não entra num canal marcado com EPG_NONE
+            // (antes era gravado no banco sem checar a sentinela).
+            if (platformPrefs.liveEpgAssign[c.id] == com.aotv.app.data.local.PlatformPrefs.EPG_NONE) return@forEach
             val p = XtreamEpg.credentialsFromStreamUrl(c.url) ?: return@forEach
             if (p.streamId.isBlank()) return@forEach
             creds += c to p

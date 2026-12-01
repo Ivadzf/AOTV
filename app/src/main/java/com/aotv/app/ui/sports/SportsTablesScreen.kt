@@ -250,6 +250,15 @@ class SportsTablesViewModel @Inject constructor(
         if (fix != null) {
             channels.firstOrNull { it.id == fix.channelId }?.let { return it }
         }
+        // Frente 2 (item 2.1 — fix pós-teste): a emissora DA PARTIDA vence a lista
+        // fixa da liga TAMBÉM aqui, igual no resolveChannel da aba (SportsTabViewModel).
+        // Sem isto o botão principal "Assistir: …" abria a ESPN para um jogo da Serie
+        // A na DAZN. Ordem da fonte de emissoras preservada.
+        for (bc in game.broadcasts) {
+            val k = normalizeSportsName(bc)
+            if (k.isBlank()) continue
+            channels.firstOrNull { c -> k in normalizeSportsName(c.name + " " + c.group) }?.let { return it }
+        }
         // Lote v1.47.2 item 5: a emissora mais relevante vence (o networkKeywords
         // da liga já vem em ordem de prioridade) — não o 1º da playlist do usuário.
         return networkChannels(league).minByOrNull { networkPriority(league, it) }
@@ -283,6 +292,8 @@ class SportsGameViewModel @Inject constructor(
          */
         val candidates: List<GameChannelCandidate> = emptyList(),
         val candidatesLoading: Boolean = false,
+        /** Frente 2 (item 2.2 — fix): grade de TV da TheSportsDB por evento, p/ o resolveChannel. */
+        val tvListings: Map<String, List<String>> = emptyMap(),
     )
 
     private val _ui = MutableStateFlow(Ui())
@@ -345,6 +356,20 @@ class SportsGameViewModel @Inject constructor(
         if (fix != null) {
             channels.firstOrNull { it.id == fix.channelId }?.let { return it }
         }
+        // Frente 2 (item 2.1 — fix pós-teste): a emissora DA PARTIDA vence a lista
+        // fixa da liga TAMBÉM aqui — é este resolveChannel que alimenta o botão
+        // principal "Assistir: …" da folha do jogo (:1041). Sem isto um jogo da
+        // Serie A na DAZN abria a ESPN, enquanto a lista de candidatos mostrava a
+        // DAZN em primeiro. Mesma ordem do SportsTabViewModel: emissora da partida
+        // → grade da TheSportsDB → lista fixa da liga.
+        for (bc in game.broadcasts) {
+            val k = normalizeSportsName(bc)
+            if (k.isBlank()) continue
+            channels.firstOrNull { c -> k in normalizeSportsName(c.name + " " + c.group) }?.let { return it }
+        }
+        // Grade de TV da TheSportsDB da partida (item 2.2), quando a folha já
+        // carregou os candidatos e achou o jogo na fonte (tvListings no estado).
+        channelsMatchingNames(_ui.value.tvListings[game.eventId].orEmpty())?.let { return it }
         // Lote v1.47.2 item 5: a emissora mais relevante vence (o networkKeywords
         // da liga já vem em ordem de prioridade) — não o 1º da playlist do usuário.
         return networkChannels(league).minByOrNull { networkPriority(league, it) }
@@ -395,17 +420,20 @@ class SportsGameViewModel @Inject constructor(
     fun loadGameCandidates(game: LeagueGame, league: SportsLeague) {
         viewModelScope.launch {
             _ui.update { it.copy(candidatesLoading = true) }
-            val list = withContext(Dispatchers.IO) { buildGameCandidates(game, league) }
-            _ui.update { it.copy(candidates = list, candidatesLoading = false) }
+            val (list, tvNames) = withContext(Dispatchers.IO) { buildGameCandidates(game, league) }
+            _ui.update { it.copy(candidates = list, candidatesLoading = false, tvListings = mapOf(game.eventId to tvNames)) }
         }
     }
 
-    private suspend fun buildGameCandidates(game: LeagueGame, league: SportsLeague): List<GameChannelCandidate> {
+    private suspend fun buildGameCandidates(game: LeagueGame, league: SportsLeague): Pair<List<GameChannelCandidate>, List<String>> {
         val channels = _ui.value.channels
-        if (channels.isEmpty()) return emptyList()
+        if (channels.isEmpty()) return emptyList<GameChannelCandidate>() to emptyList<String>()
         // Prováveis: emissoras declaradas da partida + grade de TV da fonte + liga.
         val names = ArrayList<String>()
         names += game.broadcasts
+        // Grade de TV da TheSportsDB da partida (devolvida p/ o estado — o
+        // resolveChannel do botão principal usa a mesma fonte dos candidatos).
+        val tsdbNames = ArrayList<String>()
         // Grade de TV da TheSportsDB (item 2.2) — o cliente cacheia o dia;
         // casar o jogo com um evento da fonte por time + janela de 3 h.
         val key = prefs.sportsDbApiKey
@@ -419,7 +447,11 @@ class SportsGameViewModel @Inject constructor(
                     listOf(normalizeSportsName(e.homeTeam), normalizeSportsName(e.awayTeam)).sorted() ==
                         listOf(h, a).sorted() && kotlin.math.abs(e.dateMs - game.dateMs) <= 3L * 60 * 60 * 1000
                 }
-                if (ev != null) names += tsdb.eventTv(key, ev.idEvent).map { it.channel }
+                if (ev != null) {
+                    val tvs = tsdb.eventTv(key, ev.idEvent).map { it.channel }
+                    tsdbNames += tvs
+                    names += tvs
+                }
             }
         }
         names += league.networkKeywords
@@ -458,7 +490,7 @@ class SportsGameViewModel @Inject constructor(
         channels.filter { it.id in confirmedIds }.forEach { add(it, true, false) }
         probable.forEach { add(it, false, false) }
         addonSources.forEach { add(it, false, false) }
-        return out
+        return out to tsdbNames
     }
 
     /** Esporte da liga (ESPN) na nomenclatura da TheSportsDB. */

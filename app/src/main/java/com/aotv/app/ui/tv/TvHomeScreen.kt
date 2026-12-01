@@ -416,7 +416,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.homeRails(
         when (row.system) {
             SystemRow.CONTINUE -> if (state.continueWatching.isNotEmpty()) item(key = row.key) {
                 TvRail(row.displayTitle, preserveColumnOnVertical = true) {
-                    items(state.continueWatching, key = { posterKey(it) }) { item ->
+                    items(state.continueWatching, key = { com.aotv.app.ui.movies.rowKey(it) }) { item ->
                         TvContinueCard(
                             item, { onItemClick(item) }, artwork = state.continueArtwork[posterKey(item)],
                             progress = state.continueProgress[item.tmdbId], remaining = state.continueRemaining[item.tmdbId],
@@ -525,7 +525,7 @@ private fun PosterRail(
         LaunchedEffect(near, items.size) { if (near) onNearEnd() }
     }
     TvRail(title, state = row, preserveColumnOnVertical = true) {
-        items(items.size, key = { "${items[it].type}:${items[it].tmdbId}" }) { index ->
+        items(items.size, key = { com.aotv.app.ui.movies.rowKey(items[it]) }) { index ->
             val item = items[index]
             TvPoster(
                 item = item, onClick = { onItemClick(item) }, width = 12.5.r,
@@ -636,7 +636,7 @@ private fun TvCatalogGrid(
                 }
             }
             if (state.gridLoading) item(span = { GridItemSpan(maxLineSpan) }) { TvSpinner() }
-            items(state.gridItems.size, key = { state.gridItems[it].tmdbId }) { i ->
+            items(state.gridItems.size, key = { com.aotv.app.ui.movies.rowKey(state.gridItems[it]) }) { i ->
                 val it = state.gridItems[i]
                 TvPoster(it, { onItemClick(it) }, width = Dp.Unspecified)
             }

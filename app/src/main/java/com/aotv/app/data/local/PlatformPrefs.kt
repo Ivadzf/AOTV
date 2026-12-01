@@ -381,6 +381,11 @@ class PlatformPrefs @Inject constructor(
         /** Chave do formato novo (JSON com ordem + ativo). */
         private const val KEY_ADDONS_V2 = "stremio_addons_v2"
 
+        /** Frente 4 (item 3.1, v1.52.0): Cinemeta — catálogo público do Stremio,
+         * instalado por padrão (seedCinemeta). Sem chave, sem credencial. */
+        const val CINEMETA_URL = "https://v3-cinemeta.strem.io/manifest.json"
+        const val CINEMETA_ID = "cinemeta"
+
         /** Histórico de busca (uma consulta por linha, mais recente primeiro). */
         private const val KEY_RECENT_SEARCHES = "recent_searches"
         private const val MAX_RECENT_SEARCHES = 10
@@ -3781,15 +3786,38 @@ class PlatformPrefs @Inject constructor(
 
     private fun readAddonEntries(): List<AddonEntry> {
         val raw = prefs.getString(scopedKey(KEY_ADDONS_V2, addonOwnerId()), null)
-        if (raw != null) return decodeEntries(raw)
+        if (raw != null) return seedCinemeta(decodeEntries(raw))
         // Migração do formato legado (texto com uma URL por linha). A lista
         // antiga era do aparelho: só o principal a herda; os demais perfis
         // começam sem addon nenhum — cada um escolhe e instala pela Loja.
-        if (addonOwnerId() != MAIN_PROFILE) return emptyList()
+        if (addonOwnerId() != MAIN_PROFILE) return seedCinemeta(emptyList())
         val legacy = prefs.getString("stremio_addons", null)
-        return (legacy?.split("\n", ",") ?: emptyList()).map { it.trim() }
+        return seedCinemeta((legacy?.split("\n", ",") ?: emptyList()).map { it.trim() }
             .filter { it.startsWith("http") }
-            .map { AddonEntry(it, true) }
+            .map { AddonEntry(it, true) })
+    }
+
+    /** Frente 4 (item 3.1, v1.52.0) — Cinemeta (catálogo público do Stremio, sem
+     * chave) vem instalado por padrão: primeira instalação ou perfil que ainda não
+     * o tem. UMA única vez por perfil, marcada por "cinemeta_seed_v1" (não viaja no
+     * backup — é estado de ciclo de vida do seed, não dado do perfil). Se o addon
+     * já está na lista (veio pela sync da conta Stremio, por exemplo), nada é
+     * adicionado — casa por URL ou pelo id do manifest, igual [addonIndex]. Quem
+     * remover depois fica sem: a marca impede o re-seed. A lista aumentada é
+     * PERSISTIDA aqui mesmo (o getter não pode depender de uma escrita futura para
+     * a 2ª leitura devolver o mesmo). */
+    private fun seedCinemeta(list: List<AddonEntry>): List<AddonEntry> {
+        if (prefs.getBoolean(sk("cinemeta_seed_v1"), false)) return list
+        prefs.edit().putBoolean(sk("cinemeta_seed_v1"), true).apply()
+        if (list.any { it.url.equals(CINEMETA_URL, true) || it.id.equals(CINEMETA_ID, true) }) return list
+        val seeded = list + AddonEntry(CINEMETA_URL, true, CINEMETA_ID)
+        prefs.edit().putString(scopedKey(KEY_ADDONS_V2, addonOwnerId()), encodeEntries(seeded)).apply()
+        autoOnBases = autoOnBases + baseOf(CINEMETA_URL)
+        // Se o fluxo já existe (construção terminou), avisar quem observa — o
+        // gerenciador de addons e a Início veem o Cinemeta sem reiniciar.
+        @Suppress("SENSELESS_COMPARISON")
+        if (_addons != null) _addons.value = seeded
+        return seeded
     }
 
     private val _addons = MutableStateFlow(addonEntries)

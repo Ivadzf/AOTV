@@ -1511,11 +1511,11 @@ private fun LayoutPage(
         // Frente 2 (item 2.2, v1.52.0): chave premium da TheSportsDB — DO
         // USUÁRIO, colada aqui (nada embutido no app). Com a chave, a aba
         // Esportes ganha os jogos FORA das 85 ligas da ESPN e a grade de TV
-        // (eventstv) das partidas. Sem chave, nada muda. Pref vive no
-        // PlatformPrefs direto (padrão da chave do OMDb).
-        val tsdbCtx = LocalContext.current
-        val tsdbPrefs = remember(tsdbCtx) { com.aotv.app.data.local.PlatformPrefs(tsdbCtx) }
-        val tsdbKey by tsdbPrefs.sportsDbApiKeyFlow.collectAsStateWithLifecycle()
+        // (eventstv) das partidas. Sem chave, nada muda.
+        // Fix pós-teste: salva pelo SettingsViewModel (SINGLETON) — gravar por
+        // uma 2ª instância de PlatformPrefs não atualizava o StateFlow em
+        // memória do singleton, e a chave só valia depois de reiniciar o app.
+        val tsdbKey by viewModel.sportsDbApiKey.collectAsStateWithLifecycle()
         var tsdbDraft by remember(tsdbKey) { mutableStateOf(tsdbKey) }
         var tsdbVisible by remember(tsdbKey) { mutableStateOf(false) }
         SettingsCard {
@@ -1562,12 +1562,12 @@ private fun LayoutPage(
             }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 com.aotv.app.ui.common.AotvButton(
-                    "Salvar chave", onClick = { tsdbPrefs.sportsDbApiKey = tsdbDraft },
+                    "Salvar chave", onClick = { viewModel.setSportsDbApiKey(tsdbDraft) },
                     enabled = tsdbDraft.isNotBlank() && tsdbDraft.trim() != tsdbKey,
                     compact = true, tone = com.aotv.app.ui.common.ButtonTone.PRIMARY,
                 )
                 if (tsdbKey.isNotBlank()) com.aotv.app.ui.common.AotvButton(
-                    "Remover chave", onClick = { tsdbPrefs.sportsDbApiKey = ""; tsdbDraft = ""; tsdbVisible = false },
+                    "Remover chave", onClick = { viewModel.setSportsDbApiKey(""); tsdbDraft = ""; tsdbVisible = false },
                     compact = true,
                 )
             }
