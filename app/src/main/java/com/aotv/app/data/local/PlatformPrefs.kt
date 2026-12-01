@@ -124,6 +124,11 @@ internal val SCOPED_KEYS = listOf(
     "pref_source_preset_v1", "pref_source_strategy_v1", "pref_source_lang_filter_v1",
     "pref_source_original_first_v1", "pref_source_manual_order_v1", "pref_source_health_v1",
     "pref_source_hide_unplayable_v1", "pref_source_remember_pick_v1", "pref_source_format_v1",
+    // Frente 4 (item 4.3c, v1.52.0) — "Visual das fontes": modo de exibição do
+    // cartão de fonte (padrão do app / texto cru do addon / modelo AIOStreams).
+    // Preferência de exibição do perfil — viaja no backup/restore e some ao
+    // apagar o perfil, igual às irmãs de streams acima.
+    "source_visual_v1",
     "pref_player_buttons", "pref_player_top_actions", "pref_player_tap_seek",
     "pref_player_vol_boost", "pref_player_vol_boost_level", "pref_player_mini",
     "pref_player_auto_next", "pref_player_auto_next_delay",
@@ -2858,6 +2863,22 @@ class PlatformPrefs @Inject constructor(
         get() = _sourceFormat.value
         set(value) { prefs.edit().putString(sk("pref_source_format_v1"), value).apply(); _sourceFormat.value = value }
 
+    // Frente 4 (item 4.3c, v1.52.0): modo de exibição do cartão de fonte —
+    // "padrao" = o de sempre (pills de qualidade, codec, tamanho…), "addon" =
+    // o texto CRU que o addon mandou (releaseText/label — dado bruto nunca
+    // reescrito), "aiostreams" = linha única no modelo do formatador do
+    // AIOStreams ("4K | HEVC | DD+ | Dublado | 2,3 GB"), montada SÓ do que o
+    // app já sabe de fato (nunca inventa campo).
+    private val _sourceVisualMode = MutableStateFlow(prefs.getString(sk("source_visual_v1"), "padrao") ?: "padrao")
+    /** Modo de exibição do cartão de fonte (item 4.3c): "padrao" / "addon" / "aiostreams". */
+    val sourceVisualModeFlow: StateFlow<String> = _sourceVisualMode.asStateFlow()
+    var sourceVisualMode: String
+        get() = _sourceVisualMode.value
+        set(value) {
+            val v = if (value in listOf("padrao", "addon", "aiostreams")) value else "padrao"
+            prefs.edit().putString(sk("source_visual_v1"), v).apply(); _sourceVisualMode.value = v
+        }
+
     /** Saúde aprendida por host (ver [SourceHealth]): o que funciona neste aparelho. */
     var sourceHealth: Map<String, com.aotv.app.data.remote.SourceHealth>
         get() = com.aotv.app.data.remote.decodeHealthMap(prefs.getString(sk("pref_source_health_v1"), null))
@@ -4429,6 +4450,8 @@ class PlatformPrefs @Inject constructor(
         _sourceManualOrder.value = readStringList("pref_source_manual_order_v1")
         _sourceHideUnplayable.value = prefs.getBoolean(sk("pref_source_hide_unplayable_v1"), true)
         _sourceRememberPick.value = prefs.getBoolean(sk("pref_source_remember_pick_v1"), true)
+        // Frente 4 (item 4.3c, v1.52.0): modo de exibição do cartão de fonte.
+        _sourceVisualMode.value = prefs.getString(sk("source_visual_v1"), "padrao") ?: "padrao"
         _playerButtons.value = readStringList("pref_player_buttons")
         _playerTopActions.value = readStringList("pref_player_top_actions")
         _playerTapSeek.value = prefs.getBoolean(sk("pref_player_tap_seek"), true)
@@ -4502,7 +4525,10 @@ class PlatformPrefs @Inject constructor(
         // Lote v1.45.0.
         _mpvVolume.value = prefs.getInt(sk("pref_mpv_volume_v1"), 100).coerceIn(0, 200)
         _introDbBaseUrl.value = readIntroDbBaseUrl()
-        _sourceRace.value = prefs.getBoolean(sk("pref_source_race_v1"), true)
+        // Frente 4 (item 4.4, v1.52.0): o default aqui tem que ser o MESMO do
+        // inicializador (_sourceRace acima) — com "true", toda troca de perfil
+        // religava a corrida p/ quem nunca escolheu nada.
+        _sourceRace.value = prefs.getBoolean(sk("pref_source_race_v1"), false)
         _sourceRaceWifiOnly.value = prefs.getBoolean(sk("pref_source_race_wifi_only_v1"), true)
         _autoplayAddonPriority.value = prefs.getString(sk("pref_autoplay_addon_priority_v1"), "") ?: ""
         _autoplayQualityPriority.value = prefs.getString(sk("pref_autoplay_quality_priority_v1"), "1080p,720p,2160p,480p") ?: "1080p,720p,2160p,480p"
@@ -4678,7 +4704,10 @@ class PlatformPrefs @Inject constructor(
         return clean
     }
 
-    private val _sourceRace = MutableStateFlow(prefs.getBoolean(sk("pref_source_race_v1"), true))
+    // Frente 4 (item 4.4, v1.52.0): default agora é DESLIGADA — link direto vai
+    // direto pro player, sem a sonda de 1 KB antes de tocar (o play começa na
+    // hora; link morto cai pelo teto de 30 s). Quem ligou de propósito mantém.
+    private val _sourceRace = MutableStateFlow(prefs.getBoolean(sk("pref_source_race_v1"), false))
     /** Corrida de fontes ligada (item 6): testa até 8 links em paralelo e toca o 1º com vídeo de verdade. */
     val sourceRaceFlow: StateFlow<Boolean> = _sourceRace.asStateFlow()
     var sourceRace: Boolean

@@ -1839,6 +1839,8 @@ private fun StreamsPage(
     val pinned by viewModel.pinned.collectAsStateWithLifecycle()
     val logoBadgesEnabled by viewModel.badgePackEnabled.collectAsStateWithLifecycle()
     val packBadges by viewModel.packBadges.collectAsStateWithLifecycle()
+    // Frente 4 (item 4.3c, v1.52.0): modo de exibição do cartão de fonte.
+    val sourceVisualMode by viewModel.sourceVisualMode.collectAsStateWithLifecycle()
     var showBadgePack by remember { mutableStateOf(false) }
     SettingsPageScaffold("Streams", "Pesquisa, emblemas, logo e fontes fixadas", onBack, highlightAnchor = highlightAnchor) {
         SettingsSection("Folha de fontes", anchor = SettingsAnchors.STREAMS_SHEET)
@@ -1914,6 +1916,21 @@ private fun StreamsPage(
                 "Posição dos emblemas",
                 listOf("stats" to "No canto", "pills" to "Na linha de pills"),
                 badgesPos, viewModel::setBadgesPos,
+            )
+        }
+        // Frente 4 (item 4.3c, v1.52.0) — "Visual das fontes": 3 modos de exibição
+        // do cartão. "padrao" = o de sempre; "addon" = o texto CRU que o addon
+        // mandou (dado bruto, sem reescrever); "aiostreams" = linha única no
+        // modelo do formatador do AIOStreams, montada só do que o app já sabe.
+        SettingsCard {
+            PrefRow(
+                "Visual das fontes",
+                listOf(
+                    "padrao" to "Padrão do app",
+                    "addon" to "Texto do addon",
+                    "aiostreams" to "Modelo AIOStreams",
+                ),
+                sourceVisualMode, viewModel::setSourceVisualMode,
             )
         }
         // ── Selos com logo (Lote 19 item 9, v1.29.0) ─────────────────────
@@ -3739,11 +3756,13 @@ private fun ReproducaoPage(
             )
             // Corrida de fontes (v1.45.0, item 6): testa até 8 links em
             // paralelo e toca o 1º que entrega vídeo de verdade.
+            // Frente 4 (item 4.4, v1.52.0): padrão desligado — o link direto
+            // toca sem sonda (play imediato); link morto cai pelo teto de 30 s.
             com.aotv.app.ui.common.SettingsRow(
                 icon = Icons.Default.Bolt,
                 title = "Corrida de fontes",
-                sub = if (sourceRace) "Testa até 8 links em paralelo e toca o 1º que entrega vídeo de verdade"
-                    else "Toca a 1ª fonte da lista, sem sondar as outras",
+                sub = if (sourceRace) "Testa até 8 links em paralelo antes de tocar e usa o 1º que responde (atrasa o começo)"
+                    else "Link direto toca sem sonda (padrão). Link morto desiste sozinho",
                 trailing = { Switch(checked = sourceRace, onCheckedChange = { playerPrefs.setSourceRace(it) }, modifier = Modifier.focusProperties { canFocus = false }) },
                 onClick = { playerPrefs.setSourceRace(!sourceRace) },
                 grouped = true,

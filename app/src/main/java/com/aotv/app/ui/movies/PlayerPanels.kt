@@ -89,6 +89,29 @@ data class TvPlayerAction(
      * Vazio = sem linha de ID.
      */
     val entryId: String = "",
+    /**
+     * Frente 4 (item 4.3a, v1.52.0) — selo "Testada": resultado REAL desta
+     * abertura do player p/ esta fonte. "tocou" = tocou de verdade;
+     * "falhou" = erro/timeout/travou; "probe" = só respondeu na sonda
+     * (1 KB). Vazio = não testada nesta abertura (nunca inventa).
+     */
+    val testState: String = "",
+    /**
+     * Frente 4 (item 4.3b, v1.52.0) — tipo da fonte: "Debrid" (pronto no
+     * serviço), "P2P" (torrent sem cache), "Direto" (http) ou "Usenet"
+     * (nntp://, motor 4.1). Vazio = não determinado.
+     */
+    val sourceType: String = "",
+    /**
+     * Frente 4 (item 4.3c, v1.52.0): modo de exibição do cartão —
+     * "padrao" / "addon" / "aiostreams" (ver pref source_visual_v1).
+     */
+    val visual: String = "padrao",
+    /**
+     * Frente 4 (item 4.3c, v1.52.0): texto CRU que o addon mandou
+     * (releaseText/label) — usado no modo "addon". Dado bruto nunca reescrito.
+     */
+    val rawText: String = "",
     val onRun: () -> Unit,
 )
 
@@ -397,7 +420,11 @@ private fun SourcePanelRow(action: TvPlayerAction, focused: Boolean, movieTitle:
                 qualityRank = com.aotv.app.data.remote.qualityRankOf(action.label))
             SourceCard(releaseInfo(stream, movieTitle, action.providers), "", TextTertiary, onClick,
                 selected = action.active, focusedByDpad = focused, manualFocus = true,
-                note = action.sub.ifBlank { null })
+                note = action.sub.ifBlank { null },
+                // Frente 4 (item 4.3a/b/c, v1.52.0): selo de teste, tipo da
+                // fonte e o modo de exibição escolhido em Configurações.
+                testState = action.testState, sourceType = action.sourceType,
+                visualMode = action.visual, rawText = action.rawText)
             return@Column
         }
         val config = androidx.compose.ui.platform.LocalConfiguration.current

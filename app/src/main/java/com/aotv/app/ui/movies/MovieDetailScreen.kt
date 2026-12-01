@@ -2924,10 +2924,18 @@ private fun SourceCardRow(
                 isLastPick -> "Última fonte neste título"
                 else -> null
             }
+            // Frente 4 (item 4.3b, v1.52.0): o tipo da fonte virou PILL COM
+            // ÍCONE (Debrid ⚡ / P2P / Direto / Usenet) no lugar do selo de
+            // texto ("DEBRID"/"P2P"). Mesma informação, visual novo.
+            val sourceType = when {
+                f.debrid >= 2 -> "Debrid"
+                f.p2p -> "P2P"
+                source.url.startsWith("nntp://", true) || source.url.startsWith("nzb://", true) -> "Usenet"
+                source.url.startsWith("http", true) -> "Direto"
+                else -> ""
+            }
             val (tag, color) = when {
                 f.wrongTitle -> "OUTRO" to LiveRed
-                f.debrid >= 2 -> debridTag.ifBlank { "DEBRID" } to Ok
-                f.p2p -> "P2P" to TextSecondary
                 else -> "" to TextTertiary
             }
             Box(Modifier.weight(1f)) {
@@ -2936,6 +2944,12 @@ private fun SourceCardRow(
                         suggested = group.members.any { it.url == data.best },
                         logoUrl = if (cardPrefs.showLogo) cardPrefs.logoOf(info.addon) else "",
                         cardPrefs = cardPrefs,
+                        // Frente 4 (item 4.3a/b/c, v1.52.0): tipo com ícone e o
+                        // modo de exibição da pref source_visual_v1 (o [debridTag]
+                        // do chamador ficou sem uso — o pill cobre o mesmo dado).
+                        sourceType = sourceType,
+                        visualMode = cardPrefs.visualMode,
+                        rawText = source.releaseText.ifBlank { source.label },
                         scoreText = ranked?.let { "#${it.rank} · ${it.score}" },
                         scoreReason = ranked?.reason)
                 }

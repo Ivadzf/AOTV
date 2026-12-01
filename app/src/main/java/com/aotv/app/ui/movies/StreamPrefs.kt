@@ -158,6 +158,14 @@ class StreamPrefsViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Frente 4 (item 4.3c, v1.52.0) — "Visual das fontes": modo de exibição do
+     * cartão ("padrao" do app / "addon" = texto cru / "aiostreams" = modelo).
+     * Configurações → Fontes; vale na folha do player E na lista do detalhe.
+     */
+    val sourceVisualMode: StateFlow<String> = prefs.sourceVisualModeFlow
+    fun setSourceVisualMode(v: String) { prefs.sourceVisualMode = v }
+
     /** Última fonte escolhida à mão neste título ("TIPO:tmdbId"), ou null. */
     fun lastPickFor(key: String): com.aotv.app.data.local.LastSourcePick? = prefs.lastSourcePicks[key]
 }
@@ -178,6 +186,12 @@ data class StreamCardPrefs(
     val logoBadgesEnabled: Boolean = false,
     /** Selos do pack guardado (vazio = sem pack; a folha usa os selos de texto). */
     val packBadges: List<SourceBadge> = emptyList(),
+    /**
+     * Frente 4 (item 4.3c, v1.52.0): modo de exibição do cartão — "padrao" /
+     * "addon" (texto cru que o addon mandou) / "aiostreams" (modelo). Lido da
+     * pref do perfil junto com as demais, 1x por lista.
+     */
+    val visualMode: String = "padrao",
 )
 
 /** Coleta os fluxos de [StreamPrefsViewModel] num [StreamCardPrefs] (recompõe quando muda). */
@@ -190,6 +204,8 @@ fun rememberStreamCardPrefs(viewModel: StreamPrefsViewModel): StreamCardPrefs {
     val showLogo by viewModel.logo.collectAsStateWithLifecycle()
     val logoBadgesEnabled by viewModel.badgePackEnabled.collectAsStateWithLifecycle()
     val packBadges by viewModel.packBadges.collectAsStateWithLifecycle()
+    // Frente 4 (item 4.3c, v1.52.0): modo de exibição do cartão de fonte.
+    val visualMode by viewModel.sourceVisualMode.collectAsStateWithLifecycle()
     return StreamCardPrefs(
         showSize = showSize,
         showCodec = showCodec,
@@ -199,5 +215,6 @@ fun rememberStreamCardPrefs(viewModel: StreamPrefsViewModel): StreamCardPrefs {
         logoOf = viewModel::logoFor,
         logoBadgesEnabled = logoBadgesEnabled,
         packBadges = packBadges,
+        visualMode = visualMode,
     )
 }
