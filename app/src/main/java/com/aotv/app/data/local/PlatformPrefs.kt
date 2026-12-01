@@ -224,7 +224,7 @@ internal val SCOPED_KEYS = listOf(
     "live_multiview_layout",
     "live_hidden_channels_v1", "live_channel_order_v1",
     "live_channel_names_v1", "live_channel_groups_v1", "live_channel_numbers_v1",
-    "live_epg_assign_v1", "live_epg_shift_v1", "live_channel_logos_v1",
+    "live_epg_assign_v1", "live_epg_shift_v1", "live_epg_shift_min_v1", "live_channel_logos_v1",
     // Lote 11 (v1.21.0) — PIN parental por grupo (Frente 2): grupos de canais
     // trancados com PIN (lista de nomes de grupo, por perfil). O PIN em si é
     // o PIN dos pais do aparelho ("parental_pin_hash", segredo global — ver
@@ -357,6 +357,13 @@ class PlatformPrefs @Inject constructor(
     @ApplicationContext private val context: Context,
 ) {
     companion object {
+        /**
+         * Sentinela do Assign EPG (Frente 1, item 1.4, v1.52.0): "nenhum guia"
+         * — guia claramente errado; o canal fica sem programação de propósito
+         * nem o tvg-id da lista vale. Diferente de "sem associação" (que volta
+         * ao tvg-id da lista).
+         */
+        const val EPG_NONE = "@none"
         // Chave TMDB do app. Vem da gradle property TMDB_API_KEY (~/.gradle/gradle.properties,
         // fora do controle de versão, veja o README). Sem ela fica em branco e cada pessoa
         // informa a própria chave em Configurações.
@@ -781,12 +788,14 @@ class PlatformPrefs @Inject constructor(
         get() = _liveGuideDaysAhead.value
         set(value) { val v = value.coerceIn(1, 7); prefs.edit().putInt(sk("live_guide_days_ahead"), v).apply(); _liveGuideDaysAhead.value = v }
 
-    private val _liveGuideHoursBack = MutableStateFlow(prefs.getInt(sk("live_guide_hours_back"), 1))
-    /** Horas para trás que o guia permite alcançar (0–24, padrão 1). */
+    // Frente 1 (item 1.5, v1.52.0): janela padrão de 48 h para trás (era 1 h)
+    // — o índice SQLite aguenta; quem já tinha valor gravado continua com ele.
+    private val _liveGuideHoursBack = MutableStateFlow(prefs.getInt(sk("live_guide_hours_back"), 48))
+    /** Horas para trás que o guia permite alcançar (0–48, padrão 48). */
     val liveGuideHoursBackFlow: StateFlow<Int> = _liveGuideHoursBack.asStateFlow()
     var liveGuideHoursBack: Int
         get() = _liveGuideHoursBack.value
-        set(value) { val v = value.coerceIn(0, 24); prefs.edit().putInt(sk("live_guide_hours_back"), v).apply(); _liveGuideHoursBack.value = v }
+        set(value) { val v = value.coerceIn(0, 48); prefs.edit().putInt(sk("live_guide_hours_back"), v).apply(); _liveGuideHoursBack.value = v }
 
     private val _liveRefreshListsHours = MutableStateFlow(prefs.getInt(sk("live_refresh_lists_hours"), 24))
     /** Intervalo da atualização automática das listas, em horas (1–168, padrão 24). */
@@ -1083,17 +1092,21 @@ class PlatformPrefs @Inject constructor(
         liveEpgAssign = m
     }
 
-    /** Deslocamento do guia por canal, em horas (id → -24..+24). */
-    var liveEpgShift: Map<String, Int>
-        get() = readStringMap("live_epg_shift_v1").mapNotNull { (k, v) -> v.toIntOrNull()?.takeIf { it in -24..24 }?.let { k to it } }.toMap()
-        set(value) { writeStringMap("live_epg_shift_v1", value.mapValues { it.value.toString() }) }
+    /**
+     * Deslocamento do guia por canal, em MINUTOS (Frente 1, item 1.4, v1.52.0:
+     * passo de 30 min; antes eram horas inteiras em live_epg_shift_v1). A
+     * chave antiga migra na carga (horas → minutos) e sai do arquivo.
+     */
+    var liveEpgShiftMinutes: Map<String, Int>
+        get() = readStringMap("live_epg_shift_min_v1").mapNotNull { (k, v) -> v.toIntOrNull()?.takeIf { it in -1440..1440 }?.let { k to it } }.toMap()
+        set(value) { writeStringMap("live_epg_shift_min_v1", value.mapValues { it.value.toString() }) }
 
-    /** Desloca o guia de um canal em horas (passo 1 h, -24..+24; 0 limpa). */
-    fun setLiveEpgShift(channelId: String, hours: Int) {
+    /** Desloca o guia de um canal em minutos (passo 30 min, -24 h..+24 h; 0 limpa). */
+    fun setLiveEpgShift(channelId: String, minutes: Int) {
         if (channelId.isBlank()) return
-        val m = liveEpgShift.toMutableMap()
-        if (hours == 0) m.remove(channelId) else m[channelId] = hours.coerceIn(-24, 24)
-        liveEpgShift = m
+        val m = liveEpgShiftMinutes.toMutableMap()
+        if (minutes == 0) m.remove(channelId) else m[channelId] = minutes.coerceIn(-1440, 1440)
+        liveEpgShiftMinutes = m
     }
 
     /** Logo próprio de um canal (id → URL). Vazio = a logo da lista. */
@@ -4436,6 +4449,17 @@ class PlatformPrefs @Inject constructor(
         // Lote 2 itens 2 e 7 (v1.47.0): addons visíveis e estilo da aba, por perfil.
         _liveVisibleAddonIds.value = readLiveVisibleAddonIds()
         _liveStyle.value = prefs.getString(sk("live_style_v1"), "novo") ?: "novo"
+        // Frente 1 (item 1.4, v1.52.0): migração do shift em horas (chave
+        // antiga) p/ minutos — roda uma vez e remove a chave antiga.
+        runCatching {
+            val oldShift = readStringMap("live_epg_shift_v1")
+            if (oldShift.isNotEmpty()) {
+                val cur = liveEpgShiftMinutes.toMutableMap()
+                oldShift.forEach { (k, v) -> v.toIntOrNull()?.takeIf { it != 0 }?.let { h -> cur.putIfAbsent(k, h * 60) } }
+                liveEpgShiftMinutes = cur
+                prefs.edit().remove(sk("live_epg_shift_v1")).apply()
+            }
+        }
         // Redesign Lote 2 (v1.50.0): estilo da aba Esportes, por perfil.
         _sportsStyle.value = prefs.getString(sk("sports_style_v1"), "novo") ?: "novo"
         _liveHiddenChannels.value = readStringList("live_hidden_channels_v1")

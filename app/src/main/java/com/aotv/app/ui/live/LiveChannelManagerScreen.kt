@@ -3,6 +3,8 @@ package com.aotv.app.ui.live
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -171,11 +173,23 @@ fun LiveChannelManagerScreen(
     }
 
     // Seletor de Assign EPG: só canais que TÊM guia; sem associação, o
-    // canal volta a usar o tvg-id da lista.
+    // canal volta a usar o tvg-id da lista. Frente 1 (item 1.4, v1.52.0):
+    // busca ranqueada por semelhança (score 0–100, números decidem o canal),
+    // ranking FORA da Main com debounce na digitação, e a sentinela "nenhum
+    // guia" p/ guia claramente errado.
     epgPickerFor?.let { channelId ->
         val channel = st.channels.firstOrNull { it.id == channelId }
         val choices = remember(st.epg, tick) { viewModel.epgChoices() }
         val current = viewModel.epgAssign(channelId)
+        var search by remember(channelId) { mutableStateOf("") }
+        var ranked by remember(channelId) { mutableStateOf(choices) }
+        LaunchedEffect(search, tick) {
+            kotlinx.coroutines.delay(250)
+            val target = channel?.let { viewModel.displayChannel(it).name } ?: ""
+            ranked = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                viewModel.rankedEpgChoices(target, search)
+            }
+        }
         AlertDialog(
             onDismissRequest = { epgPickerFor = null },
             containerColor = BackgroundCard,
@@ -183,33 +197,68 @@ fun LiveChannelManagerScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("Associar a fonte de guia de outro canal. Sem associação, vale o guia da lista.", color = TextSecondary, fontSize = 14.sp)
+                    OutlinedTextField(
+                        value = search, onValueChange = { search = it }, singleLine = true,
+                        placeholder = { Text("Buscar guia (ex.: A&E)") },
+                        leadingIcon = { Icon(Icons.Default.Search, null, tint = TextTertiary) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text, autoCorrectEnabled = false),
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = Accent, unfocusedBorderColor = Border,
+                            focusedTextColor = TextPrimary, unfocusedTextColor = TextPrimary, cursorColor = Accent,
+                        ),
+                    )
                     Row(
                         Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
                             .clickable { viewModel.setEpgAssign(channelId, ""); tick++; epgPickerFor = null }
                             .padding(horizontal = 10.dp, vertical = 12.dp),
                     ) {
                         Text(
-                            "Sem associação (guia da lista)", color = if (current == null) Accent else TextPrimary,
-                            fontSize = 15.sp, fontWeight = if (current == null) FontWeight.Bold else FontWeight.Normal,
+                            "Sem associação (guia da lista)",
+                            color = if (current.isNullOrBlank()) Accent else TextPrimary,
+                            fontSize = 15.sp,
+                            fontWeight = if (current.isNullOrBlank()) FontWeight.Bold else FontWeight.Normal,
                         )
                     }
-                    choices.forEach { (_, name, epgId) ->
-                        Row(
-                            Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
-                                .clickable { viewModel.setEpgAssign(channelId, epgId); tick++; epgPickerFor = null }
-                                .padding(horizontal = 10.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(
-                                name, color = if (current == epgId) Accent else TextPrimary,
-                                fontSize = 15.sp, fontWeight = if (current == epgId) FontWeight.Bold else FontWeight.Normal,
-                                modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            )
-                            if (current == epgId) Text("Atual", color = Accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        }
+                    // Frente 1 (1.4): sentinela "nenhum guia" — o guia atual é
+                    // claramente ERRADO e o canal deve ficar sem programação.
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                            .clickable { viewModel.setEpgAssign(channelId, com.aotv.app.data.local.PlatformPrefs.EPG_NONE); tick++; epgPickerFor = null }
+                            .padding(horizontal = 10.dp, vertical = 12.dp),
+                    ) {
+                        Text(
+                            "Nenhum guia (esconder a programação)",
+                            color = if (current == com.aotv.app.data.local.PlatformPrefs.EPG_NONE) Accent else TextPrimary,
+                            fontSize = 15.sp,
+                            fontWeight = if (current == com.aotv.app.data.local.PlatformPrefs.EPG_NONE) FontWeight.Bold else FontWeight.Normal,
+                        )
                     }
-                    if (choices.isEmpty()) Text("Nenhum canal com guia no momento.", color = TextTertiary, fontSize = 14.sp)
+                    Column(
+                        Modifier.fillMaxWidth().heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        ranked.forEach { (_, name, epgId) ->
+                            Row(
+                                Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                                    .clickable { viewModel.setEpgAssign(channelId, epgId); tick++; epgPickerFor = null }
+                                    .padding(horizontal = 10.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    name, color = if (current == epgId) Accent else TextPrimary,
+                                    fontSize = 15.sp, fontWeight = if (current == epgId) FontWeight.Bold else FontWeight.Normal,
+                                    modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                )
+                                if (current == epgId) Text("Atual", color = Accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                        if (ranked.isEmpty()) Text(
+                            if (search.isBlank()) "Nenhum canal com guia no momento." else "Nada parecido com a busca.",
+                            color = TextTertiary, fontSize = 14.sp,
+                        )
+                    }
                 }
             },
             confirmButton = { TextButton(onClick = { epgPickerFor = null }) { Text("Fechar", color = TextSecondary) } },
@@ -282,6 +331,7 @@ private fun ChannelEditor(
             )
         }
         // Assign EPG + time shift: o deslocamento só vale p/ este canal.
+        // Frente 1 (item 1.4, v1.52.0): passo de 30 MIN (antes era 1 h).
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             com.aotv.app.ui.common.AotvButton(
                 if (epgAssign.isNullOrBlank()) "Associar guia…" else "Guia associado",
@@ -289,19 +339,19 @@ private fun ChannelEditor(
             )
             Spacer(Modifier.weight(1f))
             Text("Guia", color = TextSecondary, fontSize = 14.sp)
-            com.aotv.app.ui.common.AotvButton("− 1 h", { onShift(epgShift - 1) }, tone = com.aotv.app.ui.common.ButtonTone.SECONDARY, compact = true)
+            com.aotv.app.ui.common.AotvButton("− 30 min", { onShift(epgShift - 30) }, tone = com.aotv.app.ui.common.ButtonTone.SECONDARY, compact = true)
             Text(
                 when {
-                    epgShift > 0 -> "+$epgShift h"
-                    epgShift < 0 -> "$epgShift h"
-                    else -> "0 h"
+                    epgShift > 0 -> "+${epgShift / 60.0} h"
+                    epgShift < 0 -> "${epgShift / 60.0} h"
+                    else -> "0 min"
                 },
                 color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold,
             )
-            com.aotv.app.ui.common.AotvButton("+ 1 h", { onShift(epgShift + 1) }, tone = com.aotv.app.ui.common.ButtonTone.SECONDARY, compact = true)
+            com.aotv.app.ui.common.AotvButton("+ 30 min", { onShift(epgShift + 30) }, tone = com.aotv.app.ui.common.ButtonTone.SECONDARY, compact = true)
         }
         Text(
-            "O deslocamento anda o guia deste canal em horas (−24 h a +24 h, passo de 1 h). Em 0 h, o guia volta ao normal.",
+            "O deslocamento anda o guia deste canal em passos de 30 min (−24 h a +24 h). Em 0, o guia volta ao normal. \"Nenhum guia\" no seletor esconde a programação de um guia claramente errado.",
             color = TextTertiary, fontSize = 12.sp, lineHeight = 17.sp,
         )
     }

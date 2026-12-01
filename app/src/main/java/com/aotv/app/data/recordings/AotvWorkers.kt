@@ -8,6 +8,7 @@ import android.os.Build
 import androidx.work.CoroutineWorker
 import androidx.work.ForegroundInfo
 import androidx.work.WorkerParameters
+import com.aotv.app.data.live.EpgDb
 import com.aotv.app.data.live.LiveProgram
 import com.aotv.app.data.local.PlatformPrefs
 import com.aotv.app.data.sports.EspnSportsRepository
@@ -326,25 +327,12 @@ class GameScoreWorker(appContext: Context, params: WorkerParameters) : Coroutine
     }
 
     /**
-     * Lê o guia em disco no MESMO formato que o LiveTvRepository grava
-     * (ver `writeEpg`/`writeChannels`): epg.json + ch_*.json. null sem arquivo.
+     * Lê o guia em disco. Frente 1 (item 1.5, v1.52.0): o guia agora vive no
+     * índice SQLite ([EpgDb] — o mesmo banco que o LiveTvRepository grava);
+     * os nomes continuam nos `ch_*.json`. null sem dado.
      */
     private fun readDiskGuide(context: Context): Pair<Map<String, List<LiveProgram>>, Map<String, String>>? {
         val dir = File(context.filesDir, "live")
-        val epgFile = File(dir, "epg.json")
-        if (!epgFile.exists()) return null
-        val epg = runCatching {
-            val o = JSONObject(epgFile.readText())
-            val p = o.getJSONObject("p")
-            p.keys().asSequence().associateWith { k ->
-                val a = p.getJSONArray(k)
-                (0 until a.length()).map { i ->
-                    a.getJSONObject(i).let {
-                        LiveProgram(it.getLong("s"), it.getLong("e"), it.optString("t"), it.optString("d"), it.optString("i"))
-                    }
-                }
-            }
-        }.getOrNull() ?: return null
         val names = HashMap<String, String>()
         dir.listFiles()?.filter { it.name.startsWith("ch_") && it.name.endsWith(".json") }?.forEach { f ->
             runCatching {
@@ -358,6 +346,13 @@ class GameScoreWorker(appContext: Context, params: WorkerParameters) : Coroutine
                 }
             }
         }
+        if (names.isEmpty()) return null
+        val now = System.currentTimeMillis()
+        val db = EpgDb(context)
+        val epg = names.keys.associateWith { id ->
+            db.window(id, now - 48 * 3_600_000L, now + 3L * 24 * 3_600_000L)
+        }.filterValues { it.isNotEmpty() }
+        if (epg.isEmpty()) return null
         return epg to names
     }
 }
