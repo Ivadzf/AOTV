@@ -4122,11 +4122,19 @@ class PlatformPrefs @Inject constructor(
         set(value) { prefs.edit().putBoolean("plugin_auto_update", value).apply() }
 
     /**
-     * Plugins rodando ao mesmo tempo na folha de fontes (1–32, padrão 10, o teto da v1.0.11).
+     * Plugins rodando ao mesmo tempo na folha de fontes (1–32, o teto da v1.0.11).
      * 32 é o do JOTV ("Buscar em paralelo"); 1 é "Um de cada vez".
+     * v1.52.0 (Frente 4, item 4.2): o DEFAULT se ajusta à velocidade do
+     * aparelho (aparelho fraco abre menos motores ao mesmo tempo — cada
+     * runtime QuickJS custa RAM + uma thread dedicada). Só o default: se o
+     * usuário já escolheu um valor, a escolha dele vence (a pref só existe
+     * gravada quando o usuário mudou).
      */
     var pluginConcurrency: Int
-        get() = prefs.getInt("plugin_concurrency", 10).coerceIn(1, 32)
+        get() = prefs.getInt(
+            "plugin_concurrency",
+            com.aotv.app.data.plugins.PluginDeviceProfile.defaultConcurrency(),
+        ).coerceIn(1, 32)
         set(value) { prefs.edit().putInt("plugin_concurrency", value.coerceIn(1, 32)).apply() }
 
     /** Último resultado de cada plugin (id -> PluginLastRun, p/ diagnóstico). */

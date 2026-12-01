@@ -92,7 +92,7 @@ class PluginService @Inject constructor(
             Log.w(TAG, "plugin ${plugin.id}: sha256 divergente (código alterado)")
             return emptyList()
         }
-        val timeoutMs = prefs.pluginTimeoutSec * 1000L
+        val timeoutMs = effectiveTimeoutMs()
         val settings = store.pluginSettings(plugin.id)
         val started = System.currentTimeMillis()
         // fresh = true (Testar manual): fora da fila da folha e num motor novo
@@ -136,6 +136,19 @@ class PluginService @Inject constructor(
         )
         return streams
     }
+
+    /**
+     * Prazo efetivo de cada execução de plugin (Frente 4, item 4.2, v1.52.0):
+     * o timeout configurado (30–180 s) multiplicado pelo fator de desempenho
+     * do aparelho — telefone fraco tem menos CPU por plugin e ganha mais
+     * tempo (até 1,5×); aparelho rápido mantém o valor configurado. O valor
+     * flui para TODO o pipeline da execução (deadline do pollGlobal,
+     * withTimeout do driver e callTimeout do fetch recebem este timeoutMs).
+     */
+    private fun effectiveTimeoutMs(): Long =
+        (prefs.pluginTimeoutSec * 1000L * PluginDeviceProfile.timeoutFactor())
+            .toLong()
+            .coerceAtLeast(30_000L)
 
     /**
      * Testar manual da tela de Plugins (v1.0.9): mesma execução do
@@ -212,7 +225,7 @@ class PluginService @Inject constructor(
         // Mesma guarda de integridade da execução (Lote 19): código alterado
         // fora do app não roda — nem p/ ler as configurações.
         if (plugin.sha256.isNotBlank() && sha256(code) != plugin.sha256) return emptyList()
-        val timeoutMs = prefs.pluginTimeoutSec * 1000L
+        val timeoutMs = effectiveTimeoutMs()
         return engine.runOnSettings(
             plugin = plugin, code = code,
             timeoutMs = timeoutMs, cookieJar = store.cookieJar(plugin.id),

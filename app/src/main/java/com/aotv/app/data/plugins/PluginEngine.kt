@@ -17,7 +17,6 @@ import kotlinx.coroutines.ExecutorCoroutineDispatcher
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
@@ -30,7 +29,10 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.net.URI
-import java.util.concurrent.Executors
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
@@ -50,10 +52,24 @@ import javax.inject.Singleton
  * Limitação dela: NÃO tem setEvaluationTimeoutMillis/interruptEvaluation —
  * o timeout é aplicado no nível da coroutine (withTimeout); a avaliação JS
  * não é interrompida de verdade, só abandonada. Por isso o motor NUNCA é
- * fechado quando o timeout (ou o cancelamento) pode ter deixado a avaliação
- * rodando: fechar o runtime sob uma avaliação em andamento derruba o app
- * (SIGSEGV em libquickjs.so). O motor abandonado vaza — melhor que o crash.
+ * fechado enquanto a avaliação pode estar rodando: fechar o runtime sob uma
+ * avaliação em andamento derruba o app (SIGSEGV em libquickjs.so).
  * Toda a execução roda numa thread dedicada por motor (nada de JS na Main).
+ *
+ * v1.52.0 (Frente 4, item 4.2) — COVEIRO: o motor abandonado no timeout não
+ * vaza mais. O fechamento é enfileirado no PRÓPRIO executor single-thread do
+ * motor (FIFO): a tarefa do coveiro só roda quando a avaliação abandonada
+ * TERMINAR de verdade — nunca concorre com ela, logo não há SIGSEGV. O
+ * close() da alpha12, rodando nesse momento, cancela os asyncJobs (bindings
+ * em voo, ex.: fetch pendente) antes de soltar o runtime nativo, e qualquer
+ * evaluate tardio num runtime fechado vira IllegalStateException capturável
+ * (ensureNotClosed), não crash. O executor NUNCA recebe shutdown() no
+ * abandono (um resume tardio de binding num executor desligado viraria
+ * RejectedExecutionException não capturada); a thread ociosa morre sozinha
+ * pelo keep-alive (allowCoreThreadTimeOut). Única exceção honesta: JS num
+ * loop síncrono infinito prende a thread no JNI para sempre — o coveiro fica
+ * na fila e o runtime só é solto se a avaliação um dia retornar (sem
+ * interruptEvaluation não há como reclamar esse caso; o lote não é afetado).
  *
  * Diferenças para o Nuvio (o motivo do AOTV existir):
  * - fetch com cookie jar PERSISTENTE em disco por scraper (PluginCookieJar);
@@ -103,6 +119,9 @@ class PluginEngine @Inject constructor(
     private class PooledEngine(
         val id: String,
         val dispatcher: ExecutorCoroutineDispatcher,
+        /** Executor bruto por baixo do dispatcher — é nele que o coveiro
+         * enfileira o fechamento (FIFO: só roda quando o JS terminar). */
+        val executor: ExecutorService,
         @Volatile var fetchClient: OkHttpClient,
         val codeSha: String,
     ) {
@@ -127,9 +146,6 @@ class PluginEngine @Inject constructor(
     /** Diagnóstico da última execução FORA do pool (Testar manual) por plugin. */
     private data class FreshDiag(val fetchStatus: Int, val consoleError: String?, val bodyPreview: String?)
     private val freshDiag = HashMap<String, FreshDiag>()
-
-    /** Fechamento de runtimes descartados (nunca na thread de quem chamou). */
-    private val bgScope = CoroutineScope(Dispatchers.Default)
 
     /**
      * Escopo supervisor só para os drivers dos plugins (v1.0.8): o driver
@@ -256,11 +272,23 @@ class PluginEngine @Inject constructor(
         }
     }
 
-    /** Fecha um runtime ocioso em background (nunca na thread de quem chamou). */
+    /** Fecha um runtime ocioso em background (nunca na thread de quem chamou).
+     *
+     * v1.52.0 (item 4.2): o fechamento agora é enfileirado no PRÓPRIO executor
+     * do motor (single-thread FIFO) em vez de rodar direto no bgScope — assim
+     * ele só executa quando nenhuma tarefa do motor estiver em andamento, e o
+     * close() da alpha12 ainda cancela os asyncJobs (bindings em voo) antes de
+     * soltar o runtime. O dispatcher NÃO recebe shutdown(): um binding ainda
+     * em voo (ex.: perdedor de Promise.race) que retomasse num executor
+     * desligado viraria RejectedExecutionException não capturada; a thread
+     * ociosa morre sozinha pelo keep-alive (allowCoreThreadTimeOut). */
     private fun closeInBackground(pooled: PooledEngine) {
-        bgScope.launch {
-            runCatching { pooled.qjs?.close() }
-            pooled.dispatcher.close()
+        try {
+            pooled.executor.execute {
+                runCatching { pooled.qjs?.close() }
+            }
+        } catch (_: RejectedExecutionException) {
+            // Executor já desligado (só no caminho de erro da criação): nada a fazer.
         }
     }
 
@@ -532,7 +560,14 @@ class PluginEngine @Inject constructor(
         return result
     }
 
-    /** Cria um runtime (thread dedicada + bindings + prelude + crypto-js + código). */
+    /** Cria um runtime (thread dedicada + bindings + prelude + crypto-js + código).
+     *
+     * v1.52.0 (item 4.2): o executor é criado com keep-alive de 60 s e
+     * allowCoreThreadTimeOut — a thread dedicada morre quando o motor fica
+     * ocioso e é recriada sob demanda (uso de CPU/RAM se ajusta ao aparelho:
+     * um pool com 10 motores não segura 10 threads para sempre). O acesso
+     * continua single-thread por vez — o que o QuickJS exige é ausência de
+     * CONCORRÊNCIA, não afinidade de thread. */
     private suspend fun createEngine(
         id: String,
         code: String,
@@ -540,8 +575,12 @@ class PluginEngine @Inject constructor(
         cookieJar: PluginCookieJar,
         timeoutMs: Long,
     ): PooledEngine {
-        val dispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
-        val pooled = PooledEngine(id, dispatcher, buildFetchClient(cookieJar, timeoutMs), codeSha)
+        val executor: ExecutorService =
+            ThreadPoolExecutor(1, 1, 60L, TimeUnit.SECONDS, LinkedBlockingQueue()).apply {
+                allowCoreThreadTimeOut(true)
+            }
+        val dispatcher = executor.asCoroutineDispatcher()
+        val pooled = PooledEngine(id, dispatcher, executor, buildFetchClient(cookieJar, timeoutMs), codeSha)
         try {
             withContext(dispatcher) {
                 val qjs = QuickJs.create(dispatcher)
@@ -563,12 +602,40 @@ class PluginEngine @Inject constructor(
         }
     }
 
-    /** Remove o runtime do pool SEM fechar o QuickJs (regra anti-SIGSEGV). */
+    /**
+     * Remove o runtime do pool e entrega o fechamento ao COVEIRO (Frente 4,
+     * item 4.2, v1.52.0) — o motor abandonado no timeout/cancelamento não vaza
+     * mais. Regra anti-SIGSEGV preservada: NADA fecha o QuickJs enquanto a
+     * avaliação pode estar rodando. O truque é o executor do próprio motor:
+     * single-thread FIFO, e o driver abandonado roda NELE — a tarefa do coveiro
+     * enfileirada agora só executa quando a tarefa atual (a avaliação JS)
+     * TERMINAR. Três casos, todos seguros:
+     *
+     * 1. Driver suspenso (delay do pollGlobal) e cancelado: não volta a
+     *    avaliar; o coveiro roda em seguida e fecha o runtime.
+     * 2. Binding em voo (fetch no IO, limitado pelo callTimeout): o close()
+     *    da alpha12 cancela os asyncJobs ANTES de soltar o runtime nativo; o
+     *    retome tardio do binding cancelado lança CancellationException (ou
+     *    IllegalStateException via ensureNotClosed, se o runtime já fechou)
+     *    — capturável, não crash.
+     * 3. JS preso em loop síncrono infinito (JNI nunca devolve): o coveiro
+     *    nunca roda — a thread e o runtime ficam presos (limitação honesta da
+     *    alpha12, sem interruptEvaluation); se a avaliação um dia retornar,
+     *    o coveiro fecha em seguida. O lote não é afetado em nenhum caso.
+     *
+     * O executor NÃO recebe shutdown(): resume tardio num executor desligado
+     * viraria RejectedExecutionException não capturada (crash). A thread
+     * ociosa morre sozinha pelo keep-alive configurado na criação.
+     */
     private fun dropEngine(id: String, pooled: PooledEngine) {
         synchronized(poolLock) { if (pool[id] === pooled) pool.remove(id) }
-        // NÃO fecha o qjs (a avaliação pode ainda estar rodando). O dispatcher
-        // pode fechar: a tarefa em andamento termina sozinha e a thread morre.
-        pooled.dispatcher.close()
+        try {
+            pooled.executor.execute {
+                runCatching { pooled.qjs?.close() }
+            }
+        } catch (_: RejectedExecutionException) {
+            // Executor já desligado: nada a fazer.
+        }
     }
 
     /**
