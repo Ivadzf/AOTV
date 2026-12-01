@@ -83,6 +83,7 @@ import androidx.compose.material.icons.filled.NewReleases
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PictureInPictureAlt
+import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Refresh
@@ -3197,6 +3198,8 @@ private fun ReproducaoPage(
     // Lote mpv 3 (v1.38.0): "Procurar outra fonte no começo".
     val autoSwitchAtStart by playerPrefs.autoSwitchAtStart.collectAsStateWithLifecycle()
     val durationGuard by playerPrefs.durationGuard.collectAsStateWithLifecycle()
+    // Frente 4 (item 4.6, v1.52.0) — "Fontes só no player".
+    val sourcesOnlyPlayer by playerPrefs.sourcesOnlyPlayer.collectAsStateWithLifecycle()
     val sourceTimeout by playerPrefs.sourceTimeout.collectAsStateWithLifecycle()
     // Lote 19 item 7 (v1.29.0) — Opções de Reprodução do JOTV: subir a
     // qualidade sozinho (e) e debrid só com arquivo pronto (f).
@@ -3692,6 +3695,19 @@ private fun ReproducaoPage(
                     else "Toca direto, mesmo se a duração do arquivo for muito diferente da do título",
                 trailing = { Switch(checked = durationGuard, onCheckedChange = { playerPrefs.setDurationGuard(it) }, modifier = Modifier.focusProperties { canFocus = false }) },
                 onClick = { playerPrefs.setDurationGuard(!durationGuard) },
+                grouped = true,
+                divider = true,
+            )
+            // "Fontes só no player" (Frente 4, item 4.6, v1.52.0): o detalhe do
+            // filme esconde a seção/aba "Fontes" e o Assistir escolhe a fonte
+            // sozinho; a troca de fonte fica na folha DENTRO do player.
+            com.aotv.app.ui.common.SettingsRow(
+                icon = Icons.Default.PlayCircle,
+                title = "Fontes só no player",
+                sub = if (sourcesOnlyPlayer) "O detalhe não mostra fontes; o Assistir toca a melhor fonte e a troca fica no player"
+                    else "A página do filme/série mostra o cartão \"Ver fontes\" antes de tocar",
+                trailing = { Switch(checked = sourcesOnlyPlayer, onCheckedChange = { playerPrefs.setSourcesOnlyPlayer(it) }, modifier = Modifier.focusProperties { canFocus = false }) },
+                onClick = { playerPrefs.setSourcesOnlyPlayer(!sourcesOnlyPlayer) },
                 grouped = true,
                 divider = true,
             )

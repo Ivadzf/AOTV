@@ -134,6 +134,10 @@ internal val SCOPED_KEYS = listOf(
     // Lote 11 — Guarda de duração (v1.21.0): avisar antes de tocar um
     // arquivo cuja duração destoa >10% da do título no TMDB.
     "pref_duration_guard",
+    // Frente 4 (item 4.6, v1.52.0) — "Fontes só no player": o detalhe esconde
+    // o cartão "Ver fontes" e o Assistir escolhe a fonte sozinho (a troca
+    // fica na folha DENTRO do player).
+    "pref_sources_only_player",
     "pref_player_animeskip_client_id", "pref_player_speed", "pref_player_swipe_seek",
     // Lote 4 — Player parte 2 (v1.12.0): idioma de áudio preferido, reutilizar
     // a última fonte do título e o mapa da última fonte escolhida por título.
@@ -3431,6 +3435,13 @@ class PlatformPrefs @Inject constructor(
         get() = _durationGuard.value
         set(value) { prefs.edit().putBoolean(sk("pref_duration_guard"), value).apply(); _durationGuard.value = value }
 
+    private val _sourcesOnlyPlayer = MutableStateFlow(prefs.getBoolean(sk("pref_sources_only_player"), false))
+    /** "Fontes só no player" (Frente 4, item 4.6, v1.52.0): com o toggle ligado, o detalhe esconde o cartão "Ver fontes" e o Assistir escolhe a fonte sozinho (a troca de fonte fica na folha DENTRO do player). Desligado por padrão. */
+    val sourcesOnlyPlayerFlow: StateFlow<Boolean> = _sourcesOnlyPlayer.asStateFlow()
+    var sourcesOnlyPlayer: Boolean
+        get() = _sourcesOnlyPlayer.value
+        set(value) { prefs.edit().putBoolean(sk("pref_sources_only_player"), value).apply(); _sourcesOnlyPlayer.value = value }
+
     private val _playerSourceTimeout = MutableStateFlow(prefs.getInt(sk("pref_player_source_timeout"), 12))
     /** Tempo que o watchdog espera antes de trocar de fonte, em segundos (8/12/20/30/45/60). */
     val playerSourceTimeoutFlow: StateFlow<Int> = _playerSourceTimeout.asStateFlow()
@@ -4449,6 +4460,8 @@ class PlatformPrefs @Inject constructor(
         _playerAutoNextDelay.value = prefs.getInt(sk("pref_player_auto_next_delay"), 10)
         _playerAutoSwitch.value = prefs.getBoolean(sk("pref_player_auto_switch"), true)
         _durationGuard.value = prefs.getBoolean(sk("pref_duration_guard"), true)
+        // Frente 4 (item 4.6, v1.52.0) — "Fontes só no player".
+        _sourcesOnlyPlayer.value = prefs.getBoolean(sk("pref_sources_only_player"), false)
         _playerSourceTimeout.value = prefs.getInt(sk("pref_player_source_timeout"), 12)
         // Lote 19 item 7 (v1.29.0) — Opções de Reprodução do JOTV.
         _playerAutoUpgrade.value = prefs.getBoolean(sk("pref_player_auto_upgrade"), true)

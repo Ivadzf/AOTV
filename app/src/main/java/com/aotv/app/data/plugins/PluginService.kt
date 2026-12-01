@@ -194,7 +194,10 @@ class PluginService @Inject constructor(
                 )
                 error != null -> PluginLastRun(
                     status = "error", millis = millis, at = now,
-                    detail = ((error.message ?: error.javaClass.simpleName).take(120) + extras),
+                    // Frente 4 (item 4.5, v1.52.0): motivo legível na frente
+                    // (DNS/certificado/timeout/recusa), depois a mensagem original.
+                    detail = ((com.aotv.app.data.plugins.networkErrorReason(error)?.let { "$it — " }
+                        ?: "") + (error.message ?: error.javaClass.simpleName)).take(120) + extras,
                 )
                 count > 0 -> PluginLastRun(status = "ok", streams = count, millis = millis, at = now, detail = fetchDetail)
                 else -> PluginLastRun(status = "empty", millis = millis, at = now, detail = fetchDetail + extras)

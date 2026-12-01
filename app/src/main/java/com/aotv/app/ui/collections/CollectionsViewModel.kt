@@ -55,7 +55,7 @@ class CollectionsViewModel @Inject constructor(
 
     fun importUrl(url: String) = act("url") {
         val u = url.trim()
-        require(u.startsWith("https://", true) || u.startsWith("http://", true)) { "O link precisa começar com https://" }
+        require(u.startsWith("https://", true) || u.startsWith("http://", true)) { "O link precisa começar com https:// ou http://" }
         val text = fetch(u) ?: error("Não deu para baixar o JSON desse link")
         imported(repo.importJson(text).getOrThrow())
     }

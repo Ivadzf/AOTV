@@ -87,11 +87,41 @@ class PluginsViewModel @Inject constructor(
         viewModelScope.launch { if (prefs.pluginAutoUpdate) store.refreshDueRepos() }
     }
 
+    /**
+     * Frente 4 (item 4.5, v1.52.0): validação estrita do endereço do repo.
+     * Devolve o MOTIVO quando recusa, null quando aceita. Regras:
+     *  - precisa ser http(s) com domínio;
+     *  - aceita host começando por número (ex.: 112234152.xyz);
+     *  - recusa localhost, .local/.internal/.lan e endereço IP (v4 ou [v6]);
+     *  - recusa '@' no host (userinfo escondido) e domínio acentuado que não
+     *    converte p/ punycode (xn-- é aceito direto).
+     */
+    private fun validateManifestUrl(raw: String): String? {
+        if (!raw.startsWith("https://", true) && !raw.startsWith("http://", true))
+            return "O endereço precisa começar com https:// ou http://"
+        val authority = raw.substringAfter("://").substringBefore('/').substringBefore('?')
+        if (authority.contains('@')) return "Endereço com '@' não é aceito"
+        val host = android.net.Uri.parse(raw).host?.lowercase()?.trimEnd('.').orEmpty()
+        if (host.isBlank() || !host.contains('.')) return "Endereço sem domínio válido"
+        if (Regex("^\\d{1,3}(\\.\\d{1,3}){3}$").matches(host) ||
+            (host.startsWith("[") && host.endsWith("]")))
+            return "Endereço IP não é aceito — informe um domínio"
+        if (host == "localhost" || host.endsWith(".local") || host.endsWith(".internal") || host.endsWith(".lan"))
+            return "Endereço de rede local não é aceito"
+        // Punycode: xn-- já está pronto; domínio acentuado precisa converter.
+        if (!host.contains("xn--")) {
+            try { java.net.IDN.toASCII(host) }
+            catch (e: Exception) { return "Domínio inválido: $host" }
+        }
+        return null
+    }
+
     /** Instala um repositório por URL de manifest (o manifest.json do repo). */
     fun install(raw: String) {
         val url = raw.trim()
-        if (!url.startsWith("http")) {
-            _uiState.update { it.copy(error = "Endereço inválido") }
+        val invalid = validateManifestUrl(url)
+        if (invalid != null) {
+            _uiState.update { it.copy(error = invalid) }
             return
         }
         if (_uiState.value.repos.any { it.url.equals(url, ignoreCase = true) }) {
@@ -238,7 +268,13 @@ class PluginsViewModel @Inject constructor(
                         else -> "Rede do motor: HTTP $status"
                     }
                 },
-                onFailure = { e -> "Rede do motor: erro: ${(e.message ?: e.javaClass.simpleName).take(80)}" },
+                // Frente 4 (item 4.5, v1.52.0): o motivo na frente quando é
+                // falha de rede conhecida (DNS/certificado/timeout/recusa).
+                onFailure = { e ->
+                    val reason = com.aotv.app.data.plugins.networkErrorReason(e)
+                    "Rede do motor: erro: " + (reason?.let { "$it (${(e.message ?: e.javaClass.simpleName).take(60)})" }
+                        ?: (e.message ?: e.javaClass.simpleName).take(80))
+                },
             )
             _uiState.update { it.copy(networkTesting = false, networkTest = text) }
         }

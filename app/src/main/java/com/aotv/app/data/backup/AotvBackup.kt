@@ -260,9 +260,15 @@ object AotvBackup {
         prefs: PlatformPrefs,
         library: LibraryRepository,
         plugins: PluginStore,
+        /**
+         * Frente 4 (item 4.8, v1.52.0): override do toggle. true = FORÇA o arquivo
+         * SEM chaves/sessões mesmo com o toggle ligado (regra de segurança: backup
+         * salvo em Downloads nunca leva chaves). null = segue o toggle do usuário.
+         */
+        secretsForceOff: Boolean? = null,
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
-            val includeSecrets = prefs.backupIncludeSecrets
+            val includeSecrets = if (secretsForceOff == true) false else prefs.backupIncludeSecrets
             val profile = prefs.profile
             val root = JSONObject()
                 .put("format", FORMAT)

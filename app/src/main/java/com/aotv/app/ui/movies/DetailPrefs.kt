@@ -47,6 +47,8 @@ class DetailPrefsViewModel @Inject constructor(
     val panelBlur: StateFlow<Boolean> = prefs.panelBlurFlow
     /** Guarda de duração (Lote 11, v1.21.0; padrão: ligada). */
     val durationGuard: StateFlow<Boolean> = prefs.durationGuardFlow
+    /** "Fontes só no player" (Frente 4, item 4.6, v1.52.0; padrão: desligado). */
+    val sourcesOnlyPlayer: StateFlow<Boolean> = prefs.sourcesOnlyPlayerFlow
     /** Blur anti-spoiler nos episódios não assistidos (Lote 11, v1.21.0; padrão: desligado). */
     val spoilerBlur: StateFlow<Boolean> = prefs.detailSpoilerBlurFlow
     /** Esconder título/episódio até ir ao ar (Lote 8; também vale no detalhe, p/ episódios futuros). */

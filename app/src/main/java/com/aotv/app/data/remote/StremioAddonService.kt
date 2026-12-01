@@ -71,6 +71,10 @@ data class StremioStream(
      * Lote v1.47.2 item 4: antes nunca era lido e o live por addon dava erro
      * de fonte — o Nuvio aplica esses cabeçalhos, agora o AOTV também. */
     val proxyHeaders: Map<String, String> = emptyMap(),
+    /** Frente 4 (item 4.3d, v1.52.0): nome do addon INTERNO que fez a fonte
+     * (Comet, Torrentio…), quando o addon externo é agregador (AIOStreams).
+     * Vem do dado real do stream (primeira linha do name); nunca inventado. */
+    val sourceAddon: String = "",
 )
 
 private data class StremioStreamDto(
@@ -204,8 +208,10 @@ class StremioAddonService @Inject constructor(
         // Nome REAL do addon (do manifest). Se ainda não leu, lê AGORA em paralelo com os
         // streams, então não custa tempo nenhum. Sem isso a lista mostrava o host cru, e no
         // BestCine (configuração embutida na URL) mostrava a URL inteira como nome.
+        // Frente 4 (item 4.3d): o manifest inteiro fica à mão p/ detectar agregador
+        // (AIOStreams) pelo id — a ordem que ELE mandou precisa ser preservada.
         val nomeD = async {
-            addonNames[base] ?: getManifest("$base/manifest.json")?.name?.takeIf { it.isNotBlank() }
+            addonNames[base]?.let { null } ?: getManifest("$base/manifest.json")
         }
 
         fun idFor(root: String) =
@@ -227,7 +233,15 @@ class StremioAddonService @Inject constructor(
         }
         if (streams.isEmpty()) return@coroutineScope emptyList()
 
-        val addonName = nomeD.await() ?: hostOf(base)
+        val manifest = nomeD.await()
+        if (manifest?.name?.isNotBlank() == true) addonNames[base] = manifest.name
+        val addonName = manifest?.name?.takeIf { it.isNotBlank() }
+            ?: addonNames[base] ?: hostOf(base)
+        // AIOStreams (Frente 4, item 4.3d): agregador que devolve as fontes de VÁRIOS
+        // addons internos (Comet, Torrentio…) JÁ NA ORDEM que o usuário configurou nele.
+        // Detectado pelo id do manifest (aiostreams) ou pelo nome — a lista dele NÃO é
+        // re-ordenada por qualidade aqui (isso destruiria a ordem do agregador).
+        val isAio = manifest?.id?.contains("aiostreams", true) == true || addonName.contains("aiostreams", true)
         val ep = if (type == "series") episode else null
         val sn = if (type == "series") season else null
         streams.mapNotNull { s ->
@@ -254,14 +268,22 @@ class StremioAddonService @Inject constructor(
             } ?: return@mapNotNull null
             // Addon de torrent costuma pôr a resolução só no name, que então entra no rótulo pra aparecer na lista.
             val text = if (TorrentMagnet.isMagnet(url) && qualityRankOf(raw) == 0 && !s.name.isNullOrBlank() && s.name != raw) "${s.name} · $raw" else raw
+            // Nome interno (Comet, Torrentio…): no AIOStreams costuma ser a 1ª linha do
+            // name, quando difere do nome do agregador. Dado real do stream.
+            val internalAddon = if (isAio)
+                s.name.orEmpty().trim().lineSequence().firstOrNull()
+                    ?.takeIf { it.isNotBlank() && !it.equals(addonName, true) }?.take(40).orEmpty()
+            else ""
             StremioStream(
                 text.replace("\n", " · ").take(80), url, addon = addonName, qualityRank = rank,
                 hdr = hasHdr(full), dolbyVision = hasDolbyVision(full), atmos = hasAtmos(full), ptAudio = ptAudio(full),
                 releaseText = full, fileName = file.take(512),
                 fileSize = hint(s.behaviorHints, "videoSize")?.toLongOrNull()?.coerceAtLeast(0) ?: 0,
                 proxyHeaders = proxyHeadersOf(s.behaviorHints),
+                sourceAddon = internalAddon,
             )
-        }.sortedByDescending { it.qualityRank } // 4K primeiro, depois 1080p, 720p…
+            // 4K primeiro, depois 1080p, 720p… — EXCETO no agregador que manda a ordem.
+        }.let { if (isAio) it else it.sortedByDescending { s -> s.qualityRank } }
     } }
 
     private fun hostOf(url: String): String = AddonLinks.hostOf(url)
@@ -331,11 +353,15 @@ class StremioAddonService @Inject constructor(
         val slots = arrayOfNulls<List<StremioStream>>(list.size)
         list.mapIndexed { i, a ->
             launch {
-                slots[i] = runCatching { getStreams(a, type, imdbId, season, episode, tmdbId) }.getOrDefault(emptyList())
+                val l = runCatching { getStreams(a, type, imdbId, season, episode, tmdbId) }.getOrDefault(emptyList())
                 // Ordem = a do GERENCIADOR DE ADDONS (slots seguem a lista do usuário) e, dentro
                 // de cada addon, a maior qualidade primeiro. Antes ordenava só por qualidade e
                 // a prioridade que a pessoa montou não valia de nada.
-                onPartial(slots.filterNotNull().flatMap { it.sortedByDescending { s -> s.qualityRank } })
+                // Frente 4 (item 4.3d): agregador que manda a própria ordem (AIOStreams)
+                // entra SEM re-ordenar — a ordem configurada nele é a que aparece.
+                val aggregatorOrder = (addonNames[a] ?: a).contains("aiostreams", true)
+                slots[i] = if (aggregatorOrder) l else l.sortedByDescending { s -> s.qualityRank }
+                onPartial(slots.filterNotNull().flatMap { it })
             }
         }.joinAll()
     }

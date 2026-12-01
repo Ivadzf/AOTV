@@ -40,7 +40,8 @@ import java.util.Calendar
 
 private enum class DiscoverFilter(val title: String) {
     KIND("Conteúdo"), CATALOG("Catálogo"), SORT("Ordenar por"), GENRES("Gêneros"),
-    YEAR("Ano"), CERT("Classificação"), RATING("Nota mínima"),
+    // Frente 4 (item 4.7, v1.52.0): intervalo de anos — dois seletores (De/Até).
+    YEAR("Ano (de)"), YEAR_TO("Ano (até)"), CERT("Classificação"), RATING("Nota mínima"),
 }
 
 private data class FilterChoice(val id: String, val label: String)
@@ -128,6 +129,7 @@ fun TvDiscoverScreen(
                     add(DiscoverFilter.SORT)
                     add(DiscoverFilter.GENRES)
                     add(DiscoverFilter.YEAR)
+                    add(DiscoverFilter.YEAR_TO)
                     add(DiscoverFilter.CERT)
                     add(DiscoverFilter.RATING)
                 }
@@ -142,7 +144,8 @@ fun TvDiscoverScreen(
                         DiscoverFilter.CATALOG -> state.catalogLabel
                         DiscoverFilter.SORT -> sorts.firstOrNull { it.id == state.sort }?.label ?: "Populares"
                         DiscoverFilter.GENRES -> genreValue
-                        DiscoverFilter.YEAR -> state.year?.toString() ?: "Todos"
+                        DiscoverFilter.YEAR -> state.yearFrom?.toString() ?: "Todos"
+                        DiscoverFilter.YEAR_TO -> state.yearTo?.toString() ?: "Todos"
                         DiscoverFilter.CERT -> if (!movie) "Para filmes" else when (state.cert) { "" -> "Todas"; "L" -> "Livre"; else -> "${state.cert} anos" }
                         DiscoverFilter.RATING -> state.minRating?.let { "${it.toInt()} ou mais" } ?: "Todas"
                     }
@@ -151,7 +154,8 @@ fun TvDiscoverScreen(
                         DiscoverFilter.CATALOG -> state.selectedCatalog != null
                         DiscoverFilter.SORT -> state.sort != DiscoverViewModel.SORT_POPULAR
                         DiscoverFilter.GENRES -> state.selectedGenres.isNotEmpty()
-                        DiscoverFilter.YEAR -> state.year != null
+                        DiscoverFilter.YEAR -> state.yearFrom != null
+                        DiscoverFilter.YEAR_TO -> state.yearTo != null
                         DiscoverFilter.CERT -> state.cert.isNotBlank()
                         DiscoverFilter.RATING -> state.minRating != null
                     }
@@ -194,7 +198,14 @@ fun TvDiscoverScreen(
                     extra != null && (!extra.isRequired || value != extra.options.firstOrNull())
                 }.values.toList()
             } else genres + listOfNotNull(
-                state.year?.toString(), state.cert.takeIf { it.isNotBlank() }?.let { if (it == "L") "Livre" else "$it anos" },
+                // Frente 4 (item 4.7): rótulo do intervalo de anos na linha de ativos.
+                when {
+                    state.yearFrom != null && state.yearFrom == state.yearTo -> state.yearFrom.toString()
+                    state.yearFrom != null && state.yearTo != null -> "${state.yearFrom} – ${state.yearTo}"
+                    state.yearFrom != null -> "desde ${state.yearFrom}"
+                    state.yearTo != null -> "até ${state.yearTo}"
+                    else -> null
+                }, state.cert.takeIf { it.isNotBlank() }?.let { if (it == "L") "Livre" else "$it anos" },
                 state.minRating?.let { "Nota ${it.toInt()} ou mais" },
             )
             Text(
@@ -256,7 +267,8 @@ fun TvDiscoverScreen(
                     state.catalogs.map { FilterChoice(it.key, it.label) }
                 DiscoverFilter.SORT -> sorts
                 DiscoverFilter.GENRES -> state.genres.map { FilterChoice(it.id.toString(), it.name) }
-                DiscoverFilter.YEAR -> listOf(FilterChoice("", "Todos os anos")) + (year downTo 1990).map { FilterChoice(it.toString(), it.toString()) }
+                DiscoverFilter.YEAR -> listOf(FilterChoice("", "Qualquer")) + (year downTo 1990).map { FilterChoice(it.toString(), it.toString()) }
+                DiscoverFilter.YEAR_TO -> listOf(FilterChoice("", "Qualquer")) + (year downTo 1990).map { FilterChoice(it.toString(), it.toString()) }
                 DiscoverFilter.CERT -> listOf(FilterChoice("", "Todas as idades")) + DiscoverViewModel.CERTS.map { FilterChoice(it, if (it == "L") "Livre" else "$it anos") }
                 DiscoverFilter.RATING -> listOf(FilterChoice("", "Todas as notas")) + (6..9).map { FilterChoice(it.toString(), "$it ou mais") }
             }
@@ -265,13 +277,14 @@ fun TvDiscoverScreen(
                 DiscoverFilter.CATALOG -> setOf(state.selectedCatalog?.key.orEmpty())
                 DiscoverFilter.SORT -> setOf(state.sort)
                 DiscoverFilter.GENRES -> state.selectedGenres.map { it.toString() }.toSet()
-                DiscoverFilter.YEAR -> setOf(state.year?.toString().orEmpty())
+                DiscoverFilter.YEAR -> setOf(state.yearFrom?.toString().orEmpty())
+                DiscoverFilter.YEAR_TO -> setOf(state.yearTo?.toString().orEmpty())
                 DiscoverFilter.CERT -> setOf(state.cert)
                 DiscoverFilter.RATING -> setOf(state.minRating?.toInt()?.toString().orEmpty())
             }
             fun close() { picker = null; restoreFocus = field }
             FilterPicker(field.title, options, selected, multi = field == DiscoverFilter.GENRES,
-                columns = if (field == DiscoverFilter.GENRES) 3 else if (field == DiscoverFilter.YEAR) 4 else 2,
+                columns = if (field == DiscoverFilter.GENRES) 3 else if (field == DiscoverFilter.YEAR || field == DiscoverFilter.YEAR_TO) 4 else 2,
                 onDismiss = ::close) { values ->
                 if (values == selected) { close(); return@FilterPicker }
                 pendingField = field
@@ -282,7 +295,8 @@ fun TvDiscoverScreen(
                     DiscoverFilter.CATALOG -> viewModel.selectCatalog(state.catalogs.firstOrNull { it.key == value })
                     DiscoverFilter.SORT -> viewModel.setSort(value)
                     DiscoverFilter.GENRES -> viewModel.setGenres(values.mapNotNull { it.toIntOrNull() }.toSet())
-                    DiscoverFilter.YEAR -> if (value.toIntOrNull() != state.year) viewModel.setYear(value.toIntOrNull())
+                    DiscoverFilter.YEAR -> if (value.toIntOrNull() != state.yearFrom) viewModel.setYearFrom(value.toIntOrNull())
+                    DiscoverFilter.YEAR_TO -> if (value.toIntOrNull() != state.yearTo) viewModel.setYearTo(value.toIntOrNull())
                     DiscoverFilter.CERT -> if (value != state.cert) viewModel.setCert(value)
                     DiscoverFilter.RATING -> if (value.toFloatOrNull() != state.minRating) viewModel.setMinRating(value.toFloatOrNull())
                 }
