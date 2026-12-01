@@ -95,6 +95,9 @@ internal val SECURE_AT_REST = setOf(
     // Do aparelho.
     "tmdb_api_key", "omdb_api_key", "parental_pin_hash", "vpn_profiles_v1",
     "plugin_settings_v1", "sports_thesportsdb_key",
+    // Frente 4 (item 4.1, v1.52.0) — credenciais do provedor Usenet e da API
+    // do indexador Newznab (do usuário, nada embutido): cifradas em repouso.
+    "usenet_user", "usenet_pass", "newznab_apikey",
 )
 
 /** Preferências que são de cada perfil. O resto (addons, modo, chave TMDB, aberturas) é do aparelho. */
@@ -2636,6 +2639,40 @@ class PlatformPrefs @Inject constructor(
     var sportsDbApiKey: String
         get() = _sportsDbApiKey.value
         set(value) { val clean = value.trim(); secPutGlobal("sports_thesportsdb_key", clean); _sportsDbApiKey.value = clean }
+
+    // ── Frente 4 (item 4.1, v1.52.0) — Motor Usenet (NNTP) + Newznab ───────
+    // Tudo DO USUÁRIO (provedor + indexador), NADA embutido: sem cadastro, a
+    // Usenet continua só pelo TorBox, como antes. Credenciais (usuário/senha
+    // do provedor e API key do indexador) cifradas em repouso como as demais
+    // chaves; host/porta/SSL/base/UA são config do aparelho (GLOBAL_KEYS do
+    // backup). Os segredos viajam só com o toggle de segredos ligado
+    // (SECRET_GLOBAL_KEYS do AotvBackup — mesmo precedente do OMDb/MDBList).
+    var usenetHost: String
+        get() = prefs.getString("usenet_host", "")?.trim().orEmpty()
+        set(value) { prefs.edit().putString("usenet_host", value.trim()).apply() }
+    var usenetPort: Int
+        get() = prefs.getInt("usenet_port", 563)
+        set(value) { prefs.edit().putInt("usenet_port", value.coerceIn(1, 65535)).apply() }
+    var usenetSsl: Boolean
+        get() = prefs.getBoolean("usenet_ssl", true)
+        set(value) { prefs.edit().putBoolean("usenet_ssl", value).apply() }
+    var usenetUser: String
+        get() = secGetGlobal("usenet_user")
+        set(value) { secPutGlobal("usenet_user", value.trim()) }
+    var usenetPass: String
+        get() = secGetGlobal("usenet_pass")
+        set(value) { secPutGlobal("usenet_pass", value.trim()) }
+    var newznabBase: String
+        get() = prefs.getString("newznab_base", "")?.trim().orEmpty()
+        set(value) { prefs.edit().putString("newznab_base", value.trim().trimEnd('/')).apply() }
+    var newznabApiKey: String
+        get() = secGetGlobal("newznab_apikey")
+        set(value) { secPutGlobal("newznab_apikey", value.trim()) }
+    /** User agent do cliente NNTP/Newznab — editável, como o JOTV 1.0.28 pede. */
+    var usenetUserAgent: String
+        get() = prefs.getString("usenet_ua", "")?.trim().takeUnless { it.isNullOrBlank() }
+            ?: "AOTV/${com.aotv.app.BuildConfig.VERSION_NAME} (Android)"
+        set(value) { prefs.edit().putString("usenet_ua", value.trim()).apply() }
 
     // Lote 24 (v1.34.0), item 3 — Último código de setup de addons gerado
     // (global, do aparelho). O código em si não tem segredo: é só a lista de

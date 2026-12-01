@@ -597,9 +597,13 @@ class MovieDetailViewModel @Inject constructor(
                 // update apagaria as fontes do outro.
                 val plugins = if (tmdbId > 0) pluginService.enabledPlugins("movie") else emptyList()
                 val pluginSlots = arrayOfNulls<List<com.aotv.app.data.remote.StremioStream>>(plugins.size)
-                fun mergedSources() = (slots.filterNotNull() + pluginSlots.filterNotNull())
+                // Frente 4 (item 4.1, v1.52.0): slot da Usenet — release do
+                // indexador DO USUÁRIO (provedor NNTP + Newznab em Configurações;
+                // sem cadastro, o slot fica vazio e nada muda).
+                val usenetSlot = arrayOfNulls<List<com.aotv.app.data.remote.StremioStream>>(1)
+                fun mergedSources() = (slots.filterNotNull() + pluginSlots.filterNotNull() + usenetSlot.filterNotNull())
                     .flatMap { g -> g.sortedByDescending { it.qualityRank } }
-                fun sourcesPending() = slots.any { it == null } || pluginSlots.any { it == null }
+                fun sourcesPending() = slots.any { it == null } || pluginSlots.any { it == null } || usenetSlot[0] == null
                 if (addons.isNotEmpty() && (tmdbId > 0 || stremioId.isNotBlank())) {
                     // PROGRESSIVO por addon: cada um aparece assim que chega, na ORDEM dos addons
                     // (FrostStream 1º). Addon morto/lento preenche seu slot vazio no timeout, mas
@@ -641,6 +645,26 @@ class MovieDetailViewModel @Inject constructor(
                             }
                             verify(s)
                         }
+                    }
+                }
+
+                // Frente 4 (item 4.1, v1.52.0): fonte da Usenet entra na folha
+                // (busca Newznab; sem cadastro devolve vazio na hora).
+                srcJobs += launch {
+                    if (!com.aotv.app.data.usenet.UsenetService.configured(prefs)) {
+                        usenetSlot[0] = emptyList(); return@launch
+                    }
+                    _uiState.update { it.copy(stremioLoading = true) }
+                    usenetSlot[0] = com.aotv.app.data.usenet.UsenetService.sourcesFor(
+                        prefs, stubItem?.title.orEmpty(),
+                        resolvedEmbedId.takeIf { it.startsWith("tt") }.orEmpty(),
+                    )
+                    val merged = withContext(Dispatchers.Default) { prefs.sortStreams(mergedSources()) }
+                    updateStreamsDebounced { st ->
+                        st.copy(
+                            stremioStreams = dropUncached(merged, st),
+                            stremioLoading = sourcesPending(),
+                        )
                     }
                 }
 
@@ -1322,12 +1346,16 @@ class MovieDetailViewModel @Inject constructor(
             episodePluginJobRunning = BooleanArray(plugins.size)
         }
         val pluginSlots = episodePluginCacheSlots
-        val canSearch = ((imdb.isNotBlank() || seriesTmdb > 0) && addons.isNotEmpty()) || plugins.isNotEmpty()
+        // Frente 4 (item 4.1, v1.52.0): Usenet entra na folha do episódio mesmo
+        // sem addon/plugin — é fonte independente (provedor + indexador do usuário).
+        val usenetOn = com.aotv.app.data.usenet.UsenetService.configured(prefs)
+        val canSearch = ((imdb.isNotBlank() || seriesTmdb > 0) && addons.isNotEmpty()) || plugins.isNotEmpty() || usenetOn
         if (canSearch) {
             val slots = arrayOfNulls<List<com.aotv.app.data.remote.StremioStream>>(addons.size)
-            fun mergedEpisodeSources() = (slots.filterNotNull() + pluginSlots.filterNotNull())
+            val usenetSlot = arrayOfNulls<List<com.aotv.app.data.remote.StremioStream>>(1)
+            fun mergedEpisodeSources() = (slots.filterNotNull() + pluginSlots.filterNotNull() + usenetSlot.filterNotNull())
                 .flatMap { g -> g.sortedByDescending { it.qualityRank } }
-            fun episodePending() = slots.any { it == null } || pluginSlots.any { it == null }
+            fun episodePending() = slots.any { it == null } || pluginSlots.any { it == null } || usenetSlot[0] == null
             fun pluginDone() = pluginSlots.count { it != null }
             fun maybeRememberPoster() {
                 if (slots.none { it == null } && pluginSlots.none { it == null }) {
@@ -1388,6 +1416,24 @@ class MovieDetailViewModel @Inject constructor(
                     } finally {
                         episodePluginJobRunning[idx] = false
                     }
+                }
+            }
+            // Frente 4 (item 4.1, v1.52.0): release da Usenet (indexador do
+            // usuário) entra na folha do episódio como fonte `nntp://nzb/…`.
+            viewModelScope.launch {
+                usenetSlot[0] = com.aotv.app.data.usenet.UsenetService.sourcesFor(
+                    prefs, stubItem?.title.orEmpty(), imdb, season, episode,
+                )
+                if (_uiState.value.selectedEpisode != (season to episode)) return@launch
+                val merged = withContext(Dispatchers.Default) { prefs.sortStreams(mergedEpisodeSources()) }
+                updateStreamsDebounced { st ->
+                    if (st.selectedEpisode != (season to episode)) st
+                    else st.copy(
+                        episodeStremioStreams = dropUncached(merged, st),
+                        episodeStremioLoading = episodePending(),
+                        episodePluginDone = pluginDone(),
+                        episodePluginTotal = plugins.size,
+                    )
                 }
             }
         } else {

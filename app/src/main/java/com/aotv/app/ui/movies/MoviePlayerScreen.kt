@@ -246,7 +246,13 @@ private fun mediaItemFor(context: android.content.Context, url: String): MediaIt
     // splitKodiStreamHeaders): a URI p/ o ExoPlayer tem que ser
     // limpa; os headers vão p/ a factory (ver o call site).
     val (clean, _) = splitKodiStreamHeaders(url)
-    val play = if (TorrentMagnet.isMagnet(clean)) Torrents.get(context).playUrl(clean) else clean
+    val play = when {
+        TorrentMagnet.isMagnet(clean) -> Torrents.get(context).playUrl(clean)
+        // Frente 4 (item 4.1, v1.52.0): fonte da Usenet vira HTTP local com Range
+        // (o motor baixa os artigos NNTP e serve; ver UsenetStreamer).
+        clean.startsWith("nntp://nzb/") -> com.aotv.app.data.usenet.Usenet.get(context).playUrl(clean)
+        else -> clean
+    }
     val b = MediaItem.Builder().setUri(play)
     if (play.substringBefore('?').endsWith(".m3u8", ignoreCase = true)) b.setMimeType(MimeTypes.APPLICATION_M3U8)
     return b.build()
@@ -947,7 +953,7 @@ private fun PlayerSourceEffects(s: PlayerSession) = with(s) {
             // Fontes PRÉ-CARREGADAS no meio do episódio anterior (Lote 4 item 5):
             // sem rede nenhuma quando o cache da sessão ainda vale (15 min).
             val eps = episodeVm.cachedEpisodeSources(tmdbId, curSeason, episode)
-                ?: episodeVm.stremioEpisodeSources(tmdbId, curSeason, episode)
+                ?: episodeVm.stremioEpisodeSources(tmdbId, curSeason, episode, title = title)
             if (eps.isNotEmpty()) {
                 currentSources = eps
                 val matchIdx = eps.indexOfFirst { it.url == activeUrl }
@@ -1647,7 +1653,7 @@ private fun PlayerPlaybackEffects(s: PlayerSession) = with(s) {
         }
         episodeVm.cachedEpisodeSources(tmdbId, curSeason, curEpisode)?.let { merge(it); return@LaunchedEffect }
         runCatching {
-            episodeVm.stremioEpisodeSourcesProgressive(tmdbId, curSeason, curEpisode) { merge(it) }
+            episodeVm.stremioEpisodeSourcesProgressive(tmdbId, curSeason, curEpisode, title = title) { merge(it) }
         }
     }
 
@@ -1888,6 +1894,10 @@ private fun PlayerPlaybackEffects(s: PlayerSession) = with(s) {
         val u = streamUrl ?: return@LaunchedEffect
         if (isLocalPlayback || casting) return@LaunchedEffect
         if (TorrentMagnet.isMagnet(u) && playVia != "debrid") return@LaunchedEffect
+        // Frente 4 (item 4.1, v1.52.0): a Usenet baixa artigos na demanda — o
+        // começo pode demorar bem mais de 30 s em arquivo grande. O teto de
+        // 30 s ("conectou e não manda nada") não vale p/ ela.
+        if (u.startsWith("nntp://")) return@LaunchedEffect
         delay(30_000)
         if (streamUrl != u) return@LaunchedEffect
         if (!movieStarted || activeIsPlaying() || position > 1_000 || buffering) return@LaunchedEffect
@@ -5271,6 +5281,9 @@ class PlayerSession(
         com.aotv.app.data.kodi.KodiLocalProxy.stop()
         // Saiu do player, o aparelho para de baixar e de compartilhar o torrent.
         Torrents.ifStarted()?.let { e -> Thread { e.stopAll() }.start() }
+        // Frente 4 (item 4.1, v1.52.0): idem a Usenet — conexões NNTP fechadas
+        // e cache de segmentos liberado ao sair do player.
+        Thread { com.aotv.app.data.usenet.Usenet.stopAll() }.start()
     }
     // Salva o progresso ATUAL na hora (antes de trocar fonte/episódio e ao terminar) — evita
     // perder a posição do filme/série quando muda a fonte ou fecha.
@@ -5329,7 +5342,7 @@ class PlayerSession(
         scope.launch {
             // 1) Streams Stremio do novo episódio, TOCANDO NO PRIMEIRO ADDON QUE RESPONDER.
             var started = false
-            episodeVm.stremioEpisodeSourcesProgressive(tmdbId, season, target) { partial ->
+            episodeVm.stremioEpisodeSourcesProgressive(tmdbId, season, target, title = title) { partial ->
                 if (partial.isEmpty()) return@stremioEpisodeSourcesProgressive
                 if (!started) {
                     started = true

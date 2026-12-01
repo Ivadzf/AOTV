@@ -77,6 +77,7 @@ import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material.icons.filled.NewReleases
@@ -1981,6 +1982,87 @@ private fun StreamsPage(
                 }
             }
         }
+        // ── Frente 4 (item 4.1, v1.52.0) — Motor Usenet (NNTP) + Newznab ──────
+        // Provedor + indexador DO USUÁRIO, nada embutido: com os dois
+        // cadastrados, releases da Usenet entram na folha de fontes como
+        // `nntp://nzb/…` (motor local baixa os artigos e serve ao player).
+        val activity = androidx.compose.ui.platform.LocalContext.current
+        val usenetPrefs = androidx.compose.runtime.remember {
+            com.aotv.app.data.local.PlatformPrefs(activity.applicationContext)
+        }
+        var usenetHost by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(usenetPrefs.usenetHost) }
+        var usenetPort by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(usenetPrefs.usenetPort.toString()) }
+        var usenetSsl by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(usenetPrefs.usenetSsl) }
+        var usenetUser by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(usenetPrefs.usenetUser) }
+        var usenetPass by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(usenetPrefs.usenetPass) }
+        var usenetPassVisible by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+        var newznabBase by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(usenetPrefs.newznabBase) }
+        var newznabKey by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(usenetPrefs.newznabApiKey) }
+        var newznabKeyVisible by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+        var usenetUa by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(usenetPrefs.usenetUserAgent) }
+        val usenetReady = usenetHost.isNotBlank() && (usenetPort.toIntOrNull() ?: 0) > 0 &&
+            newznabBase.isNotBlank() && newznabKey.isNotBlank()
+
+        SettingsSection("Usenet (NNTP + Newznab)")
+        Text(
+            "Provedor Usenet e indexador Newznab são SEUS — nada vem embutido. Com os dois cadastrados, releases da Usenet aparecem na folha de fontes como fonte nntp (só arquivo único; RAR comprimido ou com senha não toca, como no JOTV).",
+            fontSize = 14.sp, color = TextSecondary, lineHeight = 20.sp,
+        )
+        Spacer(Modifier.height(8.dp))
+        SettingsCard {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                UsenetTextField("Host do provedor NNTP", usenetHost, { usenetHost = it }, "news.provedor.com")
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        UsenetTextField("Porta", usenetPort, { usenetPort = it.filter { c -> c.isDigit() }.take(5) }, "563")
+                    }
+                    com.aotv.app.ui.common.SettingsRow(
+                        icon = Icons.Default.Lock,
+                        title = "SSL",
+                        sub = if (usenetSsl) "Conexão cifrada (porta 563/SSL)" else "Conexão sem cifrar (porta 119)",
+                        trailing = { Switch(checked = usenetSsl, onCheckedChange = { usenetSsl = it }, modifier = Modifier.focusProperties { canFocus = false }) },
+                        onClick = { usenetSsl = !usenetSsl },
+                        grouped = true,
+                        modifier = Modifier.weight(1.4f),
+                    )
+                }
+                UsenetTextField("Usuário do provedor", usenetUser, { usenetUser = it }, "seu usuário")
+                UsenetTextField("Senha do provedor", usenetPass, { usenetPass = it }, "sua senha", secret = true, visible = usenetPassVisible, onToggleVisible = { usenetPassVisible = !usenetPassVisible })
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        SettingsCard {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                UsenetTextField("Base do indexador Newznab", newznabBase, { newznabBase = it }, "https://seu-indexador.com")
+                UsenetTextField("API key do indexador", newznabKey, { newznabKey = it }, "cole a chave aqui", secret = true, visible = newznabKeyVisible, onToggleVisible = { newznabKeyVisible = !newznabKeyVisible })
+                UsenetTextField("User agent (opcional)", usenetUa, { usenetUa = it }, "AOTV (padrão)")
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        com.aotv.app.ui.common.SettingsGroup {
+            com.aotv.app.ui.common.SettingsRow(
+                icon = Icons.Default.Save,
+                title = "Salvar cadastro Usenet",
+                sub = if (usenetReady) "Provedor e indexador preenchidos — fontes nntp entram na folha"
+                    else "Preencha host/porta e a base + chave do indexador para ativar",
+                onClick = {
+                    usenetPrefs.usenetHost = usenetHost.trim()
+                    usenetPrefs.usenetPort = usenetPort.toIntOrNull() ?: 563
+                    usenetPrefs.usenetSsl = usenetSsl
+                    usenetPrefs.usenetUser = usenetUser
+                    usenetPrefs.usenetPass = usenetPass
+                    usenetPrefs.newznabBase = newznabBase.trim()
+                    usenetPrefs.newznabApiKey = newznabKey
+                    usenetPrefs.usenetUserAgent = usenetUa
+                },
+                trailing = {
+                    if (usenetReady) Icon(Icons.Default.CheckCircle, null, tint = Ok, modifier = Modifier.size(20.dp))
+                },
+                grouped = true,
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        // ── Ranking de fontes (Lote 17, v1.27.0) ──
         // ── Ranking de fontes (Lote 17, v1.27.0) ────────────────────────
         // Score 0–100 com motivo, preset, estratégia, filtro de idioma e
         // ordem manual — o mesmo ranking do detalhe e da folha do player.
@@ -4312,6 +4394,57 @@ private fun <T> PrefRow(title: String, options: List<Pair<T, String>>, value: T,
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         options.forEach { (v, label) ->
             com.aotv.app.ui.common.FilterChipPill(label, v == value, onClick = { onPick(v) })
+        }
+    }
+}
+
+/**
+ * Campo de texto do cadastro Usenet (Frente 4, item 4.1, v1.52.0) — mesmo
+ * visual dos outros campos de chave (gate de TV, borda Accent, fundo Surface2).
+ * [secret] = senha/API key (com o olhinho p/ revelar).
+ */
+@Composable
+private fun UsenetTextField(
+    label: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    secret: Boolean = false,
+    visible: Boolean = true,
+    onToggleVisible: (() -> Unit)? = null,
+) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        com.aotv.app.ui.common.TvTextFieldGate(Modifier.weight(1f)) { gate ->
+            OutlinedTextField(
+                value = value,
+                onValueChange = onValueChange,
+                label = { Text(label) },
+                placeholder = { Text(placeholder, color = TextTertiary) },
+                visualTransformation = if (secret && !visible) PasswordVisualTransformation() else VisualTransformation.None,
+                keyboardOptions = KeyboardOptions(keyboardType = if (secret) KeyboardType.Password else KeyboardType.Text),
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                modifier = gate,
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = Accent,
+                    unfocusedBorderColor = Border,
+                    focusedContainerColor = Surface2,
+                    unfocusedContainerColor = Surface2,
+                    focusedTextColor = TextPrimary,
+                    unfocusedTextColor = TextPrimary,
+                    focusedLabelColor = Accent,
+                    unfocusedLabelColor = TextTertiary,
+                    cursorColor = Accent,
+                ),
+            )
+        }
+        if (secret && onToggleVisible != null) {
+            IconButton(onClick = onToggleVisible, enabled = value.isNotEmpty(), modifier = Modifier.size(48.dp)) {
+                Icon(
+                    if (visible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                    contentDescription = if (visible) "Ocultar" else "Mostrar",
+                )
+            }
         }
     }
 }

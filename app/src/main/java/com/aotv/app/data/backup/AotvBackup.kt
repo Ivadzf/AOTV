@@ -84,6 +84,10 @@ object AotvBackup {
         // do usuário): mesmo precedente do OMDb/MDBList, só com o toggle de
         // segredos ligado.
         "sports_thesportsdb_key",
+        // Frente 4 (item 4.1, v1.52.0) — credenciais do provedor Usenet e da
+        // API do indexador Newznab (do usuário): segredo, só com o toggle de
+        // segredos ligado (mesmo precedente do OMDb/MDBList).
+        "usenet_user", "usenet_pass", "newznab_apikey",
         // Lote 10 (v1.20.0) — Client ID OAuth do Google Drive (configurável,
         // vazio por padrão): mesmo precedente do client ID do Trakt.
         "drive_client_id",
@@ -107,6 +111,11 @@ object AotvBackup {
         // v1.17.0 — expiração do token do TheTVDB: só um timestamp, não é
         // segredo (o token em si está em SECRET_GLOBAL_KEYS).
         "tvdb_token_expiry",
+        // Frente 4 (item 4.1, v1.52.0) — config NÃO-secreta do motor Usenet:
+        // host/porta/SSL do provedor, base do indexador e user agent. As
+        // credenciais (usuário/senha/api key) são segredo — estão em
+        // SECRET_GLOBAL_KEYS acima.
+        "usenet_host", "usenet_port", "usenet_ssl", "newznab_base", "usenet_ua",
         // Lote 10 (v1.20.0) — sync do Google Drive: conta, id do arquivo e
         // datas do último sync (nada disso é segredo; o client ID está em
         // SECRET_GLOBAL_KEYS). Viajar no backup faz o outro aparelho achar

@@ -185,19 +185,30 @@ class EpisodePlayerViewModel @Inject constructor(
      * Streams Stremio (HTTP direto) do episódio, ordenados por qualidade (4K→720).
      * Vazio se não houver addon, imdb ou streams. Cada item vira um MoviePlayerSource.
      */
-    suspend fun stremioEpisodeSources(tmdbId: Int, season: Int, episode: Int): List<MoviePlayerSource> {
+    suspend fun stremioEpisodeSources(
+        tmdbId: Int,
+        season: Int,
+        episode: Int,
+        // Frente 4 (item 4.1, v1.52.0): título da série p/ a busca Newznab.
+        title: String = "",
+    ): List<MoviePlayerSource> {
         val addons = prefs.stremioAddonList()
-        if (addons.isEmpty()) return emptyList()
         // Sem IMDB ainda dá pra tentar: addon que indexa por TMDB responde a "tmdb:{id}".
         val imdb = resolveImdb(tmdbId).orEmpty()
-        if (imdb.isBlank() && tmdbId <= 0) return emptyList()
-        return runCatching { stremio.getStreamsFrom(addons, "series", imdb, season, episode, tmdbId) }
+        // Frente 4 (item 4.1, v1.52.0) — Usenet: release do indexador DO USUÁRIO
+        // entra como fonte `nntp://nzb/…` (sem cadastro, lista vazia e nada
+        // muda). Fonte independente: entra mesmo sem addon Stremio instalado.
+        val usenet = com.aotv.app.data.usenet.UsenetService.sourcesFor(prefs, title, imdb, season, episode)
+            .map { MoviePlayerSource(it.label, it.url, addon = it.addon, stream = it) }
+        if (addons.isEmpty() || (imdb.isBlank() && tmdbId <= 0)) return usenet
+        val addonSources = runCatching { stremio.getStreamsFrom(addons, "series", imdb, season, episode, tmdbId) }
             .getOrDefault(emptyList())
             // getStreamsFrom já devolve na ordem dos addons; só ordena por qualidade DENTRO
             // de cada addon, pra prioridade do gerenciador continuar valendo.
             .groupBy { it.addon }.values.flatMap { g -> g.sortedByDescending { it.qualityRank } }
             .let { prefs.sortStreams(it) }
             .map { MoviePlayerSource(it.label, it.url, addon = it.addon, stream = it) }
+        return (addonSources + usenet)
             // v1.45.0 (item 7): prioridade configurável do autoplay (addons +
             // qualidades) + boost da última fonte do título (7 dias).
             .let { applyAutoplayPriority(it, tmdbId) }
@@ -276,18 +287,31 @@ class EpisodePlayerViewModel @Inject constructor(
         tmdbId: Int,
         season: Int,
         episode: Int,
+        // Frente 4 (item 4.1, v1.52.0): título da série p/ a busca Newznab.
+        title: String = "",
         onPartial: (List<MoviePlayerSource>) -> Unit,
     ) {
         val addons = prefs.stremioAddonList()
-        if (addons.isEmpty()) { onPartial(emptyList()); return }
         val imdb = resolveImdb(tmdbId).orEmpty()
-        if (imdb.isBlank() && tmdbId <= 0) { onPartial(emptyList()); return }
+        // Frente 4 (item 4.1, v1.52.0) — Usenet: os releases entram no FIM da
+        // emissão (a busca não segura os addons; quando ela volta, entram na
+        // folha como `nntp://nzb/…`). Sem cadastro, lista vazia e nada muda.
+        val usenet = runCatching {
+            com.aotv.app.data.usenet.UsenetService.sourcesFor(prefs, title, imdb, season, episode)
+                .map { MoviePlayerSource(it.label, it.url, addon = it.addon, stream = it) }
+        }.getOrDefault(emptyList())
+        if (addons.isEmpty()) { onPartial(usenet); return }
+        if (imdb.isBlank() && tmdbId <= 0) { onPartial(usenet); return }
         var last: List<MoviePlayerSource> = emptyList()
         runCatching {
             stremio.streamsProgressive(addons, "series", imdb, season, episode, tmdbId) { partial ->
                 last = prefs.sortStreams(partial).map { MoviePlayerSource(it.label, it.url, addon = it.addon, stream = it) }
                 onPartial(last)
             }
+        }
+        if (usenet.isNotEmpty()) {
+            last = last + usenet
+            onPartial(last)
         }
         if (last.isNotEmpty()) epCache[key(tmdbId, season, episode)] = CachedEp(System.currentTimeMillis(), last)
     }
