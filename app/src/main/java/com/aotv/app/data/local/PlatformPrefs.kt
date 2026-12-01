@@ -94,7 +94,7 @@ internal val SECURE_AT_REST = setOf(
     "discord_v1", "jellyfin_v1", "emby_v1", "tvdb_api_key", "tvdb_auth_token",
     // Do aparelho.
     "tmdb_api_key", "omdb_api_key", "parental_pin_hash", "vpn_profiles_v1",
-    "plugin_settings_v1",
+    "plugin_settings_v1", "sports_thesportsdb_key",
 )
 
 /** Preferências que são de cada perfil. O resto (addons, modo, chave TMDB, aberturas) é do aparelho. */
@@ -225,6 +225,11 @@ internal val SCOPED_KEYS = listOf(
     "live_hidden_channels_v1", "live_channel_order_v1",
     "live_channel_names_v1", "live_channel_groups_v1", "live_channel_numbers_v1",
     "live_epg_assign_v1", "live_epg_shift_v1", "live_epg_shift_min_v1", "live_channel_logos_v1",
+    // Frente 2 (item 2.4, v1.52.0) — memória automática do canal por
+    // competição/rede na aba de Esportes ("sports_channel_memory_v1", mapa
+    // JSON por perfil — o último canal escolhido num jogo da liga/rede volta
+    // a aparecer primeiro na folha do jogo seguinte).
+    "sports_channel_memory_v1",
     // Lote 11 (v1.21.0) — PIN parental por grupo (Frente 2): grupos de canais
     // trancados com PIN (lista de nomes de grupo, por perfil). O PIN em si é
     // o PIN dos pais do aparelho ("parental_pin_hash", segredo global — ver
@@ -1964,6 +1969,38 @@ class PlatformPrefs @Inject constructor(
         sportsChannelFixes = sportsChannelFixes - mapKey
     }
 
+    // Frente 2 (item 2.4, v1.52.0) — memória automática do canal por
+    // competição/rede: o usuário que toca um jogo da liga X no canal Y vê o
+    // canal Y primeiro na folha do PRÓXIMO jogo da liga X (e da rede que
+    // casou). Diferente do FixChannel manual (sports_fix_channel_v1): este é
+    // automático e NUNCA sobrescreve a escolha explícita do usuário — o
+    // FixChannel continua vencendo na resolução. Mapa JSON chave
+    // ("comp:<idLiga>" / "net:<rede>") → {c: canal, n: nome, t: quando},
+    // no mesmo padrão do FixChannel; no máximo 64 (os mais recentes). Por
+    // perfil (SCOPED_KEYS). Sem fluxo: só a folha do jogo lê e grava.
+    var sportsChannelMemory: Map<String, Pair<String, Long>>
+        get() = runCatching {
+            val o = org.json.JSONObject(prefs.getString(sk("sports_channel_memory_v1"), null) ?: "{}")
+            o.keys().asSequence().mapNotNull { k ->
+                val v = o.optJSONObject(k) ?: return@mapNotNull null
+                val channelId = v.optString("c")
+                if (channelId.isBlank()) null else k to (channelId to v.optLong("t", 0L))
+            }.toMap()
+        }.getOrDefault(emptyMap())
+        set(value) {
+            val o = org.json.JSONObject()
+            value.entries.sortedByDescending { it.value.second }.take(64).forEach { (k, pair) ->
+                o.put(k, org.json.JSONObject().put("c", pair.first).put("t", pair.second))
+            }
+            prefs.edit().putString(sk("sports_channel_memory_v1"), o.toString()).apply()
+        }
+
+    /** Lembra o canal usado num jogo da competição/rede (chamado ao tocar). */
+    fun rememberSportsChannel(key: String, channelId: String, at: Long = System.currentTimeMillis()) {
+        if (key.isBlank() || channelId.isBlank()) return
+        sportsChannelMemory = sportsChannelMemory + (key to (channelId to at))
+    }
+
     // ── Lote 15 — Aba de Esportes (v1.25.0, Bloco 1) ─────────────────────
     // Ligas ligadas no seletor da aba ("sports_tab_leagues_v1", lista de ids
     // de SPORTS_LEAGUES): null (chave ausente) = TODAS ligadas; lista vazia
@@ -2573,6 +2610,18 @@ class PlatformPrefs @Inject constructor(
     var omdbApiKey: String
         get() = _omdbApiKey.value
         set(value) { val clean = value.trim(); secPutGlobal("omdb_api_key", clean); _omdbApiKey.value = clean }
+
+    // Frente 2 (item 2.2, v1.52.0) — chave PREMIUM da TheSportsDB, DO USUÁRIO
+    // (global, do aparelho — igual à do OMDb/TheTVDB). Nada é embutido no app:
+    // sem a chave, a fonte `eventsday`/`eventstv` fica desligada e a aba
+    // Esportes se comporta exatamente como antes. Segredo: cifrado em repouso
+    // (SECURE_AT_REST) e só viaja no backup com o toggle de segredos ligado
+    // (SECRET_GLOBAL_KEYS).
+    private val _sportsDbApiKey = MutableStateFlow(secGetGlobal("sports_thesportsdb_key"))
+    val sportsDbApiKeyFlow: StateFlow<String> = _sportsDbApiKey.asStateFlow()
+    var sportsDbApiKey: String
+        get() = _sportsDbApiKey.value
+        set(value) { val clean = value.trim(); secPutGlobal("sports_thesportsdb_key", clean); _sportsDbApiKey.value = clean }
 
     // Lote 24 (v1.34.0), item 3 — Último código de setup de addons gerado
     // (global, do aparelho). O código em si não tem segredo: é só a lista de

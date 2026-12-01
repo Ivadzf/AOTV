@@ -951,6 +951,49 @@ class LiveTvRepository @Inject constructor(
     fun lastEpgAtMs(): Long = lastEpgAt
 
     /**
+     * Frente 2 (item 2.3, v1.52.0): títulos do guia de UM canal numa janela
+     * (±3 h do jogo) — usado p/ os candidatos "confirmados" da folha do
+     * jogo (o EPG do canal no horário da partida menciona os 2 times).
+     * Consulta direta no índice SQLite (Frente 1, item 1.5) — instantânea.
+     * Aplica o time shift do canal (o mesmo da exibição).
+     */
+    fun epgTitlesBetween(channelId: String, fromMs: Long, toMs: Long): List<String> {
+        if (channelId.isBlank()) return emptyList()
+        val shift = epgShiftMinutes(channelId) * 60_000L
+        return epgDb.window(channelId, fromMs - shift, toMs - shift).map { it.title }
+    }
+
+    /**
+     * Frente 2 (item 2.6, v1.52.0): eventos AO VIVO dos addons de esporte
+     * anexados a um jogo do guia por IDENTIDADE + janela de ±2 h — canais de
+     * addon (id "addon-tv:...") cujo nome contém os dois times normalizados
+     * (nome do addon-evento, ex. "Flamengo x Palmeiras"). Quando o addon
+     * traz programação derivada do meta ([epgForChannel]), o casamento ainda
+     * exige que um programa dele intercepte a janela do jogo (identidade +
+     * horário); sem programação, o nome casado basta (o toque resolve o
+     * stream no addon na hora). Vira candidato "fonte de addon" na folha do
+     * jogo — nunca fonte embutida, só o que o usuário instalou.
+     */
+    fun sportsAddonChannels(homeTeam: String, awayTeam: String, gameStartMs: Long): List<LiveChannel> {
+        val home = com.aotv.app.data.sports.normalizeSportsName(homeTeam)
+        val away = com.aotv.app.data.sports.normalizeSportsName(awayTeam)
+        if (home.isBlank() || away.isBlank()) return emptyList()
+        val addons = _state.value.channels.filter { com.aotv.app.data.remote.AddonTvCatalogs.isAddonTvChannelId(it.id) }
+        if (addons.isEmpty()) return emptyList()
+        val from = gameStartMs - 2L * 3_600_000L
+        val to = gameStartMs + 2L * 3_600_000L
+        return addons.filter { c ->
+            val hay = com.aotv.app.data.sports.normalizeSportsName(c.name + " " + c.group)
+            if (home !in hay || away !in hay) return@filter false
+            val epg = epgForChannel(c.id)
+            // Sem programação no meta: o casamento de identidade vale sozinho.
+            if (epg.isEmpty()) return@filter true
+            // Com programação: um programa do addon tem de interceptar ±2 h.
+            epg.any { it.start < to && it.stop > from }
+        }.distinctBy { it.id }
+    }
+
+    /**
      * Guia instantâneo (Lote 12, v1.22.0): a grade abre na hora com o EPG
      * salvo em disco (o init já o carrega); aqui só atualiza em 2º plano
      * quando o app está aberto e passou o intervalo da pref — sem

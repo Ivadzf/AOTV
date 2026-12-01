@@ -1507,6 +1507,70 @@ private fun LayoutPage(
                 fontSize = 14.sp, color = TextSecondary, lineHeight = 20.sp, modifier = Modifier.padding(top = 8.dp),
             )
         }
+        // Frente 2 (item 2.2, v1.52.0): chave premium da TheSportsDB — DO
+        // USUÁRIO, colada aqui (nada embutido no app). Com a chave, a aba
+        // Esportes ganha os jogos FORA das 85 ligas da ESPN e a grade de TV
+        // (eventstv) das partidas. Sem chave, nada muda. Pref vive no
+        // PlatformPrefs direto (padrão da chave do OMDb).
+        val tsdbCtx = LocalContext.current
+        val tsdbPrefs = remember(tsdbCtx) { com.aotv.app.data.local.PlatformPrefs(tsdbCtx) }
+        val tsdbKey by tsdbPrefs.sportsDbApiKeyFlow.collectAsStateWithLifecycle()
+        var tsdbDraft by remember(tsdbKey) { mutableStateOf(tsdbKey) }
+        var tsdbVisible by remember(tsdbKey) { mutableStateOf(false) }
+        SettingsCard {
+            Text(
+                if (tsdbKey.isBlank()) "Sem chave da TheSportsDB: os jogos fora das 85 ligas da ESPN não aparecem e a grade de TV das partidas fica desligada. A chave é sua (premium em thesportsdb.com — a gratuita não inclui a grade de TV) e fica só neste aparelho."
+                    else "Chave da TheSportsDB configurada. Jogos fora das ligas da ESPN entram na aba e as partidas ganham a grade de TV da fonte.",
+                fontSize = 14.sp, color = TextSecondary, lineHeight = 20.sp,
+            )
+            Spacer(Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                com.aotv.app.ui.common.TvTextFieldGate(Modifier.weight(1f)) { gate ->
+                    OutlinedTextField(
+                        value = tsdbDraft,
+                        onValueChange = { tsdbDraft = it },
+                        label = { Text("Sua chave da TheSportsDB") },
+                        placeholder = { Text("Cole sua chave aqui", color = TextTertiary) },
+                        visualTransformation = if (tsdbVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = gate,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = Accent,
+                            unfocusedBorderColor = Border,
+                            focusedContainerColor = Surface2,
+                            unfocusedContainerColor = Surface2,
+                            focusedTextColor = TextPrimary,
+                            unfocusedTextColor = TextPrimary,
+                            focusedLabelColor = Accent,
+                            unfocusedLabelColor = TextTertiary,
+                            cursorColor = Accent,
+                        ),
+                    )
+                }
+                IconButton(
+                    onClick = { tsdbVisible = !tsdbVisible }, enabled = tsdbDraft.isNotEmpty(),
+                    modifier = Modifier.size(48.dp),
+                ) {
+                    Icon(
+                        if (tsdbVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                        contentDescription = if (tsdbVisible) "Ocultar chave da TheSportsDB" else "Mostrar chave da TheSportsDB",
+                    )
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                com.aotv.app.ui.common.AotvButton(
+                    "Salvar chave", onClick = { tsdbPrefs.sportsDbApiKey = tsdbDraft },
+                    enabled = tsdbDraft.isNotBlank() && tsdbDraft.trim() != tsdbKey,
+                    compact = true, tone = com.aotv.app.ui.common.ButtonTone.PRIMARY,
+                )
+                if (tsdbKey.isNotBlank()) com.aotv.app.ui.common.AotvButton(
+                    "Remover chave", onClick = { tsdbPrefs.sportsDbApiKey = ""; tsdbDraft = ""; tsdbVisible = false },
+                    compact = true,
+                )
+            }
+        }
     }
 }
 

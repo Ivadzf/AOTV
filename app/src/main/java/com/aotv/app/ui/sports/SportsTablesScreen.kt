@@ -59,6 +59,7 @@ import com.aotv.app.data.live.LiveChannel
 import com.aotv.app.data.live.LiveTvRepository
 import com.aotv.app.data.local.PlatformPrefs
 import com.aotv.app.data.sports.ChannelFix
+import com.aotv.app.data.sports.EspnSportsApi
 import com.aotv.app.data.sports.EspnSportsRepository
 import com.aotv.app.data.sports.FormResult
 import com.aotv.app.data.sports.GameDetail
@@ -68,6 +69,7 @@ import com.aotv.app.data.sports.LeagueTable
 import com.aotv.app.data.sports.SPORTS_LEAGUES
 import com.aotv.app.data.sports.SportsLeague
 import com.aotv.app.data.sports.TableZone
+import com.aotv.app.data.sports.TheSportsDb
 import com.aotv.app.data.sports.fixScopeLabel
 import com.aotv.app.data.sports.leagueChannels
 import com.aotv.app.data.sports.networkPriority
@@ -80,11 +82,13 @@ import com.aotv.app.ui.theme.TextPrimary
 import com.aotv.app.ui.theme.TextSecondary
 import com.aotv.app.ui.theme.TextTertiary
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material.icons.filled.Search
@@ -100,6 +104,19 @@ import com.aotv.app.ui.theme.Border
 /** "dd/MM HH:mm" no fuso do aparelho. */
 private fun sportsDateTime(ms: Long): String =
     java.text.SimpleDateFormat("dd/MM HH:mm", java.util.Locale("pt", "BR")).format(java.util.Date(ms))
+
+/**
+ * Frente 2 (item 2.3, v1.52.0): um canal candidato a passar o jogo na folha
+ * do jogo. [confirmed] = o EPG do canal no horário da partida menciona os 2
+ * times (dado do guia do usuário — nunca chute); senão é "provável" (o nome
+ * do canal casa com uma emissora declarada da partida ou da liga).
+ */
+data class GameChannelCandidate(
+    val channel: LiveChannel,
+    val confirmed: Boolean,
+    /** O canal é o último usado num jogo desta liga/rede (memória, item 2.4). */
+    val fromMemory: Boolean = false,
+)
 
 /** "HH:mm" no fuso do aparelho. */
 private fun sportsHhmm(ms: Long): String =
@@ -244,6 +261,7 @@ class SportsTablesViewModel @Inject constructor(
 class SportsGameViewModel @Inject constructor(
     private val repo: EspnSportsRepository,
     private val liveRepo: LiveTvRepository,
+    private val tsdb: TheSportsDb,
     private val prefs: PlatformPrefs,
     savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
@@ -258,6 +276,13 @@ class SportsGameViewModel @Inject constructor(
         val error: String? = null,
         val channels: List<LiveChannel> = emptyList(),
         val fixes: Map<String, ChannelFix> = emptyMap(),
+        /**
+         * Frente 2 (item 2.3, v1.52.0): candidatos de canal do jogo aberto —
+         * confirmados (EPG menciona os 2 times) primeiro, depois prováveis
+         * (emissoras da partida/liga), com o último usado (memória) na frente.
+         */
+        val candidates: List<GameChannelCandidate> = emptyList(),
+        val candidatesLoading: Boolean = false,
     )
 
     private val _ui = MutableStateFlow(Ui())
@@ -323,6 +348,138 @@ class SportsGameViewModel @Inject constructor(
         // Lote v1.47.2 item 5: a emissora mais relevante vence (o networkKeywords
         // da liga já vem em ordem de prioridade) — não o 1º da playlist do usuário.
         return networkChannels(league).minByOrNull { networkPriority(league, it) }
+    }
+
+    // ── Frente 2 (itens 2.3 e 2.4, v1.52.0) — candidatos de canal do jogo ──
+
+    /** 1º canal do usuário que casa com um dos nomes (na ordem da fonte). */
+    private fun channelsMatchingNames(names: List<String>): LiveChannel? {
+        val channels = _ui.value.channels
+        for (name in names) {
+            val key = normalizeSportsName(name)
+            if (key.isBlank()) continue
+            channels.firstOrNull { c -> key in normalizeSportsName(c.name + " " + c.group) }
+                ?.let { return it }
+        }
+        return null
+    }
+
+    /**
+     * Todos os canais do usuário que casam com os nomes de emissora (p/ a
+     * lista completa de prováveis, não só o primeiro).
+     */
+    private fun channelsMatchingAll(names: List<String>): List<LiveChannel> {
+        val out = ArrayList<LiveChannel>()
+        val keys = names.map { normalizeSportsName(it) }.filter { it.isNotBlank() }
+        if (keys.isEmpty()) return out
+        for (c in _ui.value.channels) {
+            if (out.any { it.id == c.id }) continue
+            val hay = normalizeSportsName(c.name + " " + c.group)
+            if (keys.any { it in hay }) out += c
+        }
+        return out
+    }
+
+    /**
+     * Carrega os candidatos da folha do jogo (item 2.3):
+     * - CONFIRMADOS: o EPG do canal na janela da partida (±3 h) menciona os
+     *   2 times normalizados — dado do guia do usuário;
+     * - PROVÁVEIS: o nome casa com emissora declarada da partida (broadcasts
+     *   da ESPN, item 2.1; grade de TV da TheSportsDB, item 2.2) ou com a
+     *   lista de emissoras da liga;
+     * - MEMÓRIA (item 2.4): o último canal usado num jogo desta liga/rede
+     *   sobe para a frente da lista.
+     * Ordem final: memória → confirmados → prováveis (FixChannel manual
+     * continua vencendo na resolução automática — ele é escolha explícita).
+     */
+    fun loadGameCandidates(game: LeagueGame, league: SportsLeague) {
+        viewModelScope.launch {
+            _ui.update { it.copy(candidatesLoading = true) }
+            val list = withContext(Dispatchers.IO) { buildGameCandidates(game, league) }
+            _ui.update { it.copy(candidates = list, candidatesLoading = false) }
+        }
+    }
+
+    private suspend fun buildGameCandidates(game: LeagueGame, league: SportsLeague): List<GameChannelCandidate> {
+        val channels = _ui.value.channels
+        if (channels.isEmpty()) return emptyList()
+        // Prováveis: emissoras declaradas da partida + grade de TV da fonte + liga.
+        val names = ArrayList<String>()
+        names += game.broadcasts
+        // Grade de TV da TheSportsDB (item 2.2) — o cliente cacheia o dia;
+        // casar o jogo com um evento da fonte por time + janela de 3 h.
+        val key = prefs.sportsDbApiKey
+        if (key.isNotBlank()) {
+            runCatching {
+                val h = normalizeSportsName(game.homeTeam)
+                val a = normalizeSportsName(game.awayTeam)
+                val ymd = EspnSportsApi.ymd(game.dateMs)
+                val sport = tsdbSportOf(league.espnSport)
+                val ev = tsdb.eventsDay(key, sport, ymd).firstOrNull { e ->
+                    listOf(normalizeSportsName(e.homeTeam), normalizeSportsName(e.awayTeam)).sorted() ==
+                        listOf(h, a).sorted() && kotlin.math.abs(e.dateMs - game.dateMs) <= 3L * 60 * 60 * 1000
+                }
+                if (ev != null) names += tsdb.eventTv(key, ev.idEvent).map { it.channel }
+            }
+        }
+        names += league.networkKeywords
+        val probable = channelsMatchingAll(names)
+        // Frente 2 (item 2.6, v1.52.0): eventos ao vivo de addons de esporte
+        // anexados ao jogo por identidade + janela de ±2 h — candidatos
+        // adicionais ("fonte de addon") na folha.
+        val addonSources = liveRepo.sportsAddonChannels(game.homeTeam, game.awayTeam, game.dateMs)
+        // Confirmados: EPG do canal no horário do jogo contém os 2 times.
+        val from = game.dateMs - 3L * 60 * 60 * 1000
+        val to = game.dateMs + 3L * 60 * 60 * 1000
+        val home = normalizeSportsName(game.homeTeam)
+        val away = normalizeSportsName(game.awayTeam)
+        val confirmedIds = HashSet<String>()
+        if (home.isNotBlank() && away.isNotBlank()) {
+            for (c in channels) {
+                val titles = liveRepo.epgTitlesBetween(c.id, from, to).joinToString(" ")
+                if (titles.isEmpty()) continue
+                val hay = normalizeSportsName(titles)
+                if (home in hay && away in hay) confirmedIds += c.id
+            }
+        }
+        // Memória (item 2.4): último canal usado nesta liga (ou na rede que casou).
+        val memory = prefs.sportsChannelMemory
+        val netKey = matchedNetworkKeyword(league)?.let { "net:${normalizeSportsName(it)}" }
+        val memoryChannelId = memory["comp:${league.id}"]?.first
+            ?: netKey?.let { memory[it]?.first }
+        val out = ArrayList<GameChannelCandidate>()
+        val seen = HashSet<String>()
+        fun add(channel: LiveChannel, confirmed: Boolean, fromMemory: Boolean) {
+            if (channel.id in seen) return
+            seen += channel.id
+            out += GameChannelCandidate(channel, confirmed, fromMemory)
+        }
+        memoryChannelId?.let { id -> channels.firstOrNull { it.id == id }?.let { add(it, it.id in confirmedIds, true) } }
+        channels.filter { it.id in confirmedIds }.forEach { add(it, true, false) }
+        probable.forEach { add(it, false, false) }
+        addonSources.forEach { add(it, false, false) }
+        return out
+    }
+
+    /** Esporte da liga (ESPN) na nomenclatura da TheSportsDB. */
+    private fun tsdbSportOf(espnSport: String): String = when (espnSport) {
+        "football" -> "American Football"
+        "basketball" -> "Basketball"
+        "hockey" -> "Ice Hockey"
+        "baseball" -> "Baseball"
+        else -> "Soccer"
+    }
+
+    /**
+     * Lembra o canal usado num jogo desta competição/rede (item 2.4) —
+     * automático, sem sobrescrever o FixChannel manual (que vence na
+     * resolução automática).
+     */
+    fun rememberGameChannel(league: SportsLeague, channel: LiveChannel) {
+        prefs.rememberSportsChannel("comp:${league.id}", channel.id)
+        matchedNetworkKeyword(league)?.let { kw ->
+            prefs.rememberSportsChannel("net:${normalizeSportsName(kw)}", channel.id)
+        }
     }
 }
 
@@ -584,6 +741,48 @@ private fun NetworkChannelRow(channel: LiveChannel, onPlay: () -> Unit) {
     }
 }
 
+/**
+ * Frente 2 (item 2.3, v1.52.0): linha de canal candidato da folha do jogo —
+ * igual à de rede, com selo de origem: "Confirmado" (o EPG do canal no
+ * horário do jogo menciona os 2 times), "Provável" (emissora declarada) ou
+ * "Usado da última vez" (memória, item 2.4).
+ */
+@Composable
+private fun CandidateChannelRow(candidate: GameChannelCandidate, onPlay: () -> Unit) {
+    val channel = candidate.channel
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(BackgroundCard2)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Box(Modifier.size(width = 48.dp, height = 34.dp), contentAlignment = Alignment.Center) {
+            if (channel.logo.isNotBlank()) AsyncImage(channel.logo, channel.name, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+            else Text(channel.name.take(2).uppercase(), color = TextSecondary, fontWeight = FontWeight.ExtraBold)
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(channel.name, color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (channel.group.isNotBlank()) Text(channel.group, color = TextTertiary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                when {
+                    candidate.fromMemory -> "Usado da última vez"
+                    candidate.confirmed -> "Confirmado pela guia"
+                    else -> "Provável"
+                },
+                color = when {
+                    candidate.fromMemory || candidate.confirmed -> Accent
+                    else -> TextTertiary
+                },
+                fontSize = 11.sp, fontWeight = FontWeight.Bold,
+            )
+        }
+        TextButton(onClick = onPlay) {
+            Icon(Icons.Default.PlayArrow, "Assistir", tint = Accent, modifier = Modifier.size(20.dp))
+            Text("Assistir", color = Accent, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
 /** Tabela: cabeçalho + linhas com zona colorida e últimos 5.
  * Lote 20 (v1.30.0): mais de um grupo (Libertadores) vira uma seção por
  * grupo, com o nome no cabeçalho; grupo único (o caso de todas as outras
@@ -767,6 +966,12 @@ fun SportsGameScreen(
         val detail = ui.detail ?: return@Column
         val game = detail.game
         val resolved = viewModel.resolveChannel(game, league)
+        // Frente 2 (item 2.3, v1.52.0): candidatos de canal do jogo (confirmados
+        // pelo EPG + prováveis pelas emissoras) — recarrega se os canais chegarem
+        // depois (playlists carregam em 2º plano).
+        LaunchedEffect(game.eventId, ui.channels.size) {
+            viewModel.loadGameCandidates(game, league)
+        }
         // Abas com dado (Lote 2, item 8): Overview sempre; as outras só quando
         // a fonte trouxe o dado — sem dado, sem aba.
         val table = ui.table
@@ -925,9 +1130,32 @@ fun SportsGameScreen(
             }
             // Lote 2 (v1.47.0, item 8): "Passa nos seus canais" — os canais
             // do usuário que passam esta liga (League Networks), p/ tocar
-            // direto. Sem canal, a seção some (o cartão de placar já avisa).
+            // direto. Frente 2 (item 2.3, v1.52.0): a folha mostra TODOS os
+            // candidatos (confirmados pelo EPG + prováveis pelas emissoras),
+            // com selo; sem candidato, cai p/ a lista de redes de sempre.
             val networkChannels = viewModel.networkChannels(league)
-            if (tab == GameTab.OVERVIEW && networkChannels.isNotEmpty()) {
+            val candidates = ui.candidates
+            val candidatesLoading = ui.candidatesLoading
+            if (tab == GameTab.OVERVIEW && (candidates.isNotEmpty() || candidatesLoading)) {
+                item(key = "watch-header") {
+                    com.aotv.app.ui.common.SectionHeader(title = "Canais do jogo", underline = true, compact = true)
+                }
+                if (candidatesLoading) {
+                    item(key = "watch-loading") {
+                        Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), horizontalArrangement = Arrangement.Center) {
+                            CircularProgressIndicator(color = Accent, strokeWidth = 2.dp, modifier = Modifier.size(20.dp))
+                        }
+                    }
+                }
+                items(candidates, key = { "cand:${it.channel.id}" }) { candidate ->
+                    CandidateChannelRow(candidate, onPlay = {
+                        // Item 2.4: lembra o canal usado nesta competição/rede —
+                        // o próximo jogo da liga abre com ele na frente.
+                        viewModel.rememberGameChannel(league, candidate.channel)
+                        onPlayChannel(candidate.channel.id)
+                    })
+                }
+            } else if (tab == GameTab.OVERVIEW && networkChannels.isNotEmpty()) {
                 item(key = "watch-header") {
                     com.aotv.app.ui.common.SectionHeader(title = "Passa nos seus canais", underline = true, compact = true)
                 }

@@ -80,6 +80,10 @@ object AotvBackup {
         // (omdb_api_key) e segredo do usuário: fora do backup por padrão,
         // no mesmo precedente da chave do MDBList.
         "omdb_api_key",
+        // Frente 2 (item 2.2, v1.52.0) — chave premium da TheSportsDB (global,
+        // do usuário): mesmo precedente do OMDb/MDBList, só com o toggle de
+        // segredos ligado.
+        "sports_thesportsdb_key",
         // Lote 10 (v1.20.0) — Client ID OAuth do Google Drive (configurável,
         // vazio por padrão): mesmo precedente do client ID do Trakt.
         "drive_client_id",
