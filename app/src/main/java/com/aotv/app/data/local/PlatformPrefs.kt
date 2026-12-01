@@ -327,7 +327,11 @@ internal val SCOPED_KEYS = listOf(
     "pref_continue_artwork_v1",
     // Lote 2 (v1.47.0) — busca por addon, addons visíveis no Ao vivo, estilo
     // da aba Ao vivo, intervalos de pulo e estilo das temporadas. Tudo por perfil.
+    // Redesign Lote 2 (v1.50.0): sports_style_v1 (estilo da aba Esportes) —
+    // mesma intenção da irmã live_style_v1: por perfil, viaja no backup/restore
+    // e é limpa ao apagar o perfil.
     "search_addon_ids_v1", "live_visible_addon_ids_v1", "live_style_v1",
+    "sports_style_v1",
     "pref_player_skip_back_secs", "pref_player_skip_fwd_secs",
     "pref_detail_season_style",
 )
