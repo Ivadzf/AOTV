@@ -414,8 +414,18 @@ private fun SettingsSection(text: String, anchor: String? = null) {
  * página Reprodução usa; o resto mantém o padrão opaco. */
 @Composable
 private fun SettingsCard(frosted: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
+    // Redesign Lote 3 (v1.51.0): itens flat (referência Arvio TV) — sem o
+    // cartão opaco; o conteúdo assenta direto no fundo da página, alinhado
+    // às fileiras. Com [frosted], o fundo continua vidro fosco (página
+    // Reprodução, toggle "Blur nos painéis").
     Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(frostedColor(frosted, BackgroundCard2)).padding(16.dp),
+        Modifier
+            .fillMaxWidth()
+            .then(
+                if (frosted) Modifier.clip(RoundedCornerShape(14.dp)).background(frostedColor(true, BackgroundCard2))
+                else Modifier
+            )
+            .padding(horizontal = if (frosted) 16.dp else 4.dp, vertical = if (frosted) 16.dp else 2.dp),
         content = content,
     )
 }

@@ -826,11 +826,17 @@ fun SettingsGroup(
     frosted: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    // Redesign Lote 3 (v1.51.0): itens flat (referência Arvio TV) — sem o
+    // cartão opaco; as linhas assentam direto no fundo da página, separadas
+    // pelas divisórias de cada SettingsRow(grouped). Com [frosted], o fundo
+    // continua vidro fosco (página Reprodução).
     Column(
         modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
-            .background(frostedColor(frosted, BackgroundCard2))
+            .then(
+                if (frosted) Modifier.clip(RoundedCornerShape(20.dp)).background(frostedColor(true, BackgroundCard2))
+                else Modifier
+            )
             .padding(vertical = 6.dp),
         content = content,
     )
@@ -839,7 +845,14 @@ fun SettingsGroup(
 /** Rótulo de grupo das configurações (.set-section). */
 @Composable
 fun SettingsSection(title: String, modifier: Modifier = Modifier) {
-    Eyebrow(title, modifier.padding(start = 4.dp, top = 22.dp, bottom = 8.dp))
+    // Redesign Lote 3 (v1.51.0): header de seção em CAIXA ALTA branco e um
+    // pouco maior (referência Arvio TV) — antes era o rótulo azul pequeno
+    // (.eyebrow, 11sp Accent).
+    Text(
+        title.uppercase(), modifier = modifier.padding(start = 4.dp, top = 22.dp, bottom = 8.dp),
+        color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold,
+        letterSpacing = 1.4.sp, fontFamily = Inter, maxLines = 1, overflow = TextOverflow.Ellipsis,
+    )
 }
 
 /** Cartão de resumo com degradê azulado (.set-summary e .store-detail). */
