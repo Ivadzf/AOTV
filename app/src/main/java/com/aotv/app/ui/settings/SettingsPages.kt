@@ -1479,6 +1479,24 @@ private fun LayoutPage(
                 fontSize = 14.sp, color = TextSecondary, lineHeight = 20.sp, modifier = Modifier.padding(top = 8.dp),
             )
         }
+        // Redesign Lote 2 (v1.50.0): estilo da aba Esportes — "novo" (PADRÃO:
+        // jogo em destaque no herói + jogos agrupados por liga, referência
+        // Arvio TV) ou "classico" (a lista plana de sempre). Pref vive no
+        // PlatformPrefs direto (padrão da página Integrações).
+        val sportsStyleCtx = LocalContext.current
+        val sportsStylePrefs = remember(sportsStyleCtx) { com.aotv.app.data.local.PlatformPrefs(sportsStyleCtx) }
+        val sportsStyle by sportsStylePrefs.sportsStyleFlow.collectAsStateWithLifecycle()
+        SettingsCard {
+            PrefRow(
+                "Estilo da aba Esportes",
+                listOf("novo" to "Novo (destaque + por liga)", "classico" to "Clássico AOTV"),
+                sportsStyle, { sportsStylePrefs.sportsStyle = it },
+            )
+            Text(
+                "Novo: o jogo em destaque no herói (ao vivo primeiro) e os demais agrupados por liga. Clássico AOTV: a lista plana de sempre com os cabeçalhos Ao vivo agora / Próximos / Encerrados.",
+                fontSize = 14.sp, color = TextSecondary, lineHeight = 20.sp, modifier = Modifier.padding(top = 8.dp),
+            )
+        }
     }
 }
 
@@ -2277,19 +2295,25 @@ private fun IntegracoesPage(
                 grouped = true,
             )
         }
-        // Lote 2 (v1.47.0, item 7): estilo da aba Ao vivo — Padrão AOTV
-        // (cartões por grupo + fileiras) ou BestCine (grade de canais com o
-        // programa atual + categorias no topo). Só vale no celular; na TV a
+        // Lote 2 (v1.47.0, item 7): estilo da aba Ao vivo. Redesign Lote 2
+        // (v1.50.0): "novo" (PADRÃO — destaque do programa atual + lista de
+        // canais, referência Arvio TV), "aotv" (o clássico de sempre) e
+        // "bestcine" (grade de canais com categorias no topo). Quem já tinha
+        // gravado "aotv" permanece no clássico. Só vale no celular; na TV a
         // aba segue o padrão AOTV.
         SettingsSection("Estilo da aba Ao vivo", anchor = SettingsAnchors.INTEGR_LIVE_STYLE)
         SettingsCard {
             PrefRow(
                 "Estilo da aba",
-                listOf("aotv" to "Padrão AOTV", "bestcine" to "BestCine"),
+                listOf(
+                    "novo" to "Novo (destaque + lista)",
+                    "aotv" to "Clássico AOTV",
+                    "bestcine" to "BestCine",
+                ),
                 liveStyle, { livePrefs.liveStyle = it },
             )
             Text(
-                "BestCine: grade de canais com o programa atual, a barra de progresso e os horários, e as categorias no topo. Padrão AOTV: cartões por grupo e fileiras de canais.",
+                "Novo: programa atual em destaque (logo, horários, progresso) e os canais em lista. Clássico AOTV: cartões por grupo e fileiras de canais. BestCine: grade de canais com o programa atual, a barra de progresso e os horários, e as categorias no topo.",
                 fontSize = 14.sp, color = TextSecondary, lineHeight = 20.sp, modifier = Modifier.padding(top = 8.dp),
             )
         }
