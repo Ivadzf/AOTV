@@ -125,6 +125,11 @@ fun LivePlayerScreen(
     var audioAppliedFor by remember { mutableStateOf<String?>(null) }
     // Lote 12 — Frente 2: gravar o programa atual (ou o de catch-up).
     var showRecordDialog by remember { mutableStateOf(false) }
+    // Frente 3 (item 3.1, v1.52.0): gravação manual SEM programa no guia —
+    // duração escolhida (title, start, stop calculados na escolha) e o
+    // MESMO diálogo/serviço do fluxo com programa (nada duplicado).
+    var showManualDuration by remember { mutableStateOf(false) }
+    var manualRec by remember { mutableStateOf<Triple<String, Long, Long>?>(null) }
     val recordStore = remember { RecordingStore(context) }
     val recordPrefs = remember { PlatformPrefs(context) }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -385,7 +390,34 @@ fun LivePlayerScreen(
     fun onRecordClick() {
         val c = channel ?: return
         if (recordTitle == null || recordStartMs <= 0L || recordStopMs <= recordStartMs) {
-            Toast.makeText(context, "Sem programa no guia para gravar agora", Toast.LENGTH_LONG).show()
+            // Frente 3 (item 3.1, v1.52.0): SEM programa no guia, o botão abre
+            // a gravação MANUAL em vez do toast — o usuário escolhe a duração
+            // (30 min/1 h/2 h/3 h) e o serviço existente grava o canal e para
+            // sozinho. Em catch-up continua o aviso (a gravação de catch-up
+            // precisa da janela do programa).
+            if (inCatchup) {
+                Toast.makeText(context, "Sem programa no guia para gravar agora", Toast.LENGTH_LONG).show()
+                return
+            }
+            // As mesmas salvaguardas do fluxo com programa (uma gravação por
+            // vez + espaço livre).
+            if (recordStore.list().any { it.status == ScheduledRecording.STATUS_RECORDING }) {
+                Toast.makeText(context, "Já há uma gravação em andamento", Toast.LENGTH_LONG).show()
+                return
+            }
+            val freeMb = runCatching {
+                android.os.StatFs(context.filesDir.path).availableBytes / (1024L * 1024L)
+            }.getOrDefault(0L)
+            val limitMb = recordPrefs.recordLowSpaceMb
+            if (limitMb > 0 && freeMb < limitMb) {
+                Toast.makeText(
+                    context,
+                    "Espaço livre abaixo de $limitMb MB ($freeMb MB livres) — libere espaço antes de gravar",
+                    Toast.LENGTH_LONG,
+                ).show()
+                return
+            }
+            showManualDuration = true
             return
         }
         // Uma gravação por vez (padrão do Lote 8): o serviço recusa a 2ª.
@@ -753,24 +785,76 @@ fun LivePlayerScreen(
             )
         }
 
+        // Frente 3 (item 3.1, v1.52.0): escolha da duração da gravação MANUAL
+        // (sem programa no guia). O título é canal + data/hora (nada
+        // inventado), começa agora e para sozinho após a duração.
+        if (showManualDuration && channel != null) {
+            val c = channel
+            AlertDialog(
+                onDismissRequest = { showManualDuration = false },
+                containerColor = com.aotv.app.ui.theme.BackgroundCard,
+                title = { Text("Gravar ${c.name}", color = TextPrimary, fontWeight = FontWeight.ExtraBold) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            "Sem programa no guia para este canal agora. A gravação começa já e para sozinha depois da duração escolhida.",
+                            color = TextSecondary, fontSize = 14.sp,
+                        )
+                        listOf(
+                            "30 minutos" to 30L,
+                            "1 hora" to 60L,
+                            "2 horas" to 120L,
+                            "3 horas" to 180L,
+                        ).forEach { (label, minutes) ->
+                            TextButton(
+                                onClick = {
+                                    val start = System.currentTimeMillis()
+                                    val title = "${c.name} — gravação manual " +
+                                        java.text.SimpleDateFormat("dd/MM HH:mm", java.util.Locale("pt", "BR")).format(java.util.Date(start))
+                                    manualRec = Triple(title, start, start + minutes * 60_000L)
+                                    showManualDuration = false
+                                    showRecordDialog = true
+                                },
+                            ) {
+                                Text(label, color = Accent, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                        Text(
+                            "Com o app fechado, a gravação só acontece com o app aberto — igual às outras gravações.",
+                            color = TextSecondary, fontSize = 13.sp,
+                        )
+                    }
+                },
+                confirmButton = {},
+                dismissButton = {
+                    TextButton(onClick = { showManualDuration = false }) { Text("Cancelar", color = TextSecondary) }
+                },
+            )
+        }
         // Lote 12 — Frente 2: diálogo de gravar (reuso do Lote 8). Em
         // catch-up, grava pela URL de catch-up (o ao vivo não tem o programa
         // passado); ao vivo, pelo canal. A janela é início−2min/fim+5min
         // (prefs do perfil); o programa atual já está na janela, então o
         // serviço começa na hora. Só com o app aberto — o diálogo avisa.
-        if (showRecordDialog && channel != null && recordTitle != null && recordStartMs > 0L && recordStopMs > recordStartMs) {
+        // Frente 3 (item 3.1, v1.52.0): com gravação manual escolhida, o MESMO
+        // diálogo abre com título/datas da gravação manual.
+        val effRecordTitle = manualRec?.first ?: recordTitle
+        val effRecordStart = manualRec?.second ?: recordStartMs
+        val effRecordStop = manualRec?.third ?: recordStopMs
+        if (showRecordDialog && channel != null && effRecordTitle != null && effRecordStart > 0L && effRecordStop > effRecordStart) {
             val c = channel
             RecordProgramDialog(
                 channelId = c.id,
                 channelName = c.name,
                 channelUrl = if (inCatchup) viewModel.getCatchupUrl(c, catchupStart, catchupStop) ?: c.url else c.url,
                 channelHeaders = c.headers,
-                programTitle = recordTitle,
-                startMs = recordStartMs,
-                stopMs = recordStopMs,
-                onDismiss = { showRecordDialog = false },
+                programTitle = effRecordTitle,
+                startMs = effRecordStart,
+                stopMs = effRecordStop,
+                onDismiss = { showRecordDialog = false; manualRec = null },
                 onScheduled = { rec ->
                     showRecordDialog = false
+                    manualRec = null
                     RecordingService.start(context, rec.id)
                     Toast.makeText(context, "Gravação iniciada: ${rec.programTitle}", Toast.LENGTH_LONG).show()
                 },

@@ -149,14 +149,19 @@ class RecordingStore @Inject constructor(
         if (set.add(key)) prefs.edit().putStringSet(KEY_NOTIFIED, set).apply()
     }
 
-    /** Nome do arquivo da gravação: "aotv-rec-<canal>-<aaaammdd-hhmm>.ts". */
-    fun fileNameFor(rec: ScheduledRecording): String {
+    /**
+     * Nome do arquivo da gravação: "aotv-rec-<canal>-<aaaammdd-hhmm>.ts".
+     * Frente 3 (item 3.3, v1.52.0): HLS em fMP4 salva como .mp4 — a extensão
+     * é decidida pelo serviço a partir da playlist ([ext]; default "ts").
+     */
+    fun fileNameFor(rec: ScheduledRecording, ext: String = "ts"): String {
         val clean = rec.channelName.lowercase()
             .map { c -> if (c.isLetterOrDigit()) c else '_' }
             .joinToString("").trim('_').take(24).ifBlank { "canal" }
         val date = java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale("pt", "BR"))
             .format(java.util.Date(rec.startMs))
-        return "aotv-rec-$clean-$date.ts"
+        val safeExt = if (ext.matches(Regex("[a-z0-9]{2,5}"))) ext else "ts"
+        return "aotv-rec-$clean-$date.$safeExt"
     }
 
     /**
