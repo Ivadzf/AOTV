@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -44,6 +46,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -74,6 +77,7 @@ import com.aotv.app.ui.theme.Background
 import com.aotv.app.ui.theme.BackgroundCard
 import com.aotv.app.ui.theme.BackgroundCard2
 import com.aotv.app.ui.theme.Border
+import com.aotv.app.ui.theme.LiveRed
 import com.aotv.app.ui.theme.TextPrimary
 import com.aotv.app.ui.theme.TextSecondary
 import com.aotv.app.ui.theme.TextTertiary
@@ -365,6 +369,16 @@ fun SportsTabScreen(
     val pad = com.aotv.app.ui.common.pagePadding()
     var showLeaguePicker by remember { mutableStateOf(false) }
     var fixTarget by remember { mutableStateOf<SportsFixTarget?>(null) }
+    // Redesign Lote 2 (v1.50.0): estilo da aba — "novo" (PADRÃO: jogo em
+    // destaque no herói, jogos agrupados por liga e selo AO VIVO vermelho,
+    // referência Arvio TV) ou "classico" (a lista plana de sempre).
+    val styleCtx = androidx.compose.ui.platform.LocalContext.current
+    val stylePrefs = remember(styleCtx) { PlatformPrefs(styleCtx) }
+    val sportsStyle by stylePrefs.sportsStyleFlow.collectAsStateWithLifecycle()
+    val newStyle = sportsStyle != "classico"
+    // Chip "Ao vivo agora" (só no estilo novo): estado local — mostra só os
+    // jogos ao vivo da Visão geral, sem seção nova na ViewModel.
+    var liveNowOnly by remember { mutableStateOf(false) }
     // `ui` é propriedade delegada (by): smart cast não funciona nela —
     // ler para vals locais antes dos testes (build #248).
     val gamesByLeague = ui.games
@@ -440,27 +454,37 @@ fun SportsTabScreen(
             val section = ui.section
             item(key = "chip-mine") {
                 com.aotv.app.ui.common.FilterChipPill(
-                    "Meus esportes", section == SportsTabViewModel.Section.MINE,
-                    { viewModel.selectSection(SportsTabViewModel.Section.MINE) },
+                    if (newStyle) "Seus times" else "Meus esportes",
+                    section == SportsTabViewModel.Section.MINE && !(newStyle && liveNowOnly),
+                    { liveNowOnly = false; viewModel.selectSection(SportsTabViewModel.Section.MINE) },
                 )
             }
             item(key = "chip-all") {
                 com.aotv.app.ui.common.FilterChipPill(
-                    "Todos os eventos", section == SportsTabViewModel.Section.ALL,
-                    { viewModel.selectSection(SportsTabViewModel.Section.ALL) },
+                    if (newStyle) "Visão geral" else "Todos os eventos",
+                    section == SportsTabViewModel.Section.ALL && !(newStyle && liveNowOnly),
+                    { liveNowOnly = false; viewModel.selectSection(SportsTabViewModel.Section.ALL) },
+                )
+            }
+            // Redesign Lote 2 (v1.50.0): só no estilo novo — a aba "Ao vivo
+            // agora" da referência Arvio (filtra p/ os jogos ao vivo).
+            if (newStyle) item(key = "chip-live-now") {
+                com.aotv.app.ui.common.FilterChipPill(
+                    "Ao vivo agora", liveNowOnly,
+                    { liveNowOnly = true; viewModel.selectSection(SportsTabViewModel.Section.ALL) },
                 )
             }
             item(key = "chip-search") {
                 com.aotv.app.ui.common.FilterChipPill(
                     "Buscar", section == SportsTabViewModel.Section.SEARCH,
-                    { viewModel.selectSection(SportsTabViewModel.Section.SEARCH) },
+                    { liveNowOnly = false; viewModel.selectSection(SportsTabViewModel.Section.SEARCH) },
                     icon = Icons.Default.Search,
                 )
             }
             item(key = "chip-following") {
                 com.aotv.app.ui.common.FilterChipPill(
                     "Seguindo", section == SportsTabViewModel.Section.FOLLOWING,
-                    { viewModel.selectSection(SportsTabViewModel.Section.FOLLOWING) },
+                    { liveNowOnly = false; viewModel.selectSection(SportsTabViewModel.Section.FOLLOWING) },
                 )
             }
             item(key = "chip-networks") {
@@ -552,23 +576,108 @@ fun SportsTabScreen(
                     onOpenFull = { ui.leagueFilter?.let { onOpenLeague(it) } },
                     pad = pad,
                 )
-                SportsTabGamesList(
-                    games = mineGames,
-                    loading = ui.loading,
-                    error = ui.error,
-                    emptyTitle = "Nada seguido ainda",
-                    emptyMessage = "Siga ligas ou times p/ ver só os seus jogos aqui — toque na estrela de um time ou siga uma liga.",
-                    emptyActionLabel = "Escolher ligas",
-                    onEmptyAction = { showLeaguePicker = true },
+                // Redesign Lote 2 (v1.50.0): estilo novo — herói do primeiro jogo
+                // (ao vivo primeiro) + a lista sem o jogo do herói.
+                if (newStyle) {
+                    val hero = mineGames.firstOrNull()
+                    if (hero != null) {
+                        SportsHeroCard(
+                            league = hero.first, game = hero.second,
+                            followedTeamsNorm = followedTeamsNorm, viewModel = viewModel,
+                            onOpenGame = onOpenGame, onPlayChannel = onPlayChannel,
+                            onFixChannel = { league, game -> fixTarget = SportsFixTarget(league, game) },
+                            pad = pad,
+                        )
+                        Spacer(Modifier.height(10.dp))
+                    }
+                    SportsTabGamesList(
+                        games = if (hero == null) mineGames else mineGames.drop(1),
+                        loading = ui.loading,
+                        error = ui.error,
+                        emptyTitle = "Nada seguido ainda",
+                        emptyMessage = "Siga ligas ou times p/ ver só os seus jogos aqui — toque na estrela de um time ou siga uma liga.",
+                        emptyActionLabel = "Escolher ligas",
+                        onEmptyAction = { showLeaguePicker = true },
+                        followedTeamsNorm = followedTeamsNorm,
+                        viewModel = viewModel,
+                        onOpenGame = onOpenGame,
+                        onPlayChannel = onPlayChannel,
+                        onFixChannel = { league, game -> fixTarget = SportsFixTarget(league, game) },
+                        pad = pad,
+                    )
+                } else {
+                    SportsTabGamesList(
+                        games = mineGames,
+                        loading = ui.loading,
+                        error = ui.error,
+                        emptyTitle = "Nada seguido ainda",
+                        emptyMessage = "Siga ligas ou times p/ ver só os seus jogos aqui — toque na estrela de um time ou siga uma liga.",
+                        emptyActionLabel = "Escolher ligas",
+                        onEmptyAction = { showLeaguePicker = true },
+                        followedTeamsNorm = followedTeamsNorm,
+                        viewModel = viewModel,
+                        onOpenGame = onOpenGame,
+                        onPlayChannel = onPlayChannel,
+                        onFixChannel = { league, game -> fixTarget = SportsFixTarget(league, game) },
+                        pad = pad,
+                    )
+                }
+            }
+            // Redesign Lote 2 (v1.50.0): estilo novo — herói do jogo em destaque
+            // (ao vivo primeiro) + "Ao vivo agora" (só os ao vivo) ou a lista
+            // agrupada POR LIGA; o clássico segue exatamente como era.
+            SportsTabViewModel.Section.ALL -> if (newStyle) Column(Modifier.fillMaxSize()) {
+                SportsTableSummaryCard(
+                    league = ui.leagueFilter?.let { id -> SPORTS_LEAGUES.firstOrNull { it.id == id } },
+                    table = ui.tableSummary,
+                    loading = ui.tableSummaryLoading,
                     followedTeamsNorm = followedTeamsNorm,
-                    viewModel = viewModel,
-                    onOpenGame = onOpenGame,
-                    onPlayChannel = onPlayChannel,
-                    onFixChannel = { league, game -> fixTarget = SportsFixTarget(league, game) },
+                    onOpenFull = { ui.leagueFilter?.let { onOpenLeague(it) } },
                     pad = pad,
                 )
-            }
-            SportsTabViewModel.Section.ALL -> Column(Modifier.fillMaxSize()) {
+                val visible = if (liveNowOnly) liveGames else liveGames + upcomingGames + finishedGames
+                val hero = visible.firstOrNull()
+                if (hero != null) {
+                    SportsHeroCard(
+                        league = hero.first, game = hero.second,
+                        followedTeamsNorm = followedTeamsNorm, viewModel = viewModel,
+                        onOpenGame = onOpenGame, onPlayChannel = onPlayChannel,
+                        onFixChannel = { league, game -> fixTarget = SportsFixTarget(league, game) },
+                        pad = pad,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                }
+                val rest = if (hero == null) visible else visible.drop(1)
+                if (liveNowOnly) {
+                    SportsTabGamesList(
+                        games = rest,
+                        loading = ui.loading,
+                        error = ui.error,
+                        emptyTitle = "Nenhum jogo ao vivo agora",
+                        emptyMessage = "Nenhum jogo ao vivo nas ligas ligadas neste momento.",
+                        emptyActionLabel = null,
+                        onEmptyAction = null,
+                        followedTeamsNorm = followedTeamsNorm,
+                        viewModel = viewModel,
+                        onOpenGame = onOpenGame,
+                        onPlayChannel = onPlayChannel,
+                        onFixChannel = { league, game -> fixTarget = SportsFixTarget(league, game) },
+                        pad = pad,
+                    )
+                } else {
+                    SportsLeagueGroupedList(
+                        games = rest,
+                        loading = ui.loading,
+                        error = ui.error,
+                        followedTeamsNorm = followedTeamsNorm,
+                        viewModel = viewModel,
+                        onOpenGame = onOpenGame,
+                        onPlayChannel = onPlayChannel,
+                        onFixChannel = { league, game -> fixTarget = SportsFixTarget(league, game) },
+                        pad = pad,
+                    )
+                }
+            } else Column(Modifier.fillMaxSize()) {
                 SportsTableSummaryCard(
                     league = ui.leagueFilter?.let { id -> SPORTS_LEAGUES.firstOrNull { it.id == id } },
                     table = ui.tableSummary,
@@ -733,6 +842,208 @@ private fun SportsTableSummaryCard(
     }
 }
 
+// Redesign Lote 2 (v1.50.0): herói do jogo em destaque (referência Arvio TV) —
+// gradiente nas cores dos dois times, selo AO VIVO vermelho, placar grande e
+// "Assistir" pelo canal resolvido. Só dados reais: enquanto não há placar
+// mostra a data/hora (nunca inventa score).
+@Composable
+private fun SportsHeroCard(
+    league: SportsLeague,
+    game: LeagueGame,
+    followedTeamsNorm: Set<String>,
+    viewModel: SportsTabViewModel,
+    onOpenGame: (String, String) -> Unit,
+    onPlayChannel: (String) -> Unit,
+    onFixChannel: (SportsLeague, LeagueGame) -> Unit,
+    pad: androidx.compose.ui.unit.Dp,
+) {
+    val resolved = viewModel.resolveChannel(game, league)
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = pad)
+            .clip(RoundedCornerShape(18.dp))
+            .background(
+                Brush.linearGradient(
+                    listOf(
+                        teamColorFor(game.homeTeam).copy(alpha = 0.55f),
+                        teamColorFor(game.awayTeam).copy(alpha = 0.35f),
+                        BackgroundCard2,
+                    ),
+                ),
+            )
+            .clickable { onOpenGame(league.id, game.eventId) }
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (game.isLive) {
+                Box(
+                    Modifier.clip(RoundedCornerShape(6.dp)).background(LiveRed)
+                        .padding(horizontal = 7.dp, vertical = 3.dp),
+                ) {
+                    Text(
+                        "AO VIVO", color = Color.White, fontSize = 10.sp,
+                        fontWeight = FontWeight.ExtraBold, letterSpacing = 0.5.sp,
+                    )
+                }
+            }
+            Text(
+                league.name, color = TextSecondary, fontSize = 13.sp, fontWeight = FontWeight.Bold,
+                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+            )
+            if (game.isLive && game.clock.isNotBlank()) {
+                Text(game.clock, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            HeroTeam(
+                team = game.homeTeam, logo = game.homeLogo, score = game.homeScore,
+                followed = normalizeSportsName(game.homeTeam) in followedTeamsNorm,
+                modifier = Modifier.weight(1f),
+                onToggleFollow = { viewModel.toggleFollowTeam(game.homeTeam) },
+            )
+            val scoreText = if (game.homeScore != null && game.awayScore != null) {
+                "${game.homeScore} — ${game.awayScore}"
+            } else {
+                sportsTabDateTime(game.dateMs)
+            }
+            Text(
+                scoreText, color = TextPrimary, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold,
+                textAlign = TextAlign.Center, modifier = Modifier.weight(1.2f),
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+            HeroTeam(
+                team = game.awayTeam, logo = game.awayLogo, score = game.awayScore,
+                followed = normalizeSportsName(game.awayTeam) in followedTeamsNorm,
+                modifier = Modifier.weight(1f),
+                onToggleFollow = { viewModel.toggleFollowTeam(game.awayTeam) },
+            )
+        }
+        if (resolved != null) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                com.aotv.app.ui.common.AotvButton(
+                    "Assistir: ${resolved.name}", { onPlayChannel(resolved.id) },
+                    icon = Icons.Default.PlayArrow, tone = com.aotv.app.ui.common.ButtonTone.PRIMARY, compact = true,
+                )
+                TextButton(onClick = { onOpenGame(league.id, game.eventId) }) {
+                    Text("Info do jogo ›", color = Accent, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                }
+                TextButton(onClick = { onFixChannel(league, game) }) {
+                    Text("Corrigir canal", color = TextSecondary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        } else {
+            TextButton(onClick = { onFixChannel(league, game) }) {
+                Text("Não está nos seus canais — corrigir canal", color = TextSecondary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+@Composable
+private fun HeroTeam(
+    team: String,
+    logo: String,
+    score: Int?,
+    followed: Boolean,
+    modifier: Modifier = Modifier,
+    onToggleFollow: () -> Unit,
+) {
+    Column(
+        modifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        if (logo.isNotBlank()) {
+            AsyncImage(logo, team, contentScale = ContentScale.Fit, modifier = Modifier.size(44.dp))
+        }
+        Text(
+            team, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold,
+            textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis,
+        )
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            IconButton(onClick = onToggleFollow, modifier = Modifier.size(28.dp)) {
+                Icon(
+                    if (followed) Icons.Default.Star else Icons.Default.StarBorder,
+                    contentDescription = if (followed) "Deixar de seguir $team" else "Seguir $team",
+                    tint = if (followed) Accent else TextTertiary,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            if (score != null) {
+                Text(score.toString(), color = TextPrimary, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold)
+            }
+        }
+    }
+}
+
+// Redesign Lote 2 (v1.50.0): lista agrupada POR LIGA (referência Arvio TV) —
+// um SectionHeader por liga com a contagem, cards do jogo logo abaixo. A
+// ordem das ligas preserva a 1ª aparição na lista (que já chega ordenada por
+// data: ao vivo → próximos → encerrados).
+@Composable
+private fun SportsLeagueGroupedList(
+    games: List<Pair<SportsLeague, LeagueGame>>,
+    loading: Boolean,
+    error: String?,
+    followedTeamsNorm: Set<String>,
+    viewModel: SportsTabViewModel,
+    onOpenGame: (String, String) -> Unit,
+    onPlayChannel: (String) -> Unit,
+    onFixChannel: (SportsLeague, LeagueGame) -> Unit,
+    pad: androidx.compose.ui.unit.Dp,
+) {
+    if (loading && games.isEmpty()) {
+        Row(Modifier.fillMaxWidth().padding(vertical = 24.dp), horizontalArrangement = Arrangement.Center) {
+            CircularProgressIndicator(color = Accent, strokeWidth = 2.dp, modifier = Modifier.size(28.dp))
+        }
+        return
+    }
+    if (games.isEmpty()) {
+        if (error != null) {
+            Text(
+                error, color = TextSecondary, fontSize = 14.sp,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = pad, vertical = 12.dp),
+            )
+        } else {
+            com.aotv.app.ui.common.AotvEmptyState(
+                Icons.Default.SportsSoccer, "Sem jogos neste dia",
+                "Nenhum jogo das ligas acompanhadas nesta data.",
+            )
+        }
+        return
+    }
+    val byLeague = remember(games) {
+        val out = LinkedHashMap<String, List<Pair<SportsLeague, LeagueGame>>>()
+        games.forEach { pair ->
+            out[pair.first.id] = (out[pair.first.id] ?: emptyList()) + pair
+        }
+        out.values.toList()
+    }
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = pad, end = pad, top = 4.dp, bottom = 96.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        byLeague.forEach { group ->
+            val league = group.first().first
+            item(key = "lg:${league.id}") {
+                com.aotv.app.ui.common.SectionHeader(
+                    title = "${league.name} (${group.size})",
+                    underline = true, compact = true,
+                )
+            }
+            items(group, key = { "game:${it.second.eventId}" }) { (groupLeague, game) ->
+                SportsTabGameCard(
+                    league = groupLeague, game = game, followedTeamsNorm = followedTeamsNorm,
+                    viewModel = viewModel, onOpenGame = onOpenGame,
+                    onPlayChannel = onPlayChannel, onFixChannel = onFixChannel,
+                    newStyle = true,
+                )
+            }
+        }
+    }
+}
+
 /**
  * Lista de jogos com cabeçalhos de seção: "Ao vivo agora" primeiro, depois
  * "Próximos jogos" e "Encerrados" por último. A lista chega já ordenada
@@ -816,6 +1127,9 @@ private fun SportsTabGameCard(
     onOpenGame: (String, String) -> Unit,
     onPlayChannel: (String) -> Unit,
     onFixChannel: (SportsLeague, LeagueGame) -> Unit,
+    // Redesign Lote 2 (v1.50.0): estilo novo (Arvio) — selo AO VIVO vermelho
+    // com texto branco + "Info do jogo" junto do Assistir.
+    newStyle: Boolean = false,
 ) {
     val resolved = viewModel.resolveChannel(game, league)
     Column(
@@ -841,10 +1155,15 @@ private fun SportsTabGameCard(
         ) {
             if (game.isLive) {
                 Box(
-                    Modifier.clip(RoundedCornerShape(6.dp)).background(Accent)
+                    Modifier.clip(RoundedCornerShape(6.dp))
+                        .background(if (newStyle) LiveRed else Accent)
                         .padding(horizontal = 6.dp, vertical = 2.dp),
                 ) {
-                    Text("AO VIVO", color = TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+                    Text(
+                        "AO VIVO",
+                        color = if (newStyle) Color.White else TextPrimary,
+                        fontSize = 11.sp, fontWeight = FontWeight.ExtraBold,
+                    )
                 }
             }
             Text(league.name, color = TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -887,6 +1206,11 @@ private fun SportsTabGameCard(
                     "Assistir: ${resolved.name}", { onPlayChannel(resolved.id) },
                     icon = Icons.Default.PlayArrow, tone = com.aotv.app.ui.common.ButtonTone.PRIMARY, compact = true,
                 )
+                if (newStyle) {
+                    TextButton(onClick = { onOpenGame(league.id, game.eventId) }) {
+                        Text("Info do jogo ›", color = Accent, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
                 TextButton(onClick = { onFixChannel(league, game) }) {
                     Text("Corrigir canal", color = TextSecondary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                 }

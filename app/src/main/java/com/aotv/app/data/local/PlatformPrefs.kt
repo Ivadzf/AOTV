@@ -974,16 +974,37 @@ class PlatformPrefs @Inject constructor(
             _liveVisibleAddonIds.value = value
         }
 
-    // Lote 2 item 7 (v1.47.0) — estilo da aba Ao vivo: "aotv" (chips no topo +
-    // grade de cards) ou "bestcine" (grade de canais + barra lateral de
-    // categorias + busca de programa no EPG + zapping por canal). Por perfil.
-    private val _liveStyle = MutableStateFlow(prefs.getString(sk("live_style_v1"), "aotv") ?: "aotv")
+    // Lote 2 item 7 (v1.47.0) — estilo da aba Ao vivo: "novo" (destaque do
+    // programa + lista de canais, referência Arvio TV), "aotv" (cartões por
+    // grupo + fileiras, o padrão antigo, agora alternativa) ou "bestcine"
+    // (grade de canais + barra lateral de categorias + busca de programa no
+    // EPG + zapping por canal). Redesign Lote 2 (v1.50.0): o padrão virou o
+    // estilo novo dos outros apps; o AOTV atual ficou como segunda opção.
+    // Por perfil. Perfis que já gravaram "aotv" continuam no estilo antigo.
+    private val _liveStyle = MutableStateFlow(prefs.getString(sk("live_style_v1"), "novo") ?: "novo")
     val liveStyleFlow: StateFlow<String> = _liveStyle.asStateFlow()
     var liveStyle: String
         get() = _liveStyle.value
         set(value) {
-            val clean = if (value == "bestcine") "bestcine" else "aotv"
+            val clean = when (value) {
+                "bestcine" -> "bestcine"
+                "aotv" -> "aotv"
+                else -> "novo"
+            }
             prefs.edit().putString(sk("live_style_v1"), clean).apply(); _liveStyle.value = clean
+        }
+
+    // Redesign Lote 2 (v1.50.0) — estilo da aba Esportes: "novo" (jogo em
+    // destaque no herói + jogos agrupados por liga + selo AO VIVO vermelho,
+    // referência Arvio TV) ou "classico" (lista plana de cards, o padrão
+    // antigo, agora alternativa). Por perfil.
+    private val _sportsStyle = MutableStateFlow(prefs.getString(sk("sports_style_v1"), "novo") ?: "novo")
+    val sportsStyleFlow: StateFlow<String> = _sportsStyle.asStateFlow()
+    var sportsStyle: String
+        get() = _sportsStyle.value
+        set(value) {
+            val clean = if (value == "classico") "classico" else "novo"
+            prefs.edit().putString(sk("sports_style_v1"), clean).apply(); _sportsStyle.value = clean
         }
 
     private val _liveHiddenChannels = MutableStateFlow(readStringList("live_hidden_channels_v1"))
@@ -4410,7 +4431,9 @@ class PlatformPrefs @Inject constructor(
         _liveMultiviewLayout.value = prefs.getInt(sk("live_multiview_layout"), 1).let { if (it == 2 || it == 4) it else 1 }
         // Lote 2 itens 2 e 7 (v1.47.0): addons visíveis e estilo da aba, por perfil.
         _liveVisibleAddonIds.value = readLiveVisibleAddonIds()
-        _liveStyle.value = prefs.getString(sk("live_style_v1"), "aotv") ?: "aotv"
+        _liveStyle.value = prefs.getString(sk("live_style_v1"), "novo") ?: "novo"
+        // Redesign Lote 2 (v1.50.0): estilo da aba Esportes, por perfil.
+        _sportsStyle.value = prefs.getString(sk("sports_style_v1"), "novo") ?: "novo"
         _liveHiddenChannels.value = readStringList("live_hidden_channels_v1")
         _liveChannelOrder.value = readStringList("live_channel_order_v1")
         // Lote 11 (v1.21.0): blur anti-spoiler + o esconder-spoilers do

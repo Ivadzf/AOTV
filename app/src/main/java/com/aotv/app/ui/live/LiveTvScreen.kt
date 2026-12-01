@@ -18,6 +18,7 @@ import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.LiveTv
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
@@ -30,6 +31,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -420,6 +423,22 @@ fun LiveTvScreen(
             Text(it, color = DangerText, fontSize = 13.sp, modifier = Modifier.padding(horizontal = pad, vertical = 4.dp))
         }
 
+        // Redesign Lote 2 (v1.50.0): estilo NOVO da aba (PADRÃO agora) —
+        // destaque do programa em exibição no topo + lista de canais abaixo
+        // (referência Arvio TV). Os chips de cima (Canais/Guia, filtros,
+        // fontes) continuam valendo: a lista já chega filtrada. Só no celular;
+        // na TV a aba segue o padrão AOTV (D-pad).
+        if (!guide && !isTv && liveStyle == "novo") {
+            ArvioLiveList(
+                rows = shownRows,
+                now = v.now,
+                showLogos = v.showLogos,
+                onPlay = { row -> playChannel(row.channel) },
+                onToggleFavorite = { row -> viewModel.toggleFavorite(row.channel.id) },
+            )
+            return@Column
+        }
+
         // Lote 2 item 7 (v1.47.0): estilo BestCine — grade de canais com o
         // programa atual + barra de progresso e categorias no topo (variante
         // celular da barra lateral; na TV segue o padrão AOTV). Vem antes do
@@ -567,6 +586,144 @@ private fun TvAddonPickerDialog(
         confirmButton = { TextButton(onClick = onDismiss) { Text("Pronto", color = Accent) } },
         dismissButton = { TextButton(onClick = onSelectAll) { Text("Mostrar todos", color = TextSecondary) } },
     )
+}
+
+/**
+ * Estilo NOVO da aba Ao vivo (Redesign Lote 2, v1.50.0 — referência Arvio TV):
+ * DESTAQUE no topo (o primeiro canal com programa em exibição — a ordem da
+ * lista já vem de favoritos/recentes) + lista de canais com logo, programa
+ * atual, barra de progresso e a seguir.
+ *
+ * Adaptação honesta ao AOTV: os apps de referência mostram a ARTE do programa
+ * no destaque; o AOTV não tem imagem por programa (só o EPG), então o destaque
+ * usa a logo do canal num painel em gradiente. Nada é inventado: sem guia, o
+ * destaque mostra o estado honesto ("Sem programação").
+ */
+@Composable
+private fun ColumnScope.ArvioLiveList(
+    rows: List<LiveRow>,
+    now: Long,
+    showLogos: Boolean,
+    onPlay: (LiveRow) -> Unit,
+    onToggleFavorite: (LiveRow) -> Unit,
+) {
+    val pad = com.aotv.app.ui.common.pagePadding()
+    val featured = remember(rows) {
+        rows.firstOrNull { it.now != null } ?: rows.firstOrNull()
+    }
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = pad, end = pad, top = 4.dp, bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (featured != null) {
+            item(key = "live-featured") {
+                ArvioLiveFeatured(
+                    row = featured,
+                    now = now,
+                    showLogos = showLogos,
+                    onPlay = { onPlay(featured) },
+                )
+            }
+        }
+        if (rows.isEmpty()) {
+            item {
+                Text("Nenhum canal aqui.", color = TextTertiary, fontSize = 14.sp)
+            }
+        }
+        items(rows, key = { it.channel.id }) { row ->
+            ChannelRow(
+                row, now,
+                onClick = { onPlay(row) },
+                onFavorite = { onToggleFavorite(row) },
+                showLogos = showLogos,
+            )
+        }
+    }
+}
+
+/** Destaque do estilo novo: canal + programa atual, selo AO VIVO vermelho, progresso e botão de play. */
+@Composable
+private fun ArvioLiveFeatured(
+    row: LiveRow,
+    now: Long,
+    showLogos: Boolean,
+    onPlay: () -> Unit,
+) {
+    val c = row.channel
+    val p = row.now
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(Brush.linearGradient(listOf(Accent.copy(alpha = 0.30f), BackgroundCard2)))
+            .clickable(onClick = onPlay)
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (p != null) {
+                Box(Modifier.clip(RoundedCornerShape(6.dp)).background(LiveRed).padding(horizontal = 7.dp, vertical = 3.dp)) {
+                    Text(
+                        "AO VIVO", color = Color.White, fontSize = 10.sp,
+                        fontWeight = FontWeight.ExtraBold, letterSpacing = 0.5.sp,
+                    )
+                }
+            }
+            Text(
+                c.name, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold,
+                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+            )
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(
+                Modifier.size(width = 96.dp, height = 64.dp).clip(RoundedCornerShape(12.dp)).background(Surface2),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (showLogos && c.logo.isNotBlank()) {
+                    AsyncImage(c.logo, c.name, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize().padding(6.dp))
+                } else {
+                    Icon(Icons.Default.LiveTv, c.name, tint = TextSecondary, modifier = Modifier.size(28.dp))
+                }
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    p?.title ?: "Sem programação", color = TextPrimary, fontSize = 17.sp,
+                    fontWeight = FontWeight.ExtraBold, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                )
+                if (p != null) {
+                    Text(
+                        "${hhmm(p.start)} – ${hhmm(p.stop)}",
+                        color = TextSecondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                    )
+                    LinearProgressIndicator(
+                        progress = { p.progress(now) },
+                        modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(999.dp)),
+                        color = Accent,
+                        trackColor = FillSubtle,
+                    )
+                }
+            }
+            Box(
+                Modifier.size(44.dp).clip(CircleShape).background(Accent),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Default.PlayArrow, "Assistir", tint = Color.White, modifier = Modifier.size(22.dp))
+            }
+        }
+        row.next?.let { nx ->
+            Text(
+                "A seguir ${hhmm(nx.start)} · ${nx.title}",
+                color = TextTertiary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
 }
 
 /**
