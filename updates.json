@@ -2,18 +2,32 @@
   "latest": {
     "assets": {
       "universal": {
-        "sha256": "d9e2d50ed31bafeb61e18ad4e9e12f9ce970a869e96e42cbed41a0b2c1d4fcaa",
-        "size": 88301883,
-        "url": "https://github.com/Ivadzf/AOTV/releases/download/v1.51.0/AOTV-v1.51.0.apk"
+        "sha256": "2dc23e4de4770faddcb36a996727d15553f2bac78e97dca8e48b574d87df9069",
+        "size": 88368543,
+        "url": "https://github.com/Ivadzf/AOTV/releases/download/v1.52.0/AOTV-v1.52.0.apk"
       }
     },
-    "changelog": "## v1.51.0 — Redesign: gradiente por confiança + herói sem linha + estilos novo/clássico + Configurações flat (PRs #8, #9 e #10)\n\n### Lote 1 — gradiente do detalhe por confiança + herói sem linha (PR #8, v1.49.0)\n- **Gradiente do Duna corrigido de verdade**: o teste de croma (`croma < 20` → neutro) foi movido p/ o topo da função, antes do retorno de matiz inválida — na 1.48.2 ele estava depois do retorno e nunca rodava quando a matiz falhava no corte de confiança. Agora o Duna fica neutro. O gradiente do detalhe virou um modelo de confiança (cor só com croma ≥ 24, brilho ≥ 18 e confiança ≥ 0,30, saturação ≤ 0,20).\n- **Herói sem linha**: a página do detalhe usa um gradiente cuja parada do meio cai exatamente na altura do herói, e o herói dissolve dentro das cores da página — substituindo a máscara que deixava a faixa escura no pé do herói.\n\n### Lote 2 — estilos novo + clássico em Esportes e TV ao vivo (PR #9, v1.50.0)\n- **Ao vivo novo**: destaque do programa em exibição (\"Sem programação\" quando não há guia — nada inventado) + lista com o `ChannelRow` de sempre. Só no celular, fora do guia.\n- **Esportes novo**: herói com gradiente nas cores dos dois times, selo AO VIVO vermelho, placar ou data/hora (nunca inventa score), \"Assistir\" via `resolveChannel`, jogos agrupados por liga e chip \"Ao vivo agora\".\n- **Clássicos preservados** nas duas abas — a escolha fica em Configurações, por perfil. O canal do jogo, o FixChannel, o EPG por meta e a gravação não mudam de comportamento.\n\n### Lote 3 — Configurações flat (PR #10, v1.51.0)\n- **Headers em caixa alta** (12sp ExtraBold) em todas as telas de configurações.\n- **Itens flat** na página Reprodução (com o blur desligado; com ele ligado, o vidro fosco é preservado). Nenhum item some, muda de destino ou perde toggle/ação.\n\n### Problemas conhecidos (não bloqueiam)\n- O flat alcança só a página Reprodução — as outras páginas de configurações não mudam.\n- O herói de \"Seus times\" é o jogo mais cedo por data, não necessariamente um jogo ao vivo.\n- O selo vermelho + \"Info do jogo\" só aparecem na lista agrupada de Esportes.\n- O canal do destaque do Ao vivo aparece duplicado na lista.\n- Sem a leitura do shade, a página do detalhe fica sólida até a leitura chegar (transitório breve).\n\n### Atenção — APK assinado\nQuem está na 1.48.1 atualiza normalmente (mesma chave). Quem vem de uma versão debug ou mais antiga precisa desinstalar e instalar do zero — o Android não aceita atualizar por cima com assinatura diferente. Os dados locais se perdem, salvo restore pelo backup do Drive.\n\n### Sobre a 1.48.2\nA 1.48.2 **não precisa mais ser publicada**: ela estava segurada esperando o fix do gradiente, e o fix corrigido está nesta 1.51.0 (PR #8). A 1.48.2 fica como build de teste e a 1.51.0 é a próxima release.\n\n### SHA-256 (conferido no artefato)\n- SHA-256 do APK: `d9e2d50ed31bafeb61e18ad4e9e12f9ce970a869e96e42cbed41a0b2c1d4fcaa`\n- Tamanho do APK: 88.301.883 bytes",
-    "published_at": "2026-12-01T17:40:37Z",
-    "tag": "v1.51.0",
-    "version": "1.51.0",
-    "versionCode": 97
+    "changelog": "v1.52.0 — EPG do painel, emissora por partida, gravação sem guia.\r\n\r\nFrente 1 — EPG do painel (PR #11)\r\n- Guia de onde antes não havia: o app agora deriva o `xmltv.php` do painel a partir das URLs de stream e chama o `get_short_epg` por canal\r\n- Casamento entre variantes: HD/FHD/SD do mesmo canal partilham o mesmo guia (identidade regional + alias); o fallback por nome não é mais suprimido quando o id casa.\r\n- Correção manual: picker com busca aproximada, passo de 30 min e opção \"Nenhum guia\" — que esconde o guia na mesma sessão.\r\n- Índice SQLite do guia, com janela de 48 h p/ trás.\r\n\r\nFrente 2 — Esportes: a emissora da partida, não da liga (PR #11)\r\n- Assistir\" usa a emissora da partida o botão principal da folha do jogo agora lê o `broadcasts[].media` da ESPN — num jogo da Serie A na DAZN, abre o canal DAZN, não a ESPN da prioridade da liga.\r\n- TheSportsDB como 2ª fonte (chave premium do usuário, que passa a valer sem reiniciar o app); lista de canais candidatos por jogo na folha; memória automática do canal por competição/rede + failover; fileira de redes por marca.\r\n\r\n Frente 3 — Gravação sem guia (PR #11)\r\n- **Gravar o canal agora por duração : 30 min, 1 h, 2 h ou 3 h, sem precisar de programa no guia. O fluxo com programa não muda. Gravação com AES-128 e `.mp4`.\r\n\r\nFrente 4 —\r\n- Usenet/NNTP próprio + indexador Newznab (chave do usuário, com URL-encode); isolamento por provedor com interrupção no timeout (o app não abandona mais o motor); selos \"Testada\" por fonte (tocou / não carregou); ícones de tipo de fonte; Visual das fontes\"com 3 modos; tipo da fonte + velocidade da conexão no player; erros com o motivo; validação estrita de endereço; \"Fontes só no player\"; Descobrir com intervalo de anos; AIOStreams com ordem do addon + nome interno; backup p/ Downloads nunca leva chaves.\r\n\r\n\r\n- SHA-256 do APK: `2dc23e4de4770faddcb36a996727d15553f2bac78e97dca8e48b574d",
+    "published_at": "2026-12-02T19:16:57Z",
+    "tag": "v1.52.0",
+    "version": "1.52.0",
+    "versionCode": 98
   },
   "versions": [
+    {
+      "assets": {
+        "universal": {
+          "sha256": "2dc23e4de4770faddcb36a996727d15553f2bac78e97dca8e48b574d87df9069",
+          "size": 88368543,
+          "url": "https://github.com/Ivadzf/AOTV/releases/download/v1.52.0/AOTV-v1.52.0.apk"
+        }
+      },
+      "changelog": "v1.52.0 — EPG do painel, emissora por partida, gravação sem guia.\r\n\r\nFrente 1 — EPG do painel (PR #11)\r\n- Guia de onde antes não havia: o app agora deriva o `xmltv.php` do painel a partir das URLs de stream e chama o `get_short_epg` por canal\r\n- Casamento entre variantes: HD/FHD/SD do mesmo canal partilham o mesmo guia (identidade regional + alias); o fallback por nome não é mais suprimido quando o id casa.\r\n- Correção manual: picker com busca aproximada, passo de 30 min e opção \"Nenhum guia\" — que esconde o guia na mesma sessão.\r\n- Índice SQLite do guia, com janela de 48 h p/ trás.\r\n\r\nFrente 2 — Esportes: a emissora da partida, não da liga (PR #11)\r\n- Assistir\" usa a emissora da partida o botão principal da folha do jogo agora lê o `broadcasts[].media` da ESPN — num jogo da Serie A na DAZN, abre o canal DAZN, não a ESPN da prioridade da liga.\r\n- TheSportsDB como 2ª fonte (chave premium do usuário, que passa a valer sem reiniciar o app); lista de canais candidatos por jogo na folha; memória automática do canal por competição/rede + failover; fileira de redes por marca.\r\n\r\n Frente 3 — Gravação sem guia (PR #11)\r\n- **Gravar o canal agora por duração : 30 min, 1 h, 2 h ou 3 h, sem precisar de programa no guia. O fluxo com programa não muda. Gravação com AES-128 e `.mp4`.\r\n\r\nFrente 4 —\r\n- Usenet/NNTP próprio + indexador Newznab (chave do usuário, com URL-encode); isolamento por provedor com interrupção no timeout (o app não abandona mais o motor); selos \"Testada\" por fonte (tocou / não carregou); ícones de tipo de fonte; Visual das fontes\"com 3 modos; tipo da fonte + velocidade da conexão no player; erros com o motivo; validação estrita de endereço; \"Fontes só no player\"; Descobrir com intervalo de anos; AIOStreams com ordem do addon + nome interno; backup p/ Downloads nunca leva chaves.\r\n\r\n\r\n- SHA-256 do APK: `2dc23e4de4770faddcb36a996727d15553f2bac78e97dca8e48b574d",
+      "published_at": "2026-12-02T19:16:57Z",
+      "tag": "v1.52.0",
+      "version": "1.52.0",
+      "versionCode": 98
+    },
     {
       "assets": {
         "universal": {
