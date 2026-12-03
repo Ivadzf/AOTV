@@ -57,7 +57,10 @@ class EpisodePlayerViewModel @Inject constructor(
 
     /** Teste da fonte já feito (no detalhe ou aqui), sem esperar. */
     fun probeCached(url: String) = prober.cached(url)
-    suspend fun probe(url: String) = prober.probe(url)
+    // JOTV 1.0.30 (Fix A2, lote v1.53.0): o probe leva os proxyHeaders do addon
+    // (mesmos headers do player) — servidor que recusa o Referer genérico
+    // media errado (ou falhava) sem eles.
+    suspend fun probe(url: String, headers: Map<String, String> = emptyMap()) = prober.probe(url, headers)
 
     /** Duração do filme no TMDB, em minutos. 0 = desconhecida. */
     suspend fun movieRuntime(tmdbId: Int): Int {
@@ -242,7 +245,15 @@ class EpisodePlayerViewModel @Inject constructor(
         )
         val byUrl = ranked.map { it.url }.toSet()
         val ordered = ranked.mapNotNull { c -> sources.firstOrNull { it.url == c.url } }
-        return ordered + sources.filter { it.url !in byUrl }
+        val merged = ordered + sources.filter { it.url !in byUrl }
+        // JOTV 1.0.29 (N5, lote v1.53.0): com o motor Usenet configurado, a
+        // fonte NNTP vem ANTES do debrid/torrent ("Debrid apenas com cache"
+        // inclusive) — é a regra NNTP-primeiro do 1.0.29. Partição ESTÁVEL:
+        // mantém a ordem de qualidade dentro de cada grupo; sem Usenet
+        // configurada, nada muda.
+        return if (merged.any { it.url.startsWith("nntp://") }) {
+            merged.filter { it.url.startsWith("nntp://") } + merged.filterNot { it.url.startsWith("nntp://") }
+        } else merged
     }
     // Dois ganhos. (1) Cache pré-carregado enquanto o episódio atual toca, aí o "Próximo"
     // não faz rede nenhuma. (2) Entrega progressiva, que começa a tocar no primeiro addon

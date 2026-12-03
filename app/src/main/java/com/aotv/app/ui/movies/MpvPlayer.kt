@@ -265,6 +265,11 @@ class MpvPlayer(
             // .lua dessa pasta no init (config-dir = filesDir/mpv).
             runCatching { MpvScripts.ensureExamples(appContext) }
             mpv.create(appContext)
+            // Fix C7 (JOTV 1.0.30, lote v1.53.0): passo gravado logo após o
+            // mpv.create() — o crash nativo do relato (5× no mesmo passo, entre
+            // "init: opções" e "init: ok/falhou") não dizia SE sobreviveu ao
+            // create. Com este passo, a próxima morte localiza a chamada exata.
+            MpvStepLog.append(appContext, "init: mpv.create() ok")
             mpv.setOptionString("config", "yes")
             mpv.setOptionString("config-dir", configDir.absolutePath)
             mpv.setOptionString("gpu-shader-cache-dir", cacheDir.absolutePath)
@@ -349,6 +354,9 @@ class MpvPlayer(
             } else {
                 mpv.setOptionString("ytdl", "no")
             }
+            // Fix C7 (JOTV 1.0.30, lote v1.53.0): TODAS as opções passaram — o
+            // crash nativo (se ocorrer) é dentro do mpv.init() em si.
+            MpvStepLog.append(appContext, "init: opções aplicadas — entrando no mpv.init()")
             mpv.init()
             initialized = true
         }.isSuccess

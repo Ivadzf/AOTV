@@ -82,6 +82,42 @@ object Usenet {
     }
 }
 
+/**
+ * JOTV 1.0.29 (N6, lote v1.53.0) — memória do motor Usenet CONFORME O
+ * APARELHO. Antes era tudo fixo: buffers 64/16 KB em [NntpClient] e cache
+ * de ~32 artigos (~24 MB) em [UsenetStreamer.Job] — numa TV/celular com
+ * pouca memória livre p/ o app, o remux pesado fechava o app. As classes
+ * abaixo leem o HEAP MÁXIMO do app (Runtime.maxMemory — o mesmo teto que
+ * o sistema dá ao ART; aparelho fraco = heap pequeno) e escalam os três
+ * números: sem Context e sem ActivityManager, funciona nos mesmos caminhos
+ * de sempre (player, pré-carregamento, limpeza).
+ */
+object UsenetMemory {
+    /** Heap máximo do app, em MB (mínimo 16 p/ não zerar nada em teste). */
+    fun maxHeapMb(): Long = (Runtime.getRuntime().maxMemory() / (1024L * 1024L)).coerceAtLeast(16L)
+
+    /** Buffer de LEITURA do socket NNTP (bytes do artigo chegam por aqui). */
+    fun readBufferKb(): Int = when {
+        maxHeapMb() < 128 -> 32
+        maxHeapMb() < 256 -> 64
+        else -> 128
+    }
+
+    /** Buffer de ESCRITA (comandos AUTHINFO/GROUP/BODY — trânsito pequeno). */
+    fun writeBufferKb(): Int = when {
+        maxHeapMb() < 128 -> 8
+        maxHeapMb() < 256 -> 16
+        else -> 32
+    }
+
+    /** Artigos decodificados em memória (o NZB típico tem ~750 KB/artigo). */
+    fun segmentCacheSize(): Int = when {
+        maxHeapMb() < 128 -> 12  // ~9 MB
+        maxHeapMb() < 256 -> 24  // ~18 MB
+        else -> 32               // ~24 MB (valor de antes)
+    }
+}
+
 class UsenetStreamer(private var cfg: Usenet.Config) {
 
     init {
@@ -108,8 +144,10 @@ class UsenetStreamer(private var cfg: Usenet.Config) {
         @Volatile var lastUse = System.currentTimeMillis()
         val readers = AtomicInteger()
         // Cache LRU de segmentos decodificados (contagem — NZB típico ≈ 750 KB/artigo).
+        // JOTV 1.0.29 (N6, lote v1.53.0): o tamanho segue a memória do aparelho
+        // (antes ~32 artigos fixos; aparelho fraco reduz p/ não fechar o app).
         private val cache = object : LinkedHashMap<Int, ByteArray>(16, 0.75f, true) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, ByteArray>): Boolean = size > 32
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, ByteArray>): Boolean = size > UsenetMemory.segmentCacheSize()
         }
         // 2 conexões com o provedor, cada uma com dono exclusivo por fetch.
         private val conns = arrayOfNulls<NntpClient>(2)
@@ -153,6 +191,23 @@ class UsenetStreamer(private var cfg: Usenet.Config) {
                     val data = out.toByteArray()
                     if (data.size.toLong() != seg.bytes) {
                         throw IOException("Segmento ${i + 1}/${f.segments.size} veio com ${data.size} bytes (esperado ${seg.bytes})")
+                    }
+                    // JOTV 1.0.29 (N3, lote v1.53.0): o 1º segmento decide pelo
+                    // CONTEÚDO. Um NZB de arquivo único com nome .rar pode ser
+                    // um vídeo com nome embaralhado (indexador erra) — e um com
+                    // nome de vídeo pode ser um RAR. Só se recusa com a
+                    // assinatura real na mão (nunca GBs baixados à toa: é o
+                    // 1º artigo, ~750 KB).
+                    if (i == 0) {
+                        when (NzbParser.rarKindOf(data)) {
+                            NzbParser.RarKind.RAR -> throw IOException(
+                                "O arquivo é um RAR (reconhecido pelo conteúdo) — RAR comprimido ou com senha não toca (mesma limitação do JOTV)",
+                            )
+                            NzbParser.RarKind.TRUNCATED -> throw IOException(
+                                "Cabeçalho de RAR cortado — volume incompleto na Usenet",
+                            )
+                            NzbParser.RarKind.NONE -> Unit // é vídeo (ou outro mídia): toca, mesmo com nome .rar
+                        }
                     }
                     synchronized(cache) { cache[i] = data }
                     return data

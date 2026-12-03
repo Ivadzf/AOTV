@@ -108,7 +108,9 @@ class MovieDetailViewModel @Inject constructor(
     private fun verify(streams: List<com.aotv.app.data.remote.StremioStream>) {
         streams.map { it.url }.filter { it.startsWith("http") && probing.add(it) }.forEach { u ->
             viewModelScope.launch {
-                val r = prober.probe(u)
+                // JOTV 1.0.30 (Fix A2, lote v1.53.0): proxyHeaders do addon vão
+                // no probe (mesmos headers que o player vai mandar).
+                val r = prober.probe(u, streams.firstOrNull { it.url == u }?.proxyHeaders.orEmpty())
                 pendingProbes[u] = r
                 probeDebounceJob?.cancel()
                 probeDebounceJob = viewModelScope.launch {

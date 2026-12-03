@@ -262,6 +262,26 @@ fun DiagnosticsScreen(
                     "Nenhum crash registrado desde que este registro foi instalado. Se o app fechar sozinho, volte aqui: o registro aparece nesta seção.",
                     fontSize = 14.sp, color = TextPrimary, lineHeight = 20.sp,
                 )
+                // Fix D12 (JOTV 1.0.30, lote v1.53.0): a tela prometia um registro
+                // que crash NATIVO nunca entrega — o handler é só JVM
+                // (Thread.setDefaultUncaughtExceptionHandler); o libmpv morrendo
+                // em JNI mata o processo ANTES do handler rodar.
+                Text(
+                    "Este registro só cobre erro do próprio Android (JVM). Crash NATIVO (Libmpv morrendo por dentro) não gera registro aqui — veja a seção \"Últimos passos do mpv\" abaixo.",
+                    fontSize = 13.sp, color = TextSecondary, lineHeight = 18.sp,
+                )
+            }
+            // Fix D11 (JOTV 1.0.30, lote v1.53.0): sem registro JVM mas com o
+            // aviso de sessão não limpa no step log = o app fechou SEM encerrar
+            // o mpv — crash nativo PROVÁVEL (não prova: o sistema também pode
+            // ter matado o app). Aponta para os passos, que localizam o passo.
+            if (state.mpvSteps.contains("sessão anterior terminou sem encerramento limpo")) {
+                DiagCard {
+                    Text(
+                        "⚠ O app fechou sem encerramento limpo do Libmpv e sem registro JVM — crash nativo provável. Os passos do mpv (abaixo) dizem em qual passo ele parou.",
+                        fontSize = 14.sp, color = TextPrimary, lineHeight = 20.sp,
+                    )
+                }
             }
         } else {
             // Hotfix v1.38.1: o COMEÇO do erro num cartão próprio — a tela

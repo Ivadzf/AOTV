@@ -77,6 +77,15 @@ fun buildIssueText(context: Context, lastSpeedTest: SpeedTestResult? = null): St
     val version = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
     val device = "${Build.MANUFACTURER} ${Build.MODEL} — Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})"
     val crash = CrashLog.read(context)?.take(2000)?.let { scrubSecrets(it) }
+    // Fix D10 (JOTV 1.0.30, lote v1.53.0): o relato agora INCLUI os passos do
+    // mpv (MpvStepLog) — crash NATIVO do libmpv não gera registro JVM, e os
+    // passos (create/opções/init/loadfile/attachSurface + o aviso de sessão
+    // sem encerramento limpo) são o ÚNICO diagnóstico que existe nesses casos.
+    // Mesmo scrubSecrets do crash: o log é só texto sem URL/credencial, mas a
+    // limpeza fica garantida por construção.
+    val mpvSteps = com.aotv.app.data.local.MpvStepLog.read(context)
+        .takeIf { it.isNotBlank() }
+        ?.let { scrubSecrets(it).take(2000) }
     val speed = lastSpeedTest?.let {
         if (it.ok) "Teste de velocidade: ${it.display()} (${it.bytesDownloaded / 1024} KB baixados)"
         else "Teste de velocidade: falhou (${it.error ?: "erro desconhecido"})"
@@ -93,7 +102,12 @@ fun buildIssueText(context: Context, lastSpeedTest: SpeedTestResult? = null): St
             appendLine("Último crash registrado:")
             appendLine(crash)
         } else {
-            appendLine("Último crash registrado: nenhum")
+            appendLine("Último crash registrado: nenhum (crash NATIVO, como o do Libmpv, não gera este registro)")
+        }
+        if (mpvSteps != null) {
+            appendLine()
+            appendLine("Últimos passos do Libmpv (diagnóstico p/ crash nativo):")
+            appendLine(mpvSteps)
         }
         appendLine()
         appendLine("Nenhuma chave, token ou senha vai neste texto — confira antes de enviar.")

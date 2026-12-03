@@ -113,6 +113,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
+import kotlin.math.abs
 import kotlin.math.roundToLong
 
 import com.aotv.app.data.live.LiveSource
@@ -254,7 +255,12 @@ private fun mediaItemFor(context: android.content.Context, url: String): MediaIt
         else -> clean
     }
     val b = MediaItem.Builder().setUri(play)
-    if (play.substringBefore('?').endsWith(".m3u8", ignoreCase = true)) b.setMimeType(MimeTypes.APPLICATION_M3U8)
+    // JOTV 1.0.30 (N4, lote v1.53.0): além do HLS, o DASH por extensão ganha
+    // mimeType — link .mpd sem tipo faz o ExoPlayer tentar adivinhar no sniff.
+    when {
+        play.substringBefore('?').endsWith(".m3u8", ignoreCase = true) -> b.setMimeType(MimeTypes.APPLICATION_M3U8)
+        play.substringBefore('?').endsWith(".mpd", ignoreCase = true) -> b.setMimeType(MimeTypes.APPLICATION_MPD)
+    }
     return b.build()
 }
 
@@ -1127,10 +1133,26 @@ private fun PlayerSourceEffects(s: PlayerSession) = with(s) {
                     // (ver onMpvFileLoaded). Um END_FILE sem EOF que chegue
                     // com um load MAIS NOVO pendente é do arquivo anterior
                     // (loadfile de troca/retry), não da fonte atual.
+                    // JOTV 1.0.30 (Fix C9, lote v1.53.0): o PRIMEIRO load frio
+                    // rodava `initIfNeeded()` na Main (via `load` → pending →
+                    // init: mpv.create + ~20 opções + mpv.init + cópia de
+                    // scripts na thread da UI) — mesmo caminho do crash nativo
+                    // do init e fonte de ANR quando o init demora. O init frio
+                    // agora roda FORA da Main (mesmo padrão do switchEngine,
+                    // v1.42.0, e do warmup da piscina quente); o `load` abaixo
+                    // só agenda o pending.
+                    if (!mpv.isWarm) {
+                        runCatching { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { mpv.initIfNeeded() } }
+                    }
+                    // JOTV 1.0.30 (Fix A1, lote v1.53.0): os proxyHeaders do
+                    // addon entram por ÚLTIMO — o que o addon manda vence o
+                    // genérico (viewplayer.online). Fonte que recusa o Referer
+                    // genérico (BestCine · Selene → 403) volta a abrir.
+                    val addonHeaders = currentSources.firstOrNull { it.url == url }?.stream?.proxyHeaders.orEmpty()
                     mpvLoadSeq++
                     mpv.load(
                         MpvPlayer.playUrlFor(context, playUrl),
-                        STREAM_HEADERS + factoryHeaders,
+                        STREAM_HEADERS + factoryHeaders + addonHeaders,
                         if (!didSeek) pendingSeekMs else 0L,
                         speeds.getOrElse(speedIdx) { 1f },
                         casting,
@@ -1143,7 +1165,10 @@ private fun PlayerSourceEffects(s: PlayerSession) = with(s) {
                 // pelo menos 1x antes do prepare; depois os sliders reaplicam ao
                 // vivo (LaunchedEffect junto do Volume Boost, abaixo).
                 exoPlayer.setVideoEffects(buildColorEffects(colorState))
-                exoPlayer.setMediaSource(mediaSourceFactory(context, factoryHeaders).createMediaSource(mediaItemFor(context, playUrl)))
+                // JOTV 1.0.30 (Fix A1, lote v1.53.0): proxyHeaders do addon por
+                // último (vencem o genérico e o sufixo Kodi em chave repetida).
+                val addonHeaders = currentSources.firstOrNull { it.url == url }?.stream?.proxyHeaders.orEmpty()
+                exoPlayer.setMediaSource(mediaSourceFactory(context, factoryHeaders + addonHeaders).createMediaSource(mediaItemFor(context, playUrl)))
                 exoPlayer.prepare()
                 if (!didSeek && pendingSeekMs > 0) { exoPlayer.seekTo(pendingSeekMs); didSeek = true }
                 // Transmitindo: mantém o player local MUDO (o Cast recebe a fonte em efeito próprio).
@@ -1178,6 +1203,26 @@ private fun PlayerSourceEffects(s: PlayerSession) = with(s) {
                 if (state == Player.STATE_ENDED) playbackEnded = true
             }
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                // JOTV 1.0.30 (N4, lote v1.53.0): link inicial que devolve 404 NA
+                // ABERTURA recupera a MESMA fonte dentro do prazo — 1 tentativa
+                // extra por sessão/fonte, antes de declarar falha e pular. Sem
+                // isso, o 404 (CDN que ainda não propagou o link, mais comum em
+                // link sem extensão resolvido por redirecionamento) derrubava a
+                // fonte na primeira tentativa.
+                val u = streamUrl
+                val http404 = error.errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS &&
+                    error.message?.contains("404") == true
+                if (!isLocalPlayback && u != null && http404 && retried404Url != u) {
+                    retried404Url = u
+                    movieErrored = false
+                    playerError = null
+                    toastMsg = "O link deu 404 na abertura — tentando a mesma fonte de novo."
+                    scope.launch {
+                        delay(600)
+                        if (streamUrl == u) retryCurrentSource()
+                    }
+                    return
+                }
                 movieErrored = true // fonte direta falhou → tenta a próxima
                 playerError = shortPlayerError(error) // v1.2.7: vai p/ a tela de erro
                 // Lote de correções (v1.42.0) — Problema 3: o motor novo
@@ -1683,6 +1728,20 @@ private fun PlayerPlaybackEffects(s: PlayerSession) = with(s) {
     LaunchedEffect(movieErrored) {
         if (!movieErrored) return@LaunchedEffect
         movieErrored = false
+        // Fix B6 (JOTV 1.0.30, lote v1.53.0): erro de DECODER troca o MOTOR uma
+        // vez por sessão (ExoPlayer → Libmpv) antes de pular de fonte — trocar
+        // de fonte não resolve decoder de hardware recusando o vídeo, e todas
+        // as fontes falhariam igual. SEM voltar sozinho (quem volta é o usuário,
+        // pelo chip Motor); NÃO estende p/ outros erros (rede/container segue
+        // trocando de fonte; sem ping-pong de motor — bug 9 do JOTV).
+        if (!useMpv && !decoderEngineSwitchDone && isDecoderError(playerError) &&
+            !userLockedSource && !isLocalPlayback && !casting && !externalOpened
+        ) {
+            decoderEngineSwitchDone = true
+            toastMsg = "O decoder do aparelho recusou este vídeo — tentando no Libmpv."
+            switchEngine()
+            return@LaunchedEffect
+        }
         // Lote VPN (v1.40.0): arquivo local nunca auto-troca — o erro
         // aparece (sourceFailed) e o usuário escolhe; sem isso o player
         // pulava do clipe baixado p/ uma fonte de addon.
@@ -1848,7 +1907,7 @@ private fun PlayerPlaybackEffects(s: PlayerSession) = with(s) {
         }.take(8)
         for (pair in todo.chunked(2)) {
             kotlinx.coroutines.coroutineScope {
-                pair.map { async { episodeVm.probe(it.url) } }.forEach { it.await() }
+                pair.map { async { episodeVm.probe(it.url, it.stream?.proxyHeaders.orEmpty()) } }.forEach { it.await() }
             }
             if (consider()) return@LaunchedEffect
         }
@@ -1991,8 +2050,14 @@ private fun PlayerScreenContent(s: PlayerSession, partyVm: WatchPartyViewModel) 
                         KeyEvent.KEYCODE_DPAD_DOWN -> shift(-1.0)
                         KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_MEDIA_NEXT -> shift(10.0)
                         KeyEvent.KEYCODE_MEDIA_REWIND, KeyEvent.KEYCODE_CHANNEL_DOWN, KeyEvent.KEYCODE_MEDIA_PREVIOUS -> shift(-10.0)
+                        // JOTV 1.0.29 (N2, lote v1.53.0): a TECLA VERDE dispara o
+                        // ajuste automático do som (só com som de outra fonte —
+                        // o ajuste precisa dos dois áudios; sem eles a tecla
+                        // volta a valer como antes).
+                        KeyEvent.KEYCODE_PROG_GREEN ->
+                            if (audioAutoSyncAvailable || audioAutoSyncRunning) { startAudioAutoSync(); true } else false
                         KeyEvent.KEYCODE_PROG_YELLOW -> seekBy(-5_000)
-                        KeyEvent.KEYCODE_PROG_RED -> audioDelay = 0.0
+                        KeyEvent.KEYCODE_PROG_RED -> { stopAudioAutoSync(); audioDelay = 0.0 }
                         KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_SPACE -> togglePlay()
                         KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE -> {
                             syncBarOpen = false; if (extUrl != null) saveExt() else saveOwnAudio()
@@ -2608,6 +2673,12 @@ private fun PlayerScreenContent(s: PlayerSession, partyVm: WatchPartyViewModel) 
             diag = kodiDiag + proxyDiagLine(), playerError = playerError, onBack = onBack,
             onRetry = if (isLocalPlayback || currentSources.getOrNull(currentSourceIdx) != null) ({ retryCurrentSource() }) else null,
             onChooseSource = if (currentSources.size > 1) ({ sourceFailed = false; openDpadPanel("sources") }) else null,
+            // Fix B5 (JOTV 1.0.30, lote v1.53.0): erro de decoder + motor atual
+            // é o ExoPlayer → botão "Tentar no Libmpv" (troca o motor e retenta
+            // a mesma fonte; o switchEngine de v1.42.0 já faz a troca em etapas).
+            onTryMpv = if (!useMpv && com.aotv.app.ui.movies.isDecoderError(playerError)) ({
+                sourceFailed = false; playerError = null; decoderEngineSwitchDone = true; switchEngine()
+            }) else null,
             // Lote v1.47.2 item 8: dados técnicos da folha "Por que falhou?"
             // (fonte + host SEM query/token — a URL completa nunca aparece).
             whyProvider = currentSources.getOrNull(currentSourceIdx)?.let { extName(it, title) }.orEmpty(),
@@ -3126,6 +3197,14 @@ class PlayerSession(
     // Auto-fallback de FONTE (filme): fonte direta com erro OU que não inicia → tenta a próxima.
     var movieStarted by run { mutableStateOf(false) }
     var movieErrored by run { mutableStateOf(false) }
+    // JOTV 1.0.30 (N4, lote v1.53.0): URL da última recuperação de 404 na abertura
+    // (1 tentativa extra por fonte na sessão — sem loop infinito de retry).
+    var retried404Url by run { mutableStateOf<String?>(null) }
+    // Fix B6 (JOTV 1.0.30, lote v1.53.0): troca automática de motor p/ erro de
+    // DECODER — 1× por sessão, SEM voltar sozinho (quem decide voltar é o
+    // usuário, pelo chip "Motor"). Erro de rede/container continua trocando
+    // de FONTE, não de motor (bug 9 do JOTV: não estender p/ todos os erros).
+    var decoderEngineSwitchDone by run { mutableStateOf(false) }
     // Erro do ExoPlayer na fonte atual (código + mensagem + causa raiz) — v1.2.7: vai p/
     // a tela de erro junto com o diag do Kodi, p/ distinguir TLS de 404 de timeout.
     // Nulo quando a falha foi por timeout (sem exceção) — aí o noteTimeout() registra.
@@ -3255,6 +3334,58 @@ class PlayerSession(
     // título, como o ExtAudioPick; 0 = sincronia original). O processador
     // que atrasa o PCM vive na sessão p/ o player ser criado com ele.
     val ownAudioDelayProcessor = AudioDelayProcessor()
+    // JOTV 1.0.29 (N2, lote v1.53.0) — "Ajustar sozinho": envelope do áudio da
+    // FONTE ATUAL (sempre ligado — é o referencial) + estado da escuta.
+    val mainAudioEnvelope = AudioEnvelopeTrack().also {
+        // Tap no PCM do main (antes do delay): barato e à prova de erro (ver PlayerEngine).
+        ownAudioDelayProcessor.tap = { bytes -> it.feed(bytes) }
+    }
+    var extAudioEnvelope by run { mutableStateOf<AudioEnvelopeTrack?>(null) }
+    var extCaptureProcessor by run { mutableStateOf<AudioDelayProcessor?>(null) }
+    var audioAutoSyncJob by run { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var audioAutoSyncRunning by run { mutableStateOf(false) }
+    var audioAutoSyncStatus by run { mutableStateOf("") }
+    /** Há som de outra fonte tocando (e o motor é Exo) — o ajuste automático só vale aqui. */
+    val audioAutoSyncAvailable get() = extUrl != null && extAudioEnvelope != null && !mpvActive && !casting
+    fun stopAudioAutoSync() {
+        audioAutoSyncJob?.cancel()
+        audioAutoSyncJob = null
+        audioAutoSyncRunning = false
+        audioAutoSyncStatus = ""
+    }
+    /**
+     * Ouve os dois áudios e acerta o atraso sozinho (só aplica com certeza).
+     * [auto] = tentativa ao escolher uma fonte nova como som (avisa sem
+     * atrapalhar); manual = botão da barra / tecla verde / painel Áudio.
+     */
+    fun startAudioAutoSync(auto: Boolean = false) {
+        val extEnv = extAudioEnvelope ?: return
+        if (casting) {
+            if (!auto) toastMsg = "Transmitindo: o ajuste automático acompanha o som do aparelho — pare a transmissão."
+            return
+        }
+        if (mpvActive) {
+            if (!auto) toastMsg = "Ajuste automático ainda não funciona com o Libmpv."
+            return
+        }
+        if (audioAutoSyncJob?.isActive == true) return // já ouvindo
+        audioAutoSyncRunning = true
+        audioAutoSyncJob = launchAudioAutoSync(
+            scope, mainAudioEnvelope, extEnv,
+            currentDelaySec = { audioDelay },
+            applyDelay = { d -> audioDelay = d },
+            onStatus = { msg -> audioAutoSyncStatus = msg; if (!auto) toastMsg = msg },
+            onFinish = { est ->
+                audioAutoSyncRunning = false
+                audioAutoSyncStatus = ""
+                when {
+                    est == null -> toastMsg = "Não deu para acertar a sincronia sozinho. Se a voz não bater, use Ajustar sincronia."
+                    abs(est.lagSec) <= 0.15 -> toastMsg = "A sincronia do som já está certa (medida sozinha com ${est.overlapSec.toInt()} s de escuta)."
+                    else -> toastMsg = "Sincronia do som acertada sozinha (${audioDelayLabel(est.newDelaySec)} medido em ${est.overlapSec.toInt()} s)."
+                }
+            },
+        )
+    }
     /** Atraso do vídeo em ms (Lote 17 item 10): adiantar o som = atrasar o vídeo. */
     val videoDelayState = VideoDelayState()
     var audioDelay by run { mutableDoubleStateOf(progressVm.ownAudioDelay(extKey)?.delaySec ?: 0.0) }
@@ -4950,6 +5081,11 @@ class PlayerSession(
         audioDelay = progressVm.ownAudioDelay(extKey)?.delaySec ?: 0.0
     }
     fun dropExt(restoreOwn: Boolean = true) {
+        // N2: escuta automática morre junto com o som externo (o envelope
+        // dele deixa de existir).
+        stopAudioAutoSync()
+        extCaptureProcessor = null
+        extAudioEnvelope = null
         extSync?.release()
         extSync = null; extUrl = null; extHeld = false; syncBarOpen = false
         if (restoreOwn) restoreOwnAudioDelay()
@@ -4966,7 +5102,21 @@ class PlayerSession(
             return
         }
         dropExt(restoreOwn = false)
-        val ext = ExoPlayer.Builder(context).setMediaSourceFactory(mediaSourceFactory(context)).build().apply {
+        // JOTV 1.0.30 (Fix A1, lote v1.53.0): o som de outra fonte sofria do
+        // MESMO bug do 403 — a factory do ext player mandava só o Referer
+        // genérico e ignorava os proxyHeaders do addon da fonte. Agora leva
+        // os headers dela (o genérico segue como fallback dentro da factory).
+        // JOTV 1.0.29 (N2, lote v1.53.0): o ext player nasce com um
+        // processador de CAPTURA (atraso 0, só alimenta o envelope de RMS) —
+        // é o tap que falta p/ o "Ajustar sozinho" ouvir os dois áudios.
+        val extEnv = AudioEnvelopeTrack()
+        val extCapture = AudioDelayProcessor().apply { tap = { bytes -> extEnv.feed(bytes) } }
+        extAudioEnvelope = extEnv
+        extCaptureProcessor = extCapture
+        val ext = ExoPlayer.Builder(context)
+            .setRenderersFactory(extCaptureRenderersFactory(context, extCapture))
+            .setMediaSourceFactory(mediaSourceFactory(context, src.stream?.proxyHeaders.orEmpty()))
+            .build().apply {
             // Só o som. Sem decodificar imagem nem legenda.
             trackSelectionParameters = trackSelectionParameters.buildUpon()
                 .setTrackTypeDisabled(androidx.media3.common.C.TRACK_TYPE_VIDEO, true)
@@ -4979,7 +5129,7 @@ class PlayerSession(
         extSync = ExtAudioSync(
             currentPlayer(), ext, scope, audioDelay,
             onHold = { extHeld = it },
-            onReady = { if (extUrl == src.url) { saveExt(); onDone(true) } },
+            onReady = { if (extUrl == src.url) { saveExt(); onDone(true); startAudioAutoSync(auto = true) } },
             onError = { msg ->
                 if (extUrl == src.url) { extSync = null; dropExt(); toastMsg = msg; onDone(false) }
             },
@@ -5711,10 +5861,21 @@ class PlayerSession(
         }
         val f = facts()
         val rankedOrder = rankedSourceOrder()
+        // JOTV 1.0.29 (N5, lote v1.53.0) — failover NNTP-PRIMEIRO: quando a
+        // fonte que falhou é NNTP (Usenet), a próxima é OUTRA NNTP (outro
+        // lançamento/indexador) antes de qualquer outro tipo — NNTP falha por
+        // artigo morto/retain, não por rede, e a próxima NNTP costuma tocar.
+        // (A metade "não manda mais o NZB p/ o debrid" do JOTV não existe aqui:
+        // o AOTV NUNCA mandou NZB para debrid.)
+        val curIsNntp = currentSources.getOrNull(currentSourceIdx)?.url?.startsWith("nntp://") == true
+        val nntpNext = if (curIsNntp) rankedOrder.firstOrNull { idx ->
+            val s = f.getOrNull(idx) ?: return@firstOrNull false
+            s.url.startsWith("nntp://") && s.url !in triedUrls && !s.dead && !s.wrongTitle && s.addon !in failedAddons
+        } else null
         // Lote 19 item 7 (f): o gate do debrid vale nas 3 passagens — a troca
         // automática nunca abre torrent que o debrid ainda não tem pronto. Sem
         // candidato que passe, retorna false e a tela de falha oferece a ação manual.
-        val next = rankedOrder.firstOrNull { idx ->
+        val next = nntpNext ?: rankedOrder.firstOrNull { idx ->
             val s = f.getOrNull(idx) ?: return@firstOrNull false
             s.url !in triedUrls && !s.dead && !s.wrongTitle && s.addon !in failedAddons && !debridBlocksAutoSwitch(s.url)
         } ?: rankedOrder.firstOrNull { idx ->
@@ -6165,6 +6326,20 @@ class PlayerSession(
             else if (ext != null) audioDelayLabel(audioDelay) + "  ·  o filme continua tocando"
             else audioDelayLabel(audioDelay) + "  ·  áudio da própria fonte (− adianta o som · + atrasa o som)",
         ) { syncBarOpen = true; controlsVisible = false })
+        // JOTV 1.0.29 (N2, lote v1.53.0) — "Ajustar sozinho": ouve os dois
+        // áudios (o atual e o da outra fonte) e acerta o atraso pela trilha/
+        // efeitos (a fala da dublagem fica de fora da conta). Só com som de
+        // outra fonte; a tentativa ao escolher a fonte já roda sozinha.
+        add(TvPlayerAction(
+            "Ajustar sozinho", true, audioAutoSyncRunning,
+            sub = when {
+                audioAutoSyncRunning -> "Ouvindo os dois áudios…"
+                ext == null -> "Precisa do som de outra fonte ligado"
+                else -> "Ouve os dois áudios e acerta a sincronia (30 s a 2 min)"
+            },
+            disabled = ext == null || audioAutoSyncRunning,
+            keepOpen = true,
+        ) { if (audioAutoSyncAvailable) { toastMsg = "Ouvindo os dois áudios…"; startAudioAutoSync() } })
         // Lote 25 item 9 — saída de áudio (Frente C): TV/falantes vs
         // receiver + passthrough Dolby/DTS. A saída é GLOBAL (do
         // aparelho); a rota aplica na hora, o passthrough só vale a

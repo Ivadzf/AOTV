@@ -214,6 +214,17 @@ private class DelayRenderersFactory(
 }
 
 /**
+ * JOTV 1.0.29 (N2, lote v1.53.0) — factory do PLAYER EXTERNO (som de outra
+ * fonte) com um processador de CAPTURA no sink: o ext player normalmente
+ * nasce sem processador nenhum; o "Ajustar sozinho" precisa OUVIR o PCM
+ * dele. [capture] entra com atraso 0 (passa o som direto) e só alimenta o
+ * envelope de RMS do ajuste automático.
+ */
+@OptIn(UnstableApi::class)
+internal fun extCaptureRenderersFactory(context: Context, capture: AudioDelayProcessor): DefaultRenderersFactory =
+    DelayRenderersFactory(context, capture, null)
+
+/**
  * Faixa da sincronia do áudio próprio (Lote 14 item 3 + Lote 17 item 10):
  * −10 s (som adiantado — o VÍDEO atrasa, via [VideoDelayRenderer]) a
  * +10 s (som atrasado — o áudio atrasa, via [AudioDelayProcessor]).
@@ -287,6 +298,16 @@ class AudioDelayProcessor : AudioProcessor {
     var delayMs: Long = 0L
         private set
 
+    /**
+     * JOTV 1.0.29 (N2, lote v1.53.0) — tap de PCM p/ o "Ajustar sozinho".
+     * Chamado com uma CÓPIA dos bytes que ENTRARAM no processador (conteúdo
+     * no tempo da MÍDIA — NÃO afetado pelo delay atual, que atua na saída).
+     * Roda na thread de áudio do ExoPlayer: tem que ser barato (o envelope
+     * só acumula RMS) e NUNCA lançar exceção.
+     */
+    @Volatile
+    var tap: ((ByteArray) -> Unit)? = null
+
     private var inputFormat = AudioProcessor.AudioFormat.NOT_SET
     /** Formato da última faixa configurada — sobrevive ao [reset] (ver o doc da classe). */
     private var lastSampleRate = 0
@@ -353,6 +374,9 @@ class AudioDelayProcessor : AudioProcessor {
             input.get(bytes)
             chunks.addLast(bytes)
             bufferedBytes += n
+            // N2: tap p/ o "Ajustar sozinho" (runCatching: um erro no tap
+            // de diagnóstico NUNCA pode derrubar o som).
+            runCatching { tap?.invoke(bytes) }
         }
         drain()
     }

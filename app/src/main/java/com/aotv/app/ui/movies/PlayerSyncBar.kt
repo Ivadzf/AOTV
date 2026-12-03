@@ -39,6 +39,12 @@ internal fun SyncBar(
     modifier: Modifier = Modifier,
     /** true = ajusta o áudio próprio (−10 s a +10 s: − adianta o som atrasando o vídeo, + atrasa o som); false = som de outra fonte (atrasa e adianta). */
     ownAudio: Boolean = false,
+    // JOTV 1.0.29 (N2, lote v1.53.0) — "Ajustar sozinho": só existe com som de
+    // outra fonte tocando (precisa dos DOIS áudios p/ comparar os picos).
+    autoSyncAvailable: Boolean = false,
+    autoSyncRunning: Boolean = false,
+    autoSyncStatus: String = "",
+    onAutoSync: () -> Unit = {},
 ) {
     BoxWithConstraints(
         modifier.fillMaxWidth().padding(12.dp)
@@ -67,6 +73,23 @@ internal fun SyncBar(
                 SyncKey("+0,05 s", 0.05, onShift, Modifier.weight(1f))
                 SyncKey("+1 s", 1.0, onShift, Modifier.weight(1f))
                 SyncKey("+10 s", 10.0, onShift, Modifier.weight(1f))
+            }
+            if (autoSyncAvailable || autoSyncRunning) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    SyncAction(
+                        if (autoSyncRunning) "Ouvindo os dois áudios…" else "Ajustar sozinho",
+                        Modifier.weight(1f),
+                        onAutoSync,
+                        highlight = !autoSyncRunning,
+                    )
+                    if (autoSyncStatus.isNotBlank()) {
+                        Text(
+                            autoSyncStatus,
+                            color = TextSecondary, fontSize = 12.sp,
+                            modifier = Modifier.weight(1.6f),
+                        )
+                    }
+                }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 SyncAction("Voltar 5 s e conferir", Modifier.weight(1.4f), onBack5)
@@ -108,10 +131,12 @@ private fun SyncKey(label: String, base: Double, onShift: (Double) -> Unit, modi
 }
 
 @Composable
-private fun SyncAction(label: String, modifier: Modifier, onClick: () -> Unit) {
+private fun SyncAction(label: String, modifier: Modifier, onClick: () -> Unit, highlight: Boolean = false) {
     Box(
-        modifier.height(48.dp).clip(RoundedCornerShape(999.dp)).background(Color.White.copy(alpha = 0.08f))
-            .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(999.dp)).clickable(role = Role.Button) { onClick() },
+        modifier.height(48.dp).clip(RoundedCornerShape(999.dp))
+            .background(if (highlight) Color(0xFF4EA1FF).copy(alpha = 0.28f) else Color.White.copy(alpha = 0.08f))
+            .border(1.dp, if (highlight) Color(0xFF4EA1FF) else Color.White.copy(alpha = 0.18f), RoundedCornerShape(999.dp))
+            .clickable(role = Role.Button) { onClick() },
         contentAlignment = Alignment.Center,
     ) {
         Text(label, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)

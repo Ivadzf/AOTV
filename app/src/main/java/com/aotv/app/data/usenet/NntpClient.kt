@@ -68,8 +68,11 @@ class NntpClient(
             throw NntpException("Provedor Usenet: sem resposta de $host:$port", e)
         }
         socket = s
-        input = BufferedInputStream(s.getInputStream(), 64 * 1024)
-        output = BufferedOutputStream(s.getOutputStream(), 16 * 1024)
+        // JOTV 1.0.29 (N6, lote v1.53.0): buffers conforme a memória do aparelho
+        // (antes 64/16 KB FIXOS — numa TV com pouco heap p/ o app, o remux
+        // pesado fechava o app; aparelho folgado ganha buffer maior).
+        input = BufferedInputStream(s.getInputStream(), com.aotv.app.data.usenet.UsenetMemory.readBufferKb() * 1024)
+        output = BufferedOutputStream(s.getOutputStream(), com.aotv.app.data.usenet.UsenetMemory.writeBufferKb() * 1024)
 
         val hello = readStatus()
         if (hello.code !in listOf(200, 201)) throw NntpException("Provedor Usenet: saudação inesperada (${hello.code})")
