@@ -20,6 +20,12 @@ import java.util.concurrent.TimeUnit
  *
  * Erros com o motivo (item 4.5): DNS/TLS/timeout/recusa HTTP/erro da API
  * (newznab devolve 200 com código de erro no XML) — o usuário lê o PORQUÊ.
+ *
+ * Lote v1.53.0: o caminho da API. O padrão newznab é "/api"; alguns
+ * indexadores só respondem em "/Api" (case-sensitive). Se o usuário colar a
+ * base JÁ com o caminho (…/api), ele é respeitado do jeito que veio; senão o
+ * app chama "/api" e, num 404, retenta uma vez "/Api" e memoriza por indexador
+ * (ver [apiPathMemo]).
  */
 class NewznabClient(private val base: String, private val apiKey: String, private val userAgent: String) {
 
@@ -31,6 +37,16 @@ class NewznabClient(private val base: String, private val apiKey: String, privat
                 .followRedirects(true)
                 .build()
         }
+
+        /**
+         * Lote v1.53.0 (relato de usuário do JOTV): alguns indexadores Newznab
+         * só respondem no caminho "/Api" (com A maiúsculo) — servidores
+         * case-sensitive (nginx/resharper-style routing) devolvem 404 para o
+         * "/api" minúsculo do padrão. Descoberto no 1º 404 e MEMORIZADO AQUI
+         * por indexador (root normalizado), porque os clientes nascem novos a
+         * cada busca/NZB — sem a memória, cada chamada repetiria o erro.
+         */
+        private val apiPathMemo = java.util.concurrent.ConcurrentHashMap<String, String>()
     }
 
     data class Release(
@@ -43,13 +59,31 @@ class NewznabClient(private val base: String, private val apiKey: String, privat
 
     class NewznabException(msg: String, cause: Throwable? = null) : IOException(msg, cause)
 
+    // Base SEM o caminho da API (o usuário pode colar a base já com /api).
+    private val root: String = base.trim().trimEnd('/').let { b ->
+        if (b.length > 4 && b.drop(b.length - 4).equals("/api", ignoreCase = true)) b.dropLast(4) else b
+    }
+
+    /**
+     * Caminho FIXADO pelo usuário, colado na base — DO JEITO QUE VEIO
+     * ("/Api" maiúsculo preservado). Correção (rodada 3, v1.53.0): antes o
+     * código normalizava p/ "/api" minúsculo e, como o fallback de caixa
+     * estava desligado p/ caminho fixado, o indexador "/Api" dava 404 sem
+     * saída — exatamente o caso que motivou o recurso.
+     */
+    private val userApiPath: String? = base.trim().trimEnd('/').let { b ->
+        if (b.length > 4 && b.drop(b.length - 4).equals("/api", ignoreCase = true)) b.drop(b.length - 4) else null
+    }
+
     private fun url(path: String, params: List<Pair<String, String>>): String {
-        val b = base.trimEnd('/')
+        // A memória (caminho que já funcionou) vence: se o fallback corrigiu a
+        // caixa uma vez, os próximos pedidos já vão direto no caminho certo.
+        val p = apiPathMemo[root] ?: userApiPath ?: "/api"
         val q = params.joinToString("&") { (k, v) -> "$k=${URLEncoder.encode(v, "UTF-8")}" }
         // Correção (v1.52.0, rodada 2): a chave também vai URL-ENCODED, igual
         // aos demais parâmetros (chave com '+', '&' ou '=' não quebra mais a
         // query — antes ia crua e o indexador lia um parâmetro errado).
-        return "$b/api?t=$path&apikey=${URLEncoder.encode(apiKey, "UTF-8")}" + (if (q.isNotEmpty()) "&$q" else "")
+        return "$root$p?t=$path&apikey=${URLEncoder.encode(apiKey, "UTF-8")}" + (if (q.isNotEmpty()) "&$q" else "")
     }
 
     /** Busca filmes pelo imdb ("tt…"); sem imdb, pelo título. Devolve até [limit] releases. */
@@ -93,6 +127,33 @@ class NewznabClient(private val base: String, private val apiKey: String, privat
             throw NewznabException("Indexador Newznab: sem resposta", e)
         }
         resp.use {
+            // 404 no caminho da API = o indexador pode servir a API na OUTRA
+            // caixa ("/api" ↔ "/Api", servidor case-sensitive). Correção (rodada
+            // 3, v1.53.0): vale TAMBÉM quando o usuário fixou o caminho na base
+            // (colou "/Api" e o serviço só responde "/api", ou vice-versa).
+            // Retenta UMA vez; confirmando, memoriza p/ todos os próximos clientes.
+            if (it.code == 404) {
+                val alt = when {
+                    "/api?" in url -> "/Api?"
+                    "/Api?" in url -> "/api?"
+                    else -> null
+                }
+                if (alt != null) {
+                    val altUrl = url.replaceFirst(if ("/api?" in url) "/api?" else "/Api?", alt)
+                    val altResp = try {
+                        client.newCall(Request.Builder().url(altUrl).header("User-Agent", userAgent).build()).execute()
+                    } catch (e: IOException) {
+                        throw NewznabException("Indexador Newznab: HTTP 404 (também não respondeu no caminho alternativo)", e)
+                    }
+                    altResp.use { a ->
+                        if (a.isSuccessful) {
+                            apiPathMemo[root] = alt.dropLast(1)
+                            return a.body?.string().orEmpty()
+                        }
+                    }
+                    throw NewznabException("Indexador Newznab: HTTP 404 (testei $url e o caminho alternativo — confira o endereço do indexador)")
+                }
+            }
             if (!it.isSuccessful) throw NewznabException("Indexador Newznab: HTTP ${it.code}")
             return it.body?.string().orEmpty()
         }

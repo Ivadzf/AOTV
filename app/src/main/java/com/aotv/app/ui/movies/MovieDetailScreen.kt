@@ -2927,11 +2927,17 @@ private fun SourceCardRow(
             // Frente 4 (item 4.3b, v1.52.0): o tipo da fonte virou PILL COM
             // ÍCONE (Debrid ⚡ / P2P / Direto / Usenet) no lugar do selo de
             // texto ("DEBRID"/"P2P"). Mesma informação, visual novo.
+            // NOVO 1 (lote v1.53.0): rótulos mais específicos — debrid em cache
+            // vs genérico, Usenet com o NNTP explícito e o protocolo real do
+            // link (HTTPS/HTTP) no lugar do "Direto". O fact() só sabe o cache
+            // do MAGNET (o debrid consulta por hash); o link direto ganha o
+            // protocolo que ele de fato usa.
             val sourceType = when {
-                f.debrid >= 2 -> "Debrid"
+                f.debrid >= 2 -> "Debrid · em cache"
                 f.p2p -> "P2P"
-                source.url.startsWith("nntp://", true) || source.url.startsWith("nzb://", true) -> "Usenet"
-                source.url.startsWith("http", true) -> "Direto"
+                source.url.startsWith("nntp://", true) || source.url.startsWith("nzb://", true) || source.url.startsWith("usenet://", true) -> "Usenet · NNTP"
+                source.url.startsWith("https://", true) -> "HTTPS"
+                source.url.startsWith("http://", true) -> "HTTP"
                 else -> ""
             }
             val (tag, color) = when {

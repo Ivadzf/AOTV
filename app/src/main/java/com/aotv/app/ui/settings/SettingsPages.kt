@@ -2033,7 +2033,10 @@ private fun StreamsPage(
         Spacer(Modifier.height(8.dp))
         SettingsCard {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                UsenetTextField("Base do indexador Newznab", newznabBase, { newznabBase = it }, "https://seu-indexador.com")
+                // Lote v1.53.0: alguns indexadores só respondem no caminho "/Api"
+                // (case-sensitive) — o app tenta /api e /Api sozinho; quem quiser
+                // fixar, cola a base já com o caminho.
+                UsenetTextField("Base do indexador Newznab", newznabBase, { newznabBase = it }, "https://seu-indexador.com  (/api é colocado sozinho)")
                 UsenetTextField("API key do indexador", newznabKey, { newznabKey = it }, "cole a chave aqui", secret = true, visible = newznabKeyVisible, onToggleVisible = { newznabKeyVisible = !newznabKeyVisible })
                 UsenetTextField("User agent (opcional)", usenetUa, { usenetUa = it }, "AOTV (padrão)")
             }

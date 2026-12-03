@@ -3334,7 +3334,13 @@ class PlatformPrefs @Inject constructor(
     // modo SW: exigiria a extensão FFmpeg do Media3, não incluída
     // (ver DecoderMode em PlayerEngine.kt).
 
-    private val _playerDecoder = MutableStateFlow(prefs.getString(sk("pref_player_decoder"), "hw") ?: "hw")
+    // Fix B4 (JOTV 1.0.30, lote v1.53.0): o default agora é "hw_fallback" —
+    // relato real: ERROR_CODE_VIDEO_FRAME_PROCESSING_FAILED (avc1.640028) com
+    // o decoder de hardware recusando no configure() e NENHUM outro decoder
+    // tentado. Com fallback, o ExoPlayer tenta outro decoder de plataforma
+    // antes de morrer. Valor JÁ SALVO do usuário é respeitado (o default só
+    // vale p/ quem nunca mexeu na pref).
+    private val _playerDecoder = MutableStateFlow(prefs.getString(sk("pref_player_decoder"), "hw_fallback") ?: "hw_fallback")
     /** Decoder de vídeo do perfil ("hw" ou "hw_fallback"). Vale a partir da próxima reprodução. */
     val playerDecoderFlow: StateFlow<String> = _playerDecoder.asStateFlow()
     var playerDecoder: String
@@ -4533,7 +4539,7 @@ class PlatformPrefs @Inject constructor(
         _enhanceVo.value = prefs.getString(sk("pref_enhance_vo_v1"), "gpu") ?: "gpu"
         _enhanceWatchdogCap.value = prefs.getString(sk("pref_enhance_watchdog_cap_v1"), "") ?: ""
         _playerEngine.value = prefs.getString(sk("pref_player_engine"), "exoplayer") ?: "exoplayer"
-        _playerDecoder.value = prefs.getString(sk("pref_player_decoder"), "hw") ?: "hw"
+        _playerDecoder.value = prefs.getString(sk("pref_player_decoder"), "hw_fallback") ?: "hw_fallback"
         _playerBuffer.value = prefs.getString(sk("pref_player_buffer"), "normal") ?: "normal"
         _playerAutoSync.value = prefs.getBoolean(sk("pref_player_autosync"), false)
         _playerAutoSkip.value = prefs.getBoolean(sk("pref_player_auto_skip"), false)

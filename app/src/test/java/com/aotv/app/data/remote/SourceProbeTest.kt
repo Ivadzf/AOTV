@@ -161,6 +161,22 @@ class SourceProbeTest {
         assertEquals(-1, nextIndex(list, list.map { it.url }.toSet(), emptySet()))
     }
 
+
+    // ── Rodada 3 (v1.53.0): página/XML de erro NÃO é fonte tocável ──
+    // O critério é a PRIMEIRA tag do corpo: manifesto DASH (mpd), Smooth
+    // Streaming, ou nada de marcação (vídeo binário). Erro HTML (<head>,
+    // <body>, <div>...) e XML de erro (<Error>) são rejeitados.
+
+    @Test fun primeiraTagDoCorpo() {
+        assertEquals("mpd", firstTag("<?xml version=\"1.0\"?><MPD xmlns=\"urn:mpeg:dash\">"))
+        assertEquals("error", firstTag("<?xml encoding=\"utf-8\"?><Error><code>100</code></Error>"))
+        assertEquals("html", firstTag("<html><body>erro</body></html>"))
+        assertEquals("head", firstTag("<head><title>404</title></head>"))
+        assertEquals("mpd", firstTag("\uFEFF<MPD>"))   // BOM real U+FEFF antes da tag: o trimStart tira e a tag conta
+        assertEquals("", firstTag("o payload binário não começa com <"))
+        assertEquals("", firstTag(""))
+    }
+
     // ── Selos do pôster (mesmas regras do webOS) ──
 
     @Test fun resolucaoSoPorPalavraInteira() {

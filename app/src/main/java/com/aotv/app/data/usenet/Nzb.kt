@@ -73,12 +73,46 @@ object NzbParser {
     /**
      * Arquivo é coleção RAR (item 4.1): rejeita com motivo legível — o
      * usuário vê POR QUE a fonte não toca, e o app nunca baixa GBs à toa.
+     *
+     * JOTV 1.0.29 (N3, lote v1.53.0): o nome do arquivo SOZINHO não decide
+     * mais se um NZB de arquivo único toca. Coleção (vários arquivos) e
+     * volume de continuação (.r00/.part2/…) continuam recusados AQUI (pré-
+     * filtro, sem baixar nada) — mas um arquivo ÚNICO com nome .rar passa a
+     * seguir p/ o teste de CONTEÚDO ([rarKindOf], no 1º segmento): indexador
+     * embaralha nome, e um "movie.rar" pode ser um MKV com nome trocado.
      */
     fun rarReason(nzb: Nzb): String? {
         if (nzb.files.size > 1) return "Coleção RAR (${nzb.files.size} partes) — o app toca só arquivo único da Usenet"
         val name = nzb.files.firstOrNull()?.name.orEmpty()
-        if (RAR_PART.containsMatchIn(name)) return "Arquivo RAR — RAR comprimido ou com senha não toca (mesma limitação do JOTV)"
+        // Volume de CONTINUAÇÃO sem o volume 1 (.r00/.part2+.): o vídeo nunca
+        // completa — recusa já pelo nome, sem baixar.
+        if (Regex("\\.(r[0-9][0-9]|s[0-9][0-9]|part(?:[2-9]|[0-9]{2,})\\.rar?)$", RegexOption.IGNORE_CASE).containsMatchIn(name)) {
+            return "Volumes do RAR faltando no NZB — o app toca só arquivo único da Usenet"
+        }
+        // .rar de arquivo único: nome não decide — o conteúdo decide (no 1º segmento).
         return null
+    }
+
+    /** O que o cabeçalho (primeiros bytes) do arquivo diz que ele é. */
+    enum class RarKind { NONE, RAR, TRUNCATED }
+
+    /**
+     * JOTV 1.0.29 (N3, lote v1.53.0): reconhece RAR pelo CONTEÚDO (magic
+     * header), não pelo nome. Assinaturas reais:
+     * - RAR 1.5–4.x: `Rar!\u001a\u0007\u0000` (7 bytes)
+     * - RAR 5.x:     `Rar!\u001a\u0007\u0010\u0000` (8 bytes)
+     * Só `Rar!` (4 bytes, sem a versão) = cabeçalho cortado — volume
+     * incompleto na Usenet (artigo faltando no fim do upload).
+     */
+    fun rarKindOf(head: ByteArray): RarKind {
+        if (head.size < 4) return RarKind.NONE
+        val sig = "Rar!".toByteArray(Charsets.US_ASCII)
+        for (i in 0 until 4) if (head[i] != sig[i]) return RarKind.NONE
+        if (head.size < 7) return RarKind.TRUNCATED
+        if (head[4] != 0x1a.toByte() || head[5] != 0x07.toByte()) return RarKind.TRUNCATED
+        val ver = head[6]
+        if (ver == 0x00.toByte() || ver == 0x01.toByte()) return RarKind.RAR
+        return RarKind.TRUNCATED
     }
 
     fun parse(reader: Reader): Nzb {

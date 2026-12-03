@@ -312,6 +312,24 @@ internal fun explainPlayerError(playerError: String?): Pair<String, String> {
 }
 
 /**
+ * Fix B5/B6 (JOTV 1.0.30, lote v1.53.0): o erro é de DECODER? Caso no aparelho
+ * do relato: `ERROR_CODE_VIDEO_FRAME_PROCESSING_FAILED` (MediaCodecVideoRenderer,
+ * avc1.640028 — o decoder de hardware recusou no configure()) e
+ * `ERROR_CODE_DECODER_INIT_FAILED`. Também casa com MediaCodec/IllegalArgumentException
+ * na causa raiz (o configure() falhando explode ali). Só estes — erro de
+ * rede/container continua trocando de FONTE, não de motor.
+ */
+internal fun isDecoderError(playerError: String?): Boolean {
+    val e = playerError.orEmpty()
+    if (e.isEmpty()) return false
+    return e.contains("ERROR_CODE_VIDEO_FRAME_PROCESSING_FAILED") ||
+        e.contains("ERROR_CODE_DECODER_INIT_FAILED") ||
+        e.contains("ERROR_CODE_DECODING_FAILED") ||
+        e.contains("ERROR_CODE_VIDEO_FRAME_PROCESS_LIMIT_REACHED") ||
+        (e.contains("MediaCodec", true) && e.contains("IllegalArgument", true))
+}
+
+/**
  * Folha "Por que falhou?" (Lote v1.47.2 item 8): explicação simples em cima
  * e dados técnicos embaixo — fonte (nome do addon/servidor), código do
  * ExoPlayer, host da URL (SEM query/token) e o erro completo.
@@ -383,6 +401,8 @@ internal fun SourceFailedOverlay(
     onBack: (() -> Unit)? = null,
     onRetry: (() -> Unit)? = null,
     onChooseSource: (() -> Unit)? = null,
+    /** Fix B5 (JOTV 1.0.30, lote v1.53.0): troca p/ o Libmpv e retenta a MESMA fonte quando o erro é de decoder do ExoPlayer. */
+    onTryMpv: (() -> Unit)? = null,
     /** Nome curto da fonte que falhou ("FrostStream · Servidor Neon · Dublado"). */
     whyProvider: String = "",
     /** Host da URL que falhou, SEM query/token. */
@@ -439,6 +459,18 @@ internal fun SourceFailedOverlay(
                         com.aotv.app.ui.common.AotvButton("Escolher outra fonte", onChooseSource, compact = true)
                     }
                 }
+            }
+            // Fix B5 (JOTV 1.0.30, lote v1.53.0): erro de decoder — o hardware
+            // recusou o vídeo e o padrão do app não tem fallback. Trocar de
+            // FONTE não resolve (o problema é o codec); o Libmpv tem decoders
+            // próprios (e software), então um botão específico troca o motor
+            // e retenta a MESMA fonte. Barato e sem risco de loop (só sob
+            // demanda do usuário; a troca automática 1x é o Fix B6).
+            if (onTryMpv != null) {
+                com.aotv.app.ui.common.AotvButton(
+                    "Tentar no Libmpv", onTryMpv,
+                    tone = com.aotv.app.ui.common.ButtonTone.SECONDARY, compact = true,
+                )
             }
             // Lote v1.47.2 item 8: explicação honesta do erro (folha com frase
             // simples + dados técnicos p/ reportar).
