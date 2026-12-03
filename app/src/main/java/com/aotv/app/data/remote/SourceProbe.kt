@@ -318,6 +318,21 @@ fun nextIndex(list: List<SourceFacts>, tried: Set<String>, failedAddons: Set<Str
 
 // ── Teste das fontes pela rede ────────────────────────────────────────────────
 
+// Rodada 3 (v1.53.0): helper de TOPO (mesmo nível de mvhdSeconds/hlsSeconds, que o
+// teste de unidade resolve sem qualificador). Separa página/XML de erro de manifesto
+// tocável pela primeira tag do corpo.
+internal fun firstTag(text: String): String {
+    val head = text.trimStart('﻿', ' ', '\n', '\r', '\t')
+    // `<?xml ... ?>` é declaração, não elemento — pula antes de casar a tag
+    // (senão todo manifesto DASH/Smooth com declaração volta "" e é lido como
+    // erro; rodada 3, v1.53.0).
+    val decl = Regex("^<\\?[^>]*\\?>\\s*").find(head)
+    val body = if (decl != null) head.substring(decl.value.length) else head
+    if (!body.startsWith("<")) return ""
+    val m = Regex("^<\\s*([A-Za-z][A-Za-z0-9._:-]*)").find(body) ?: return ""
+    return m.groupValues[1].lowercase()
+}
+
 /**
  * Testa fontes sem tocar o vídeo. Baixa só 64 KB com Range e lê ali duração e resolução.
  * Resultado fica em cache por URL (10 min, link de addon expira), e no máximo 4 testes rodam
@@ -384,7 +399,11 @@ class SourceProber @Inject constructor() {
             val src = r.body?.source() ?: return null
             src.request(cap)
             val buf = src.buffer
-            Range(buf.readByteArray(minOf(buf.size, cap)), total, r.request.url.toString())
+            // Correção (rodada 3, v1.53.0): o Content-Type agora VIAJA no Range —
+            // sem ele os campos contentType ficavam sempre "" e metade do fix A3
+            // (rejeitar text/html) e do N4 (manifesto DASH pelo content-type) era código morto.
+            Range(buf.readByteArray(minOf(buf.size, cap)), total, r.request.url.toString(),
+                r.header("Content-Type").orEmpty())
         }
     }
 
@@ -402,12 +421,19 @@ class SourceProber @Inject constructor() {
                 ?: return ProbeResult(false, ms, 0.0, 0)
             val ptext = String(plain.bytes, Charsets.ISO_8859_1)
             if (looksHtml(ptext, plain.contentType)) return ProbeResult(false, plainResponseMs(ms), 0.0, 0)
-            if (ptext.startsWith("#EXTM3U")) return ProbeResult(true, plainResponseMs(ms), hlsDuration(ptext, plain.url), 0)
-            // Manifesto DASH (.mpd/XML) ou conteúdo qualquer que respondeu 200:
-            // é tocável (o ExoPlayer resolve na abertura) — duração/resolução 0.
-            if (plain.contentType.contains("dash", ignoreCase = true) || ptext.startsWith("<")) {
+            if (ptext.startsWith("#EXTM3U")) return ProbeResult(true, plainResponseMs(ms), hlsDuration(ptext, plain.url, headers = headers), 0)
+            // Correção (rodada 3, v1.53.0): aqui `<` não vale mais como "manifesto".
+            // DASH de verdade tem root <MPD> (ou Smooth Streaming <SmoothStreamingMedia>);
+            // XML de ERRO (<?xml…?><Error>) e HTML fora da lista do looksHtml
+            // (<head>, <body>, <div>…) NÃO são tocáveis — vídeo binário nunca
+            // começa com "<".
+            val ptag = firstTag(ptext)
+            if (plain.contentType.contains("dash", ignoreCase = true) ||
+                ptag == "mpd" || ptag == "smoothstreamingmedia"
+            ) {
                 return ProbeResult(true, plainResponseMs(ms), 0.0, 0)
             }
+            if (ptag.isNotEmpty()) return ProbeResult(false, plainResponseMs(ms), 0.0, 0)
             val psec = mvhdSeconds(plain.bytes)
             return ProbeResult(true, plainResponseMs(ms), psec, tkhdHeight(plain.bytes))
         }
@@ -416,11 +442,19 @@ class SourceProber @Inject constructor() {
         // um HTML < 64 KB passava pelo atalho `r.total <= 65_536` como ok=true
         // (o caso BestCine/Selene: 200 com página de erro e nenhum extractor lia).
         if (looksHtml(text, r.contentType)) return ProbeResult(false, ms, 0.0, 0)
-        if (text.startsWith("#EXTM3U")) return ProbeResult(true, ms, hlsDuration(text, r.url), 0)
+        if (text.startsWith("#EXTM3U")) return ProbeResult(true, ms, hlsDuration(text, r.url, headers = headers), 0)
         // JOTV 1.0.30 (N4): manifesto DASH — XML que o ExoPlayer lê sozinho.
-        if (r.contentType.contains("dash", ignoreCase = true) || text.startsWith("<")) {
+        // Correção (rodada 3, v1.53.0): pelo ROOT do XML, não por começar com
+        // `<` — XML de erro (<?xml…?><Error>) não é mais "tocável".
+        val tag = firstTag(text)
+        if (r.contentType.contains("dash", ignoreCase = true) ||
+            tag == "mpd" || tag == "smoothstreamingmedia"
+        ) {
             return ProbeResult(true, ms, 0.0, 0)
         }
+        // Qualquer outro documento de marcação no começo do corpo é página/XML
+        // de erro — não chega ao atalho de tamanho (falso "Testada · respondeu").
+        if (tag.isNotEmpty()) return ProbeResult(false, ms, 0.0, 0)
         val sec = mvhdSeconds(r.bytes)
         val h = tkhdHeight(r.bytes)
         if (sec > 0 || r.total <= 65_536) return ProbeResult(true, ms, sec, h)
@@ -442,16 +476,30 @@ class SourceProber @Inject constructor() {
     private fun looksHtml(text: String, contentType: String): Boolean {
         if (contentType.contains("text/html", ignoreCase = true)) return true
         val head = text.trimStart('﻿', ' ', '\n', '\r', '\t').lowercase()
-        return head.startsWith("<!doctype html") || head.startsWith("<html")
+        if (head.startsWith("<!doctype html") || head.startsWith("<html")) return true
+        return firstTag(head) in HTML_ERROR_TAGS
     }
 
+    /** Tags de abertura típicas de página HTML de erro/aviso (lowercase). */
+    private val HTML_ERROR_TAGS = setOf(
+        "head", "body", "title", "div", "span", "p", "br", "script", "style",
+        "meta", "link", "center", "font", "table", "tr", "td", "h1", "h2", "h3",
+        "iframe", "img", "a", "form", "pre", "b", "i", "ul", "li",
+    )
+
+    /**
+     * Nome da PRIMEIRA tag do corpo (`<?xml…?><Error>` → "error", `<MPD…>` →
+     * "mpd"); "" quando o corpo não começa com marcação. Rodada 3 (v1.53.0):
+     * é o critério único p/ separar página/XML de erro de manifesto tocável.
+     */
+
     /** Duração do HLS. Lista mestre desce um nível para a primeira variante (usa a URL JÁ redirecionada — reuso do JOTV 1.0.30). */
-    private fun hlsDuration(body: String, base: String, depth: Int = 0): Double {
+    private fun hlsDuration(body: String, base: String, depth: Int = 0, headers: Map<String, String> = emptyMap()): Double {
         val variant = hlsVariant(body) ?: return hlsSeconds(body)
         if (depth > 0) return 0.0
         val next = runCatching { java.net.URI(base).resolve(variant).toString() }.getOrNull() ?: return 0.0
-        val b = runCatching { rangeGet(next, null, 10, 2_000_000) }.getOrNull() ?: return 0.0
-        return hlsDuration(String(b.bytes, Charsets.UTF_8), b.url, depth + 1)
+        val b = runCatching { rangeGet(next, null, 10, 2_000_000, headers) }.getOrNull() ?: return 0.0
+        return hlsDuration(String(b.bytes, Charsets.UTF_8), b.url, depth + 1, headers)
     }
 
     private companion object {

@@ -64,12 +64,21 @@ class NewznabClient(private val base: String, private val apiKey: String, privat
         if (b.length > 4 && b.drop(b.length - 4).equals("/api", ignoreCase = true)) b.dropLast(4) else b
     }
 
-    /** O usuário FIXOU o caminho colando a base já com /api (qualquer caixa) — aí ele manda. */
-    private val userPinnedPath: Boolean =
-        base.trim().trimEnd('/').let { it.length > 4 && it.drop(it.length - 4).equals("/api", ignoreCase = true) }
+    /**
+     * Caminho FIXADO pelo usuário, colado na base — DO JEITO QUE VEIO
+     * ("/Api" maiúsculo preservado). Correção (rodada 3, v1.53.0): antes o
+     * código normalizava p/ "/api" minúsculo e, como o fallback de caixa
+     * estava desligado p/ caminho fixado, o indexador "/Api" dava 404 sem
+     * saída — exatamente o caso que motivou o recurso.
+     */
+    private val userApiPath: String? = base.trim().trimEnd('/').let { b ->
+        if (b.length > 4 && b.drop(b.length - 4).equals("/api", ignoreCase = true)) b.drop(b.length - 4) else null
+    }
 
     private fun url(path: String, params: List<Pair<String, String>>): String {
-        val p = if (userPinnedPath) "/api" else (apiPathMemo[root] ?: "/api")
+        // A memória (caminho que já funcionou) vence: se o fallback corrigiu a
+        // caixa uma vez, os próximos pedidos já vão direto no caminho certo.
+        val p = apiPathMemo[root] ?: userApiPath ?: "/api"
         val q = params.joinToString("&") { (k, v) -> "$k=${URLEncoder.encode(v, "UTF-8")}" }
         // Correção (v1.52.0, rodada 2): a chave também vai URL-ENCODED, igual
         // aos demais parâmetros (chave com '+', '&' ou '=' não quebra mais a
@@ -91,20 +100,16 @@ class NewznabClient(private val base: String, private val apiKey: String, privat
         }, limit)
 
     /** Baixa o NZB cru (XML) do release. */
-    fun fetchNzb(releaseId: String): String = http(url("get", listOf("id" to releaseId)), canTryApiCase = !userPinnedPath)
+    fun fetchNzb(releaseId: String): String = http(url("get", listOf("id" to releaseId)))
 
     private fun fetch(path: String, params: List<Pair<String, String>>, limit: Int): List<Release> {
-        val body = http(url(path, params + listOf("limit" to limit.toString(), "extended" to "0")), canTryApiCase = !userPinnedPath)
+        val body = http(url(path, params + listOf("limit" to limit.toString(), "extended" to "0")))
         // Newznab devolve 200 com <error code="…"/> quando a key é ruim.
         errorFrom(body)?.let { throw NewznabException("Indexador Newznab: $it") }
         return parseRss(body)
     }
 
-    /**
-     * [canTryApiCase] = o caminho foi escolhido PELO APP (o usuário não colou
-     * /api na base) — só aí faz sentido o fallback automático p/ "/Api".
-     */
-    private fun http(url: String, canTryApiCase: Boolean = false): String {
+    private fun http(url: String): String {
         val req = try {
             Request.Builder().url(url).header("User-Agent", userAgent).build()
         } catch (e: IllegalArgumentException) {
@@ -122,23 +127,32 @@ class NewznabClient(private val base: String, private val apiKey: String, privat
             throw NewznabException("Indexador Newznab: sem resposta", e)
         }
         resp.use {
-            // 404 no "/api" minúsculo = o indexador pode servir a API no
-            // "/Api" (case-sensitive). Retenta UMA vez com a inicial maiúscula;
-            // confirmando, memoriza p/ todos os próximos clientes deste root.
-            if (it.code == 404 && canTryApiCase && "/api?" in url) {
-                val alt = url.replaceFirst("/api?", "/Api?")
-                val altResp = try {
-                    client.newCall(Request.Builder().url(alt).header("User-Agent", userAgent).build()).execute()
-                } catch (e: IOException) {
-                    throw NewznabException("Indexador Newznab: HTTP 404 (também não respondeu no /Api)", e)
+            // 404 no caminho da API = o indexador pode servir a API na OUTRA
+            // caixa ("/api" ↔ "/Api", servidor case-sensitive). Correção (rodada
+            // 3, v1.53.0): vale TAMBÉM quando o usuário fixou o caminho na base
+            // (colou "/Api" e o serviço só responde "/api", ou vice-versa).
+            // Retenta UMA vez; confirmando, memoriza p/ todos os próximos clientes.
+            if (it.code == 404) {
+                val alt = when {
+                    "/api?" in url -> "/Api?"
+                    "/Api?" in url -> "/api?"
+                    else -> null
                 }
-                altResp.use { a ->
-                    if (a.isSuccessful) {
-                        apiPathMemo[root] = "/Api"
-                        return a.body?.string().orEmpty()
+                if (alt != null) {
+                    val altUrl = url.replaceFirst(if ("/api?" in url) "/api?" else "/Api?", alt)
+                    val altResp = try {
+                        client.newCall(Request.Builder().url(altUrl).header("User-Agent", userAgent).build()).execute()
+                    } catch (e: IOException) {
+                        throw NewznabException("Indexador Newznab: HTTP 404 (também não respondeu no caminho alternativo)", e)
                     }
+                    altResp.use { a ->
+                        if (a.isSuccessful) {
+                            apiPathMemo[root] = alt.dropLast(1)
+                            return a.body?.string().orEmpty()
+                        }
+                    }
+                    throw NewznabException("Indexador Newznab: HTTP 404 (testei $url e o caminho alternativo — confira o endereço do indexador)")
                 }
-                throw NewznabException("Indexador Newznab: HTTP 404 (testei /api e /Api — confira o endereço do indexador)")
             }
             if (!it.isSuccessful) throw NewznabException("Indexador Newznab: HTTP ${it.code}")
             return it.body?.string().orEmpty()
