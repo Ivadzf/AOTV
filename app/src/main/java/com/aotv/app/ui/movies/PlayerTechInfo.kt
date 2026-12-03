@@ -247,9 +247,16 @@ internal fun TechInfoPanel(
     television: Boolean = false,
     /** Stats do torrent P2P (null = fonte não é P2P; a seção some). */
     torrent: TorrentStats? = null,
+    /**
+     * NOVO 3 (lote v1.53.0, ref. JOTV) — "Informações da fonte": pares
+     * label/valor da fonte que está tocando (tipo HTTPS/HTTP/debrid
+     * cache·baixa/Usenet·NNTP/P2P, addon, servidor, tamanho, velocidade).
+     * Null/vazio = sem a seção (nunca inventa linha).
+     */
+    source: List<Pair<String, String>>? = null,
 ) {
-    if (television) TvScaled { TechInfoPanelBody(info, onDismiss, true, torrent) }
-    else TechInfoPanelBody(info, onDismiss, false, torrent)
+    if (television) TvScaled { TechInfoPanelBody(info, onDismiss, true, torrent, source) }
+    else TechInfoPanelBody(info, onDismiss, false, torrent, source)
 }
 
 @Composable
@@ -258,6 +265,7 @@ private fun TechInfoPanelBody(
     onDismiss: () -> Unit,
     television: Boolean,
     torrent: TorrentStats? = null,
+    source: List<Pair<String, String>>? = null,
 ) {
     SidePanel(
         title = "Informações de reprodução",
@@ -268,6 +276,11 @@ private fun TechInfoPanelBody(
         sub = "Dados do stream atual — atualiza ao trocar de fonte ou episódio",
     ) {
         val rows: List<Pair<String, List<Pair<String, String>>>> = listOfNotNull(
+            // NOVO 3 (lote v1.53.0, ref. JOTV): "Informações da fonte" — o que a
+            // fonte É e como está baixando, antes dos dados do stream. Só entra
+            // o que o app sabe de verdade (tipo pelo protocolo/cache, addon,
+            // servidor, tamanho informado, velocidade medida pelo aparelho).
+            source?.takeIf { it.isNotEmpty() }?.let { "FONTE" to it },
             // PLAYBACK ENGINE sempre aparece (é o próprio player, não o stream).
             "PLAYBACK ENGINE" to listOf("Engine" to (info?.engine ?: "ExoPlayer")),
             // takeIf devolve lista anulável — o par só entra quando a lista existe
@@ -310,7 +323,7 @@ private fun TechInfoPanelBody(
             },
         )
         LazyColumn(Modifier.fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            if ((info == null || info.isEmpty) && torrent == null) {
+            if ((info == null || info.isEmpty) && torrent == null && source.isNullOrEmpty()) {
                 item {
                     Text(
                         "Ainda sem dados do stream — aparece quando o vídeo começar a tocar.",

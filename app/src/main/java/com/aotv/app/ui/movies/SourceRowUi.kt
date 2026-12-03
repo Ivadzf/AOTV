@@ -456,11 +456,14 @@ fun CollectionPoster(
 
 // ── Frente 4 (item 4.3b/c, v1.52.0) ─────────────────────────────────────────
 
-/** Pill do TIPO da fonte com ícone: Debrid ⚡, P2P, Direto, Usenet/NNTP. */
+/** Pill do TIPO da fonte com ícone: Debrid ⚡, P2P, Direto, Usenet/NNTP.
+ *  NOVO 1 (lote v1.53.0): o tipo ficou mais específico ("Debrid · em cache",
+ *  "Debrid · vai baixar", "Usenet · NNTP", "HTTPS"/"HTTP") — o ícone casa
+ *  pelo PREFIXO, então os rótulos novos mantêm o visual de antes. */
 @Composable
 fun SourceTypePill(type: String) {
     val (icon, tint) = when {
-        type.equals("Debrid", true) -> Icons.Default.Bolt to Gold
+        type.startsWith("Debrid", true) -> Icons.Default.Bolt to Gold
         type.equals("P2P", true) -> Icons.Default.Hub to TextSecondary
         type.startsWith("Usenet", true) || type.equals("NNTP", true) -> Icons.Default.Hub to TextSecondary
         else -> Icons.Default.Language to Accent

@@ -2545,13 +2545,18 @@ private fun PlayerScreenContent(s: PlayerSession, partyVm: WatchPartyViewModel) 
                     // (conta de debrid resolvendo/cache), P2P (magnet pelo motor
                     // local) ou Direto (link http do addon). Velocidade REAL medida
                     // pelo aparelho entra como chip junto (0 = sem medição, some).
+                    // NOVO 1 (lote v1.53.0): aqui o que decide é o que está TOCANDO
+                    // (playVia) — debrid tocando = Debrid (em cache quando o debrid
+                    // confirma, senão genérico); o http direto ganha HTTP/HTTPS.
                     val sourceType = run {
                         val u = streamUrl ?: activeUrl
                         when {
                             u.isBlank() -> ""
                             TorrentMagnet.isMagnet(u) && playVia != "debrid" -> "P2P"
-                            playVia == "debrid" -> "Debrid"
-                            u.startsWith("http") && episodeVm.debridCached(u) == true -> "Debrid"
+                            playVia == "debrid" -> if (episodeVm.debridCached(u) == true) "Debrid · em cache" else "Debrid"
+                            u.startsWith("http") && episodeVm.debridCached(u) == true -> "Debrid · em cache"
+                            u.startsWith("https://", true) -> "HTTPS"
+                            u.startsWith("http://", true) -> "HTTP"
                             else -> "Direto"
                         }
                     }
@@ -2727,11 +2732,44 @@ private fun PlayerScreenContent(s: PlayerSession, partyVm: WatchPartyViewModel) 
             LaunchedEffect(streamUrl, playVia) {
                 while (true) { refreshTorrentStats(); delay(2_000) }
             }
+            // NOVO 2/3 (lote v1.53.0, ref. JOTV): seção "FONTE" no painel — tipo
+            // (HTTPS/HTTP/debrid cache·baixa/Usenet·NNTP/P2P), addon, servidor,
+            // tamanho e VELOCIDADE DE DOWNLOAD medida pelo aparelho (RX do UID,
+            // o mesmo netSpeedBps do chip dos controles — é o "buffer" baixando
+            // no caso http). O P2P tem a velocidade dele na seção TORRENT, que
+            // vem do libtorrent (aqui é a rede inteira do app, medida de verdade).
+            val infoSrc = currentSources.getOrNull(currentSourceIdx)
+            val sourceRows = buildList {
+                val u = streamUrl ?: activeUrl
+                if (u != null && u.isNotBlank()) add("Tipo" to sourceTypeOf(u))
+                if (infoSrc != null && infoSrc.addon.isNotBlank()) add("Addon" to infoSrc.addon)
+                if (infoSrc != null) {
+                    val srv = releaseInfo(infoSrc.stream ?: com.aotv.app.data.remote.StremioStream(infoSrc.label, infoSrc.url, infoSrc.addon), title).server
+                    if (srv.isNotBlank()) add("Servidor" to srv)
+                }
+                infoSrc?.stream?.fileSize?.takeIf { it > 0 }?.let {
+                    add("Tamanho" to com.aotv.app.data.local.MobileDataUsage.formatBytes(it))
+                }
+                if (u != null && TorrentMagnet.isMagnet(u) && episodeVm.debridLabel() != null) {
+                    add("Cache do debrid" to when (episodeVm.debridCached(u)) {
+                        true -> "em cache"
+                        false -> "vai baixar"
+                        null -> "—"
+                    })
+                }
+                if (torrentStats == null && netSpeedBps > 0L) {
+                    add("Velocidade (rede)" to when {
+                        netSpeedBps >= 1_000_000L -> "%.1f MB/s".format(netSpeedBps / 1_000_000.0)
+                        else -> "${netSpeedBps / 1_000} KB/s"
+                    })
+                }
+            }
             TechInfoPanel(
                 info = techInfo,
                 onDismiss = { sourcePanelOpen = false },
                 television = isTv,
                 torrent = torrentStats,
+                source = sourceRows.takeIf { it.isNotEmpty() },
             )
         } else if (sourcePanelOpen && !locked && panelKind == "color") {
             ColorFilterPanel(
@@ -5555,11 +5593,23 @@ class PlayerSession(
     // Frente 4 (item 4.3b, v1.52.0): TIPO da fonte pelo que se sabe de fato —
     // magnet sem cache no debrid = P2P; cache pronto (ou link via debrid) =
     // Debrid; nntp/nzb = Usenet (motor 4.1); http = Direto. Sem pista, "".
+    // NOVO 1 (lote v1.53.0, ref. JOTV): o tipo ficou MAIS ESPECÍFICO, só com o
+    // que dá pra saber de verdade — HTTP vs HTTPS no protocolo do link;
+    // debrid distingue EM CACHE (o debrid já tem o torrent pronto) de VAI
+    // BAIXAR (o magnet vai ser mandado p/ a conta do debrid na hora de tocar);
+    // Usenet ganha o NNTP explícito (o motor próprio fala NNTP). Nada inventado:
+    // sem conta de debrid, magnet segue "P2P"; sem saber o cache (null), fica
+    // só "Debrid".
     fun sourceTypeOf(url: String): String = when {
-        url.startsWith("nntp://", true) || url.startsWith("nzb://", true) || url.startsWith("usenet://", true) -> "Usenet"
-        TorrentMagnet.isMagnet(url) -> if (episodeVm.debridCached(url) == true) "Debrid" else "P2P"
-        episodeVm.debridCached(url) == true -> "Debrid"
-        url.startsWith("http", true) -> "Direto"
+        url.startsWith("nntp://", true) || url.startsWith("nzb://", true) || url.startsWith("usenet://", true) -> "Usenet · NNTP"
+        TorrentMagnet.isMagnet(url) -> when (episodeVm.debridCached(url)) {
+            true -> "Debrid · em cache"
+            false -> if (episodeVm.debridLabel() != null) "Debrid · vai baixar" else "P2P"
+            null -> if (episodeVm.debridLabel() != null) "Debrid" else "P2P"
+        }
+        episodeVm.debridCached(url) == true -> "Debrid · em cache"
+        url.startsWith("https://", true) -> "HTTPS"
+        url.startsWith("http://", true) -> "HTTP"
         else -> ""
     }
 

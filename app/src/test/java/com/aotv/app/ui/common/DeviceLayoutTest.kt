@@ -13,7 +13,8 @@ class DeviceLayoutTest {
         leanback: Boolean = false,
         televisionFeature: Boolean = false,
         fontScale: Float = 1f,
-    ) = resolveDeviceLayout(mode, televisionMode, leanback, televisionFeature, width, height, fontScale)
+        touchscreen: Boolean = true,
+    ) = resolveDeviceLayout(mode, televisionMode, leanback, televisionFeature, width, height, fontScale, touchscreen)
 
     @Test fun modoTelevisaoUsaControleRemoto() {
         assertEquals(DeviceLayout.TV, layout(televisionMode = true))
@@ -102,5 +103,34 @@ class DeviceLayoutTest {
     @Test fun modoDeToqueAindaAdaptaTabletECelular() {
         assertEquals(DeviceLayout.PHONE, layout(mode = PlatformMode.PHONE))
         assertEquals(DeviceLayout.TABLET, layout(800, 1000, PlatformMode.PHONE))
+    }
+
+    // NOVO 4 (lote v1.53.0): box de TV sem nenhum sinal de TV (nem leanback,
+    // nem FEATURE_TELEVISION, nem modo TELEVISION) — tela grande e SEM toque
+    // é TV de controle remoto, não tablet.
+    @Test fun telaGrandeSemToqueSemSinalDeTvETv() {
+        assertEquals(DeviceLayout.TV, layout(1280, 720, touchscreen = false))
+        assertEquals(DeviceLayout.TV, layout(960, 540, touchscreen = false))
+        assertEquals(DeviceLayout.TV, layout(1920, 1080, touchscreen = false))
+    }
+
+    @Test fun telaComToqueContinuaTabletOuCelular() {
+        assertEquals(DeviceLayout.TABLET, layout(1280, 720))
+        assertEquals(DeviceLayout.TABLET, layout(1920, 1080))
+    }
+
+    @Test fun escolhaManualDeToqueVenceOFallbackSemToque() {
+        assertEquals(
+            DeviceLayout.TABLET,
+            layout(1280, 720, PlatformMode.PHONE, touchscreen = false),
+        )
+    }
+
+    @Test fun telaPequenaSemToqueContinuaCompacta() {
+        assertEquals(DeviceLayout.PHONE, layout(640, 360, touchscreen = false))
+    }
+
+    @Test fun fonteAmpliadaPodePedirLayoutDeToqueSemSinalDeTv() {
+        assertEquals(DeviceLayout.TABLET, layout(1280, 800, touchscreen = false, fontScale = 2f))
     }
 }
