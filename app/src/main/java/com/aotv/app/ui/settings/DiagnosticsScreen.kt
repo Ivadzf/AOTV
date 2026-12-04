@@ -281,10 +281,12 @@ fun DiagnosticsScreen(
             // também quando o registro atual já termina SEM "destroy: ok" (e a
             // última linha não é o próprio aviso, que já cai no teste de cima).
             val mpvStepLines = state.mpvSteps.lines().filter { it.isNotBlank() }
+            // (R2 do review, v1.54.0): a exclusão de "(possível crash nativo)"
+            // que estava aqui era código morto — se a última linha é o próprio
+            // aviso, o primeiro ramo do || já é true.
             val mpvSessaoSemFim = state.mpvSteps.contains("sessão anterior terminou sem encerramento limpo") ||
                 (mpvStepLines.isNotEmpty() &&
-                    !mpvStepLines.last().endsWith("destroy: ok") &&
-                    !mpvStepLines.last().endsWith("(possível crash nativo)"))
+                    !mpvStepLines.last().endsWith("destroy: ok"))
             if (mpvSessaoSemFim) {
                 DiagCard {
                     Text(

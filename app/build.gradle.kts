@@ -254,8 +254,8 @@ dependencies {
     // SEM NDK no CI, SEM compilar código nativo. Maven Central, MIT.
     // v1.54.0 (Fix A1): volta p/ a 0.1.11 — a 0.1.12 morre de forma nativa dentro
     // do mpv.create() no aparelho do teste (6× no mesmo passo, "init: opções" →
-    // morte sem "init: mpv.create() ok"), e a linha 0.2.x NÃO é opção: publica
-    // só .module KMP sem nenhum .aar Android no Maven Central e exige stdlib
+    // morte sem "init: mpv.create() ok"), e a linha 0.2.x NÃO é opção: o .module
+    // declara variantes Android, mas nenhum .aar é publicado no Maven Central, e ela exige stdlib
     // Kotlin 2.3 (o app usa 2.1.20). API da classe MPV é idêntica entre 0.1.11
     // e 0.1.12 (javap diff vazio) — troca de 1 linha, sem mudança de código.
     implementation("io.github.abdallahmehiz:mpv-android-lib:0.1.11")

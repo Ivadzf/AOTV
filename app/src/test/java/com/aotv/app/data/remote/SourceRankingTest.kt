@@ -17,12 +17,12 @@ class SourceRankingTest {
 
     private val aparelhoHevcSo1080 = DeviceVideoCaps(
         maxDisplayHeight = 1088, hevc = true, hevc4k = false, hevc10bit = false,
-        av1 = false, av14k = false, h2644k = false,
+        av1 = false, av14k = false, h2644k = false, h264 = true,
     )
 
     private val aparelhoCompleto = DeviceVideoCaps(
         maxDisplayHeight = 4352, hevc = true, hevc4k = true, hevc10bit = true,
-        av1 = true, av14k = true, h2644k = true,
+        av1 = true, av14k = true, h2644k = true, h264 = true,
     )
 
     @Test
@@ -102,5 +102,39 @@ class SourceRankingTest {
         val facts = listOf(mk(0, "Filme.2160p.HEVC.HDR"), mk(1, "Filme.1080p.HEVC"))
         val r = rankSources(facts = facts, hideUnplayable = true, supportedCodecs = setOf("HEVC"))
         assertEquals(2, r.size)
+    }
+
+    @Test
+    fun h264QuatroKSemNivel4kEEscondido() {
+        val suporta = setOf("H264")
+        // Review (v1.54.0, correção 2): maxDisplayHeight 4352 vem de OUTRO
+        // decoder (HEVC 8K, p. ex.) — o gate antigo nunca esconderia um
+        // H264 4K neste aparelho. Com o campo h264, o AVC 4K sai mesmo
+        // com o display chegando a 4K.
+        val avcSo1080 = DeviceVideoCaps(
+            maxDisplayHeight = 4352, hevc = true, hevc4k = true, hevc10bit = true,
+            av1 = false, av14k = false, h2644k = false, h264 = true,
+        )
+        assertFalse(isPlayableOnDevice("Filme.2160p.x264", suporta, avcSo1080))
+        // H264 1080p no mesmo aparelho: passa.
+        assertTrue(isPlayableOnDevice("Filme.1080p.x264", suporta, avcSo1080))
+        // Sem decoder AVC (h264 = false): a regra granular não age — o
+        // filtro por nome já cobre o caso (H264 fora do suporte).
+        val semAvc = avcSo1080.copy(h264 = false)
+        assertTrue(isPlayableOnDevice("Filme.2160p.x264", suporta, semAvc))
+    }
+
+    @Test
+    fun rotulosHlgEBt2020DenunciamDezBit() {
+        val suporta = setOf("HEVC")
+        val semMain10 = aparelhoHevcSo1080.copy(hevc4k = false)
+        // Review (v1.54.0, correção 5): HLG e BT.2020 também são 10-bit em
+        // HEVC — antes escapavam do regex e a fonte quebraria no
+        // configure() (o mesmo bug do Prism, noutro rótulo).
+        assertFalse(isPlayableOnDevice("Filme.1080p.HEVC.HLG", suporta, semMain10))
+        assertFalse(isPlayableOnDevice("Filme.1080p.HEVC.BT2020", suporta, semMain10))
+        assertFalse(isPlayableOnDevice("Filme.1080p.HEVC.BT.2020", suporta, semMain10))
+        // SDR (sem 10-bit citado): passa.
+        assertTrue(isPlayableOnDevice("Filme.1080p.HEVC", suporta, semMain10))
     }
 }

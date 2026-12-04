@@ -212,7 +212,16 @@ class MovieDetailViewModel @Inject constructor(
     // v1.54.0 (ref. CinemaOS DeviceVideoCaps): capacidades granulares por codec
     // (perfil/nível, 4K, 10-bit) — o nome do codec não diz se o HEVC do aparelho
     // chega a 4K ou Main10 (caso Prism: HEVC 4K HDR recusado no configure()).
-    private val videoCaps by lazy { com.aotv.app.data.remote.deviceVideoCaps() }
+    // R4 do review (v1.54.0): o MediaCodecList não muda em runtime — medir
+    // 1× por processo (memo) em vez de 1× por tela de detalhe aberta.
+    private val videoCaps by lazy { com.aotv.app.data.remote.DeviceCapsMemo.current }
+
+    /** A4 (v1.54.0, review — correção 4): o aparelho toca a fonte com este
+     *  rótulo? Nome do codec + perfil medido (4K/10-bit). Com o filtro
+     *  "só o que toca" desligado, alimenta o selo "Não toca neste
+     *  aparelho" no cartão da fonte (mesmo caminho no celular e na TV). */
+    fun isPlayable(label: String): Boolean =
+        com.aotv.app.data.remote.isPlayableOnDevice(label, supportedCodecs, videoCaps)
 
     /** Última fonte à mão neste título, quando a pref "lembrar" está ligada. */
     fun lastPickForTitle(): com.aotv.app.data.local.LastSourcePick? {

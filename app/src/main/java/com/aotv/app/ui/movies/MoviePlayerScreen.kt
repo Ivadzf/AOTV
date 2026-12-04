@@ -4672,6 +4672,13 @@ class PlayerSession(
         }
         duration = mpv.durationMs().coerceAtLeast(0L)
         movieStarted = true
+        // Fix B1 no mpv (v1.54.0, review — correção 1): este handler é o
+        // espelho do STATE_READY do ExoPlayer — se a fonte demorou mais de
+        // 12 s e o efeito de timeout já marcou sourceFailed/playerError, o
+        // overlay ficava preso por cima do stream tocando (o mesmo bug do
+        // Fix B, no outro motor). Zerar junto com o movieStarted.
+        sourceFailed = false
+        playerError = null
         switching = false
         // Lote de correções (v1.42.0) — Problema 3: a troca de motor
         // terminou (o motor novo está tocando) — tira o "Trocando de

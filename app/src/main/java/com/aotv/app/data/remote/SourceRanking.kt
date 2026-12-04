@@ -241,6 +241,11 @@ data class DeviceVideoCaps(
     val av1: Boolean,
     val av14k: Boolean,
     val h2644k: Boolean,
+    /** H264/AVC existe no aparelho (v1.54.0, review — correção 2): o gate
+     *  antigo usava maxDisplayHeight, que é de QUALQUER decoder — num
+     *  aparelho com decoder 4K de outro codec, um H264 4K nunca era
+     *  escondido mesmo com o AVC só chegando a 1080p. */
+    val h264: Boolean = false,
 )
 
 /**
@@ -252,10 +257,17 @@ data class DeviceVideoCaps(
 fun deviceVideoCaps(): DeviceVideoCaps {
     var maxH = 0
     var hevc = false; var hevc4k = false; var hevc10bit = false
-    var av1 = false; var av14k = false; var h2644k = false
+    var av1 = false; var av14k = false; var h2644k = false; var h264 = false
     runCatching {
         MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.forEach { info ->
             if (info.isEncoder) return@forEach
+            // (v1.54.0, review — correção 3) SÓ DECODER DE HARDWARE: a
+            // tabela é de capacidade real de reprodução — sem FFmpeg
+            // embutido, um "toca" que só existe em software não vale, e um
+            // decoder de software declarando Main10/4K inflaria os caps e
+            // manteria na lista uma fonte que o configure() recusa.
+            // API < 29 (sem isHardwareAccelerated): mantém o comportamento.
+            if (android.os.Build.VERSION.SDK_INT >= 29 && !info.isHardwareAccelerated) return@forEach
             info.supportedTypes.forEach { mime0 ->
                 val cc = runCatching { info.getCapabilitiesForType(mime0) }.getOrNull() ?: return@forEach
                 val vc = cc.videoCapabilities ?: return@forEach
@@ -273,16 +285,23 @@ fun deviceVideoCaps(): DeviceVideoCaps {
                         if (main10) hevc10bit = true
                     }
                     "video/av01" -> { av1 = true; if (tem4k) av14k = true }
-                    "video/avc" -> if (tem4k) h2644k = true
+                    "video/avc" -> { h264 = true; if (tem4k) h2644k = true }
                 }
             }
         }
     }
-    return DeviceVideoCaps(maxH, hevc, hevc4k, hevc10bit, av1, av14k, h2644k)
+    return DeviceVideoCaps(maxH, hevc, hevc4k, hevc10bit, av1, av14k, h2644k, h264)
 }
 
-/** 10-bit citado no rótulo: "10bit", HDR/DV (todos usam Main10 em HEVC). */
-private val TENBIT_RE = Regex("\\b(10\\s*-?\\s*bit|hdr10\\+?|hdr|dv|dovi|dolby[ .-]?vision)\\b", RegexOption.IGNORE_CASE)
+/** 10-bit citado no rótulo: "10bit", HDR/DV, HLG e BT.2020 (todos usam Main10 em HEVC). */
+/**
+ * Cache 1× por processo das caps (R4 do review, v1.54.0): o MediaCodecList
+ * do aparelho não muda em runtime — medir 1× e reusar em toda tela de
+ * detalhe, em vez de varrer de novo a cada abertura.
+ */
+object DeviceCapsMemo { val current: DeviceVideoCaps by lazy { deviceVideoCaps() } }
+
+private val TENBIT_RE = Regex("\\b(10\\s*-?\\s*bit|hdr10\\+?|hdr|hlg|bt\\.?2020|dv|dovi|dolby[ .-]?vision)\\b", RegexOption.IGNORE_CASE)
 
 /** O aparelho toca esta fonte? Sem codec citado, assume que sim.
  *
@@ -295,7 +314,6 @@ private val TENBIT_RE = Regex("\\b(10\\s*-?\\s*bit|hdr10\\+?|hdr|dv|dovi|dolby[ 
 fun isPlayableOnDevice(label: String, supported: Set<String>, caps: DeviceVideoCaps? = null): Boolean {
     if (supported.isEmpty()) return true
     val codec = codecOf(label)
-    if (codec.isNotBlank() && codec !in supported) return false
     if (caps != null && codec.isNotBlank() && codec in supported) {
         val eh4k = qualityRankOf(label) >= 2160
         val eh10bit = TENBIT_RE.containsMatchIn(label)
@@ -305,7 +323,7 @@ fun isPlayableOnDevice(label: String, supported: Set<String>, caps: DeviceVideoC
                 if (eh10bit && caps.hevc && !caps.hevc10bit) return false
             }
             "AV1" -> if (eh4k && caps.av1 && !caps.av14k) return false
-            "H264" -> if (eh4k && caps.h2644k == false && caps.maxDisplayHeight in 1..2159) return false
+            "H264" -> if (eh4k && caps.h264 && !caps.h2644k) return false
         }
     }
     return codec.isBlank() || codec in supported
