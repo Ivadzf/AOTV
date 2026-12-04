@@ -1,5 +1,6 @@
 package com.aotv.app.data.remote
 
+import android.media.MediaCodecInfo
 import android.media.MediaCodecList
 import com.aotv.app.data.local.LastSourcePick
 import com.aotv.app.data.torrent.TorrentMagnet
@@ -220,10 +221,93 @@ fun deviceSupportedCodecs(): Set<String> {
     return out
 }
 
-/** O aparelho toca esta fonte? Sem codec citado, assume que sim. */
-fun isPlayableOnDevice(label: String, supported: Set<String>): Boolean {
+/**
+ * Capacidades de vídeo do aparelho POR CODEC (v1.54.0, ref. CinemaOS
+ * DeviceVideoCaps): o nome do codec no `deviceSupportedCodecs()` não diz
+ * perfil/nível — um HEVC que o aparelho decodifica pode recusar 4K ou
+ * 10-bit no configure() (o caso FrostStream · Prism de 2026-12-03:
+ * HEVC 4K HDR, NO_EXCEEDS_CAPABILITIES, ERROR_CODE_VIDEO_FRAME_PROCESSING_FAILED).
+ * Aqui vai o dado medido (MediaCodecInfo), não suposição — sem dado, tudo
+ * false e o filtro granular não esconde nada (só age com dado real).
+ */
+data class DeviceVideoCaps(
+    /** Maior altura suportada por algum decodificador (0 = sem dado). */
+    val maxDisplayHeight: Int,
+    val hevc: Boolean,
+    /** HEVC chega a 2160p (3840×2160 @ 30 fps). */
+    val hevc4k: Boolean,
+    /** HEVC aceita perfil Main10 (10-bit — HDR/DV usam Main10). */
+    val hevc10bit: Boolean,
+    val av1: Boolean,
+    val av14k: Boolean,
+    val h2644k: Boolean,
+)
+
+/**
+ * Mede as capacidades granulares via MediaCodecList (mesmo caminho do
+ * [deviceSupportedCodecs], que já é o caminho certo na Media3 —
+ * getCapabilitiesForType não existe lá). areSizeAndRateSupported consulta
+ * o NÍVEL suportado pelo decoder, não só o nome do codec.
+ */
+fun deviceVideoCaps(): DeviceVideoCaps {
+    var maxH = 0
+    var hevc = false; var hevc4k = false; var hevc10bit = false
+    var av1 = false; var av14k = false; var h2644k = false
+    runCatching {
+        MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.forEach { info ->
+            if (info.isEncoder) return@forEach
+            info.supportedTypes.forEach { mime0 ->
+                val cc = runCatching { info.getCapabilitiesForType(mime0) }.getOrNull() ?: return@forEach
+                val vc = cc.videoCapabilities ?: return@forEach
+                maxH = maxOf(maxH, runCatching { vc.supportedHeights.upper }.getOrDefault(0))
+                val tem4k = runCatching { vc.areSizeAndRateSupported(3840, 2160, 30.0) }.getOrDefault(false)
+                when (mime0.lowercase()) {
+                    "video/hevc" -> {
+                        hevc = true
+                        if (tem4k) hevc4k = true
+                        val main10 = cc.profileLevels.any {
+                            it.profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10 ||
+                                it.profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10 ||
+                                it.profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10Plus
+                        }
+                        if (main10) hevc10bit = true
+                    }
+                    "video/av01" -> { av1 = true; if (tem4k) av14k = true }
+                    "video/avc" -> if (tem4k) h2644k = true
+                }
+            }
+        }
+    }
+    return DeviceVideoCaps(maxH, hevc, hevc4k, hevc10bit, av1, av14k, h2644k)
+}
+
+/** 10-bit citado no rótulo: "10bit", HDR/DV (todos usam Main10 em HEVC). */
+private val TENBIT_RE = Regex("\\b(10\\s*-?\\s*bit|hdr10\\+?|hdr|dv|dovi|dolby[ .-]?vision)\\b", RegexOption.IGNORE_CASE)
+
+/** O aparelho toca esta fonte? Sem codec citado, assume que sim.
+ *
+ * v1.54.0 (ref. CinemaOS DeviceVideoCaps): com [caps] medido, além do nome
+ * do codec, confere o PERFIL — HEVC 4K sem hevc4k, HEVC 10-bit/HDR sem
+ * hevc10bit, AV1 4K sem av14k e H264 4K sem h2644k são recusados. As
+ * regras só agem quando o decoder do codec EXISTE (hevc/av1 true) — sem
+ * decoder, o filtro por nome já esconde; sem dado medido, nada esconde.
+ */
+fun isPlayableOnDevice(label: String, supported: Set<String>, caps: DeviceVideoCaps? = null): Boolean {
     if (supported.isEmpty()) return true
     val codec = codecOf(label)
+    if (codec.isNotBlank() && codec !in supported) return false
+    if (caps != null && codec.isNotBlank() && codec in supported) {
+        val eh4k = qualityRankOf(label) >= 2160
+        val eh10bit = TENBIT_RE.containsMatchIn(label)
+        when (codec) {
+            "HEVC" -> {
+                if (eh4k && caps.hevc && !caps.hevc4k) return false
+                if (eh10bit && caps.hevc && !caps.hevc10bit) return false
+            }
+            "AV1" -> if (eh4k && caps.av1 && !caps.av14k) return false
+            "H264" -> if (eh4k && caps.h2644k == false && caps.maxDisplayHeight in 1..2159) return false
+        }
+    }
     return codec.isBlank() || codec in supported
 }
 
@@ -430,6 +514,8 @@ fun rankSources(
     langFilter: String = SOURCE_LANG_ALL,
     hideUnplayable: Boolean = false,
     supportedCodecs: Set<String> = emptySet(),
+    /** Capacidades granulares por codec (v1.54.0, ref. CinemaOS) — null = só o nome do codec. */
+    videoCaps: DeviceVideoCaps? = null,
     lastPick: LastSourcePick? = null,
     originalFirst: Boolean = false,
     runtimeMin: Int = 0,
@@ -447,7 +533,7 @@ fun rankSources(
             SOURCE_LANG_ORIGINAL -> r.fact.lang.isEmpty()
             else -> true
         }
-    }.filter { r -> !hideUnplayable || isPlayableOnDevice(r.fact.label, supportedCodecs) }
+    }.filter { r -> !hideUnplayable || isPlayableOnDevice(r.fact.label, supportedCodecs, videoCaps) }
     val ordered = scored.sortedWith(
         compareBy<RankedSource> { manualIdx[it.fact.addon.lowercase()] ?: Int.MAX_VALUE }
             .thenByDescending { it.score }

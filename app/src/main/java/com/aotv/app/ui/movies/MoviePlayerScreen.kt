@@ -1185,6 +1185,16 @@ private fun PlayerSourceEffects(s: PlayerSession) = with(s) {
                 buffering = state == Player.STATE_BUFFERING
                 if (state == Player.STATE_READY) {
                     duration = exoPlayer.duration.coerceAtLeast(0L); movieStarted = true
+                    // Fix B1 (v1.54.0): a fonte TOCOU — nada limpava sourceFailed/
+                    // playerError quando a reprodução começa (só as 3 ações do
+                    // overlay zeravam), então o overlay "Fonte indisponível" da
+                    // fonte ANTERIOR ficava preso por cima do stream tocando
+                    // (Prism falhou → Zephyr tocou → overlay com texto velho).
+                    // Zera os dois aqui, no mesmo ponto onde movieStarted vira
+                    // true; se a fonte atual falhar depois, o onPlayerError marca
+                    // tudo de novo.
+                    sourceFailed = false
+                    playerError = null
                     // Lote 17 item 1: tocou de verdade — o host ganha um acerto
                     // na saúde aprendida (1x por URL nesta sessão).
                     streamUrl?.let { noteSourceReady(it) }
@@ -5560,6 +5570,12 @@ class PlayerSession(
     fun applyMovieSource(idx: Int, manual: Boolean = false) {
         val src = currentSources.getOrNull(idx) ?: return
         saveNow() // salva a posição da fonte atual antes de trocar
+        // Fix B2 (v1.54.0): a fonte NOVA merece a folha limpa — zera o erro da
+        // anterior na troca (manual e automática; o nextMovieSource passa aqui
+        // também). O texto velho não sobrevive à troca; se a nova fonte falhar,
+        // o movieErrored/timeout marca tudo de novo.
+        playerError = null
+        sourceFailed = false
         userLockedSource = manual || pinnedSource
         // Escolha à mão vira a preferência levada pros próximos episódios. Troca automática
         // (fallback por erro) NÃO mexe nisso, senão uma falha pontual sequestraria a escolha.

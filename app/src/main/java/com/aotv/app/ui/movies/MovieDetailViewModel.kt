@@ -209,6 +209,10 @@ class MovieDetailViewModel @Inject constructor(
      * sorteio; aqui o #1 do detalhe é o #1 do player.
      */
     private val supportedCodecs by lazy { com.aotv.app.data.remote.deviceSupportedCodecs() }
+    // v1.54.0 (ref. CinemaOS DeviceVideoCaps): capacidades granulares por codec
+    // (perfil/nível, 4K, 10-bit) — o nome do codec não diz se o HEVC do aparelho
+    // chega a 4K ou Main10 (caso Prism: HEVC 4K HDR recusado no configure()).
+    private val videoCaps by lazy { com.aotv.app.data.remote.deviceVideoCaps() }
 
     /** Última fonte à mão neste título, quando a pref "lembrar" está ligada. */
     fun lastPickForTitle(): com.aotv.app.data.local.LastSourcePick? {
@@ -229,6 +233,7 @@ class MovieDetailViewModel @Inject constructor(
             langFilter = prefs.sourceLangFilter,
             hideUnplayable = prefs.sourceHideUnplayable,
             supportedCodecs = supportedCodecs,
+            videoCaps = videoCaps,
             lastPick = lastPickForTitle(),
             originalFirst = prefs.sourceOriginalFirst,
             runtimeMin = _uiState.value.runtimeMin,
