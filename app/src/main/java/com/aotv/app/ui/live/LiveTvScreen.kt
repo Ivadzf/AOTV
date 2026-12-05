@@ -560,7 +560,11 @@ fun LiveTvScreen(
     // com canal em foco/toque longo. Fechar pelo X (e ao trocar de foco
     // para outro canal, o painel recomeça com debounce).
     if (listPreview) {
-        previewChannel?.let { pc ->
+        // OwnTV 10 (lote v1.54.0): canal de TV de ADDON nasce com url em
+        // branco (o stream só existe depois de resolver /stream/tv/{id}.json,
+        // o que só o playChannel faz) — prévia nele falharia em silêncio
+        // (painel preto sem motivo). Sem url tocável, não abre painel.
+        previewChannel?.takeIf { it.url.isNotBlank() }?.let { pc ->
             LivePreviewPanel(
                 channel = pc,
                 onDismiss = { previewChannel = null },

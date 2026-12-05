@@ -229,6 +229,8 @@ internal val SCOPED_KEYS = listOf(
     "live_refresh_lists_hours", "live_refresh_epg_hours",
     "live_show_logos", "live_show_names", "live_show_numbers", "live_clean_group_names",
     "live_backup_channel", "live_in_continue", "live_remember_audio", "live_catchup_hls",
+    // OwnTV 9/10 (lote v1.54.0): timeshift local e prévia na lista, por perfil.
+    "live_timeshift_min", "live_list_preview",
     "live_audio_v1", "live_group_favorites_v1",
     // Lote 12 (v1.22.0) — Live TV parte 2 (Frente 1): Multiview, gerenciar
     // canais (ocultar, ordem, renomear, grupo, número), Assign EPG + time
@@ -4634,6 +4636,9 @@ class PlatformPrefs @Inject constructor(
         _liveInContinue.value = prefs.getBoolean(sk("live_in_continue"), true)
         _liveRememberAudio.value = prefs.getBoolean(sk("live_remember_audio"), true)
         _liveCatchupHls.value = prefs.getBoolean(sk("live_catchup_hls"), false)
+        // OwnTV 9/10 (lote v1.54.0): timeshift local (0 = desligado, 0-60) e prévia.
+        _liveTimeshiftMin.value = prefs.getInt(sk("live_timeshift_min"), 0).coerceIn(0, 60)
+        _liveListPreview.value = prefs.getBoolean(sk("live_list_preview"), false)
         // Lote 9 — Hub da Live TV (v1.19.0): grupos favoritos, por perfil.
         _liveGroupFavorites.value = readStringList("live_group_favorites_v1")
         // Lote 11 (v1.21.0): grupos trancados com o PIN dos pais, por perfil.

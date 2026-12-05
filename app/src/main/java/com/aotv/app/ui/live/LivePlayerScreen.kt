@@ -209,7 +209,14 @@ fun LivePlayerScreen(
             return@LaunchedEffect
         }
         try {
-            tsRecorder.start(c.url, c.headers)
+            // Mesmos headers do play(): UA/Referer da FONTE entram quando o
+            // canal não trouxe os próprios (fonte que exige UA próprio daria
+            // 403 no gravador e nenhum pedaço entraria no anel).
+            val srcTs = latestSourceState.value
+            val tsHeaders = com.aotv.app.data.live.LiveSourceTuning.headersFor(
+                c.headers, srcTs?.userAgent ?: "", srcTs?.referer ?: "",
+            )
+            tsRecorder.start(c.url, tsHeaders)
             while (true) {
                 tsChunks = tsRecorder.ring.chunks
                 delay(2_000)
@@ -384,6 +391,13 @@ fun LivePlayerScreen(
 
     // Lido dentro do listener (criado 1x): ENDED só é erro na live, não no catch-up.
     val latestInCatchup by rememberUpdatedState(inCatchup)
+    // OwnTV 9 (lote v1.54.0): lido no listener — ENDED em MODO TIMESHIFT é
+    // o fim do buffer gravado (ConcatenatingMediaSource fixa), não morte da
+    // fonte: volta ao vivo em vez de disparar o failover. A ação é o
+    // `play()` do canal — declarado MAIS ABAIXO, então chega por aqui por
+    // este holder (preenchido logo depois da declaração do play()).
+    val latestTsMode by rememberUpdatedState(tsMode)
+    var voltarAoVivoAcao: (() -> Unit)? by remember { mutableStateOf(null) }
     DisposableEffect(player) {
         val l = object : Player.Listener {
             override fun onPlaybackStateChanged(state: Int) {
@@ -394,7 +408,12 @@ fun LivePlayerScreen(
                 // imagem voltando sozinha em ~1 min). Trata como erro p/ entrar
                 // na retomada em vez de preto sem explicação. No catch-up,
                 // ENDED é o fim real do programa.
-                if (state == Player.STATE_ENDED && !latestInCatchup) {
+                if (state == Player.STATE_ENDED && latestTsMode) {
+                    // OwnTV 9 (lote v1.54.0): os pedaços gravados acabaram — volta
+                    // ao vivo em vez de falhar (o failover trocaria de fonte/canal
+                    // por um "erro" que é só o fim do buffer do timeshift).
+                    voltarAoVivoAcao?.invoke()
+                } else if (state == Player.STATE_ENDED && !latestInCatchup) {
                     failed = true
                     failDetail = "A transmissão terminou na fonte (queda de vazão do stream ao vivo)"
                 }
@@ -483,6 +502,10 @@ fun LivePlayerScreen(
         viewModel.watched(c.id)
     }
 
+    // OwnTV 9 (lote v1.54.0): a ação de "voltar ao vivo" do listener — o
+    // play() zera tsMode, então voltar é reproduzir o canal de novo.
+    voltarAoVivoAcao = { channel?.let { play(it) } }
+
     // OwnTV 9 (lote v1.54.0): voltar N minutos no timeshift — monta a
     // sequência de pedaços LOCAIS a partir do instante alvo (TsExtractor
     // pela extensão .ts, mesmo pressuposto do RecordingService: segmentos
@@ -492,7 +515,9 @@ fun LivePlayerScreen(
         val alvo = System.currentTimeMillis() - mins * 60_000L
         val idx = tsRecorder.ring.indexFor(alvo)
         if (idx < 0) return
-        val pedacos = tsChunks.drop(idx)
+        // Anel VIVO (não o snapshot `tsChunks`, que fica até 2 s defasado —
+        // um aparo nesse intervalo incluiria um arquivo já apagado do disco).
+        val pedacos = tsRecorder.ring.chunks.drop(idx)
         if (pedacos.isEmpty()) return
         val fontes = pedacos.map { ch ->
             ProgressiveMediaSource.Factory(FileDataSource.Factory()).createMediaSource(

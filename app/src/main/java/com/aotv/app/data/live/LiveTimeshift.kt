@@ -68,7 +68,8 @@ class TimeshiftRing(private val maxBytes: Long) {
     /**
      * Índice do pedaço que cobre o instante [targetMs] (0 = o mais antigo
      * do anel quando o alvo é anterior a tudo; -1 = anel vazio ou alvo
-     * depois do fim). Com tolerância de meio pedaço.
+     * depois do fim; dentro do anel, o primeiro pedaço cujo fim é depois
+     * do alvo — `endMs` é exclusivo).
      */
     fun indexFor(targetMs: Long): Int = synchronized(this) {
         if (_chunks.isEmpty()) return -1
@@ -124,6 +125,15 @@ class LiveTimeshiftRecorder(
     /** Começa a gravar (idempotente — chamada de novo não duplica). Pasta por stream. */
     fun start(url: String, headers: Map<String, String>) {
         if (job?.isActive == true) return
+        // OwnTV 9 (lote v1.54.0): varre sessões ÓRFÃS antes de abrir a nova —
+        // se o app morreu no meio do timeshift, o dispose() nunca rodou e a
+        // pasta da sessão anterior (até ~1,35 GB) ficaria órfã para sempre:
+        // o anel não volta na próxima sessão (anel novo, vazio) e nada mais
+        // apaga a pasta. Como só existe um gravador por vez, apagar TODAS as
+        // pastas filhas aqui é seguro (a desta sessão é recriada logo abaixo).
+        runCatching {
+            dir.listFiles()?.filter { it.isDirectory }?.forEach { it.deleteRecursively() }
+        }
         val sessao = File(dir, "c" + (url.hashCode().toUInt().toString(16)))
         sessao.mkdirs()
         job = scope.launch {
