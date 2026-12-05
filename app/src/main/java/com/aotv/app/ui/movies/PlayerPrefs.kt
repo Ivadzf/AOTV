@@ -205,6 +205,15 @@ class PlayerPrefsViewModel @Inject constructor(
     val autoSwitchAtStart: StateFlow<Boolean> = prefs.playerAutoSwitchAtStartFlow
     fun setAutoSwitchAtStart(v: Boolean) { prefs.playerAutoSwitchAtStart = v }
 
+    /**
+     * CinemaOS 11 (lote v1.54.0, correção do review): prova do Fix A — o
+     * `mpv.create()` do Libmpv já sobreviveu neste aparelho. GLOBAL (flag do
+     * aparelho, setada pelo [MpvPlayer] logo após o create; default
+     * `false`). Enquanto falsa, o modo Automático não roteia anime p/ o
+     * Libmpv ([resolveAutoPlaybackEngine]).
+     */
+    val mpvCreateProven: Boolean get() = prefs.mpvCreateProven
+
     /** Guarda de duração (Lote 11, v1.21.0): avisar antes de tocar um arquivo com duração >10% diferente da do título. */
     val durationGuard: StateFlow<Boolean> = prefs.durationGuardFlow
     fun setDurationGuard(v: Boolean) { prefs.durationGuard = v }

@@ -347,9 +347,16 @@ fun MoviePlayerScreen(
             // → ExoPlayer). HDR vem do rótulo das fontes disponíveis.
             engineMode = run {
                 val m = PlayerEngineMode.fromId(playerEngine)
+                // CinemaOS 11 (lote v1.54.0, correção do review): a prova do
+                // mpv vem da flag GLOBAL persistida — setada só quando um
+                // mpv.create() sobrevive (MpvPlayer, passo "init:
+                // mpv.create() ok"). Sem a prova, o Auto NUNCA roteia anime
+                // p/ o Libmpv: cai no ExoPlayer (o crash do Fix A não existe
+                // mais como risco aqui).
                 if (m == PlayerEngineMode.AUTO) resolveAutoPlaybackEngine(
                     isAnime = isAnime,
                     isHdrDolby = sources.any { isHdrDolbyLabel(it.label) },
+                    mpvProven = runCatching { playerPrefsVm.mpvCreateProven }.getOrDefault(false),
                 ) else m
             },
             startLocked = startLocked,

@@ -3457,6 +3457,23 @@ class PlatformPrefs @Inject constructor(
         get() = _playerEngine.value
         set(value) { prefs.edit().putString(sk("pref_player_engine"), value).apply(); _playerEngine.value = value }
 
+    // CinemaOS 11 (lote v1.54.0, correção do review) — prova do Fix A,
+    // GLOBAL (é do APARELHO, não do perfil): o `mpv.create()` do Libmpv
+    // sobreviveu pelo menos uma vez aqui. O crash nativo do relato (6× no
+    // mesmo passo, v1.53.0/99) acontece DENTRO do create, então sobreviver
+    // a ele é a prova — o [com.aotv.app.ui.movies.MpvPlayer] seta a flag
+    // logo após o passo "init: mpv.create() ok" do MpvStepLog. Enquanto
+    // falsa, o modo Automático ([PlayerEngineMode.AUTO]) NUNCA roteia
+    // anime p/ o Libmpv (cai no ExoPlayer) — o mpv fica "desabilitado na
+    // prática" p/ o Auto, como a spec do item 11 exige até o Fix A passar
+    // no aparelho.
+    private val _mpvCreateProven = MutableStateFlow(prefs.getBoolean("pref_mpv_create_proven_v1", false))
+    /** O `mpv.create()` já sobreviveu neste aparelho (prova do Fix A). */
+    val mpvCreateProvenFlow: StateFlow<Boolean> = _mpvCreateProven.asStateFlow()
+    var mpvCreateProven: Boolean
+        get() = _mpvCreateProven.value
+        set(value) { prefs.edit().putBoolean("pref_mpv_create_proven_v1", value).apply(); _mpvCreateProven.value = value }
+
     // Decoder de vídeo: "hw" (só hardware) ou "hw_fallback" (tenta outro
     // decoder de plataforma se o de hardware falhar ao iniciar). NÃO há
     // modo SW: exigiria a extensão FFmpeg do Media3, não incluída

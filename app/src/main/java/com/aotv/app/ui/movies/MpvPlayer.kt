@@ -270,6 +270,14 @@ class MpvPlayer(
             // "init: opções" e "init: ok/falhou") não dizia SE sobreviveu ao
             // create. Com este passo, a próxima morte localiza a chamada exata.
             MpvStepLog.append(appContext, "init: mpv.create() ok")
+            // CinemaOS 11 (lote v1.54.0, correção do review): sobreviver ao
+            // mpv.create() É a prova do Fix A — o crash nativo do relato
+            // acontece dentro do create, então chegar aqui significa que o
+            // motor abriu. Marca a flag GLOBAL que destrava o ramo
+            // anime → Libmpv do modo Automático
+            // ([resolveAutoPlaybackEngine]; prefs.mpvCreateProven). Com a
+            // flag ainda falsa, o Auto mantém o anime no ExoPlayer.
+            runCatching { PlatformPrefs(appContext).mpvCreateProven = true }
             mpv.setOptionString("config", "yes")
             mpv.setOptionString("config-dir", configDir.absolutePath)
             mpv.setOptionString("gpu-shader-cache-dir", cacheDir.absolutePath)

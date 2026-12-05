@@ -4391,7 +4391,7 @@ private fun MpvPage(
         // CinemaOS 11 (lote v1.54.0): o modo Automático escolhe o motor pelo
         // conteúdo, na abertura da reprodução.
         Text(
-            "Automático: anime abre no Libmpv (melhor com traço e upscale) e HDR/Dolby Vision abre no ExoPlayer; o resto abre no ExoPlayer. Tocar num título resolve o motor na abertura — trocar dentro do player grava o motor escolhido e substitui o Automático para as próximas reproduções.",
+            "Automático: HDR/Dolby Vision abre no ExoPlayer, o resto abre no ExoPlayer e anime abre no Libmpv (melhor com traço e upscale) — mas só depois de o Libmpv provar que abre neste aparelho: o motor registra quando o mpv inicia sem crash, e até lá o anime abre no ExoPlayer. Tocar num título resolve o motor na abertura — trocar dentro do player grava o motor escolhido e substitui o Automático para as próximas reproduções.",
             fontSize = 14.sp, color = TextSecondary, lineHeight = 20.sp,
         )
         // Opções do Libmpv (Lote mpv 3, v1.38.0): só valem com o Libmpv
