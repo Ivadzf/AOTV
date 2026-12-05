@@ -58,6 +58,11 @@ fun LiveSourcesScreen(
     var confirmRemove by remember { mutableStateOf<String?>(null) }
     // Edição (v1.17.0): fonte sendo editada; null = formulário de adição.
     var editingSource by remember { mutableStateOf<LiveSource?>(null) }
+    // OwnTV 3 (lote v1.54.0): ajustes POR FONTE em edição (UA/Referer/Desistir após/Catch-up).
+    var editUa by remember { mutableStateOf("") }
+    var editRef by remember { mutableStateOf("") }
+    var editTune by remember { mutableStateOf("") }
+    var editCoff by remember { mutableStateOf("") }
     val editing = editingSource
     val focus = androidx.compose.ui.platform.LocalFocusManager.current
     val context = LocalContext.current
@@ -75,10 +80,15 @@ fun LiveSourcesScreen(
         server = if (s.type == LiveSourceType.XTREAM) s.server else ""
         user = if (s.type == LiveSourceType.XTREAM) s.user else ""
         pass = if (s.type == LiveSourceType.XTREAM) s.pass else ""
+        editUa = s.userAgent
+        editRef = s.referer
+        editTune = if (s.tuneTimeoutSecs > 0) s.tuneTimeoutSecs.toString() else ""
+        editCoff = if (s.catchupOffsetMin != 0) s.catchupOffsetMin.toString() else ""
     }
     fun cancelEdit() {
         editingSource = null
         name = ""; url = ""; epg = ""; server = ""; user = ""; pass = ""
+        editUa = ""; editRef = ""; editTune = ""; editCoff = ""
     }
     // Deu certo, limpa o formulário e fecha o teclado.
     LaunchedEffect(ui.message) { if (ui.message != null) { name = ""; url = ""; epg = ""; server = ""; user = ""; pass = ""; editingSource = null; focus.clearFocus() } }
@@ -177,6 +187,15 @@ fun LiveSourcesScreen(
                                     )
                                 }.orEmpty())
                                 Text(parts.joinToString(" · "), color = TextTertiary, fontSize = 13.sp)
+                            }
+                            // OwnTV 4 (lote v1.54.0): "Testar esta fonte?" — veredito
+                            // de acesso (M3U) ou de assinatura/conexões (Xtream), com
+                            // o resultado no aviso no alto da tela.
+                            TextButton(
+                                onClick = { viewModel.testSource(s.id) },
+                                enabled = ui.busy == null,
+                            ) {
+                                Text("Testar", color = Accent, fontSize = 13.sp)
                             }
                             Switch(
                                 checked = s.enabled, onCheckedChange = { viewModel.setEnabled(s.id, it) },
@@ -292,6 +311,25 @@ fun LiveSourcesScreen(
                         }
                     }
                     if (editing != null) {
+                        // OwnTV 3 (lote v1.54.0): ajustes POR FONTE. Valem p/ todos
+                        // os canais da fonte; o header que a lista manda vence.
+                        Text(
+                            "Ajustes desta fonte (opcionais)",
+                            color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold,
+                        )
+                        OutlinedTextField(editUa, { editUa = it }, singleLine = true, label = { Text("User-Agent para os canais desta fonte") }, placeholder = { Text("o que a lista manda, quando ela não traz") }, modifier = Modifier.fillMaxWidth(), colors = fieldColors)
+                        OutlinedTextField(editRef, { editRef = it.trim() }, singleLine = true, label = { Text("Referer para os canais desta fonte") }, placeholder = { Text("vazio = sem Referer") }, modifier = Modifier.fillMaxWidth(), colors = fieldColors)
+                        OutlinedTextField(editTune, { editTune = it.filter { ch -> ch.isDigit() }.take(3) }, singleLine = true, label = { Text("Desistir após (segundos) — 0 usa o padrão") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth(), colors = fieldColors)
+                        OutlinedTextField(editCoff, { editCoff = it.filter { ch -> ch.isDigit() || ch == '-' }.take(4) }, singleLine = true, label = { Text("Correção do relógio do catch-up (minutos)") }, placeholder = { Text("positiva adianta, negativa atrasa") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth(), colors = fieldColors)
+                        AotvButton(
+                            "Salvar ajustes", {
+                                viewModel.updateTuning(
+                                    editing.id, editUa, editRef, editTune.toIntOrNull() ?: 0, editCoff.toIntOrNull() ?: 0,
+                                )
+                            }, tone = ButtonTone.SECONDARY,
+                            busy = ui.busy == "tuning", busyLabel = "Salvando ajustes…",
+                            enabled = ui.busy == null || ui.busy == "tuning", compact = true,
+                        )
                         TextButton(onClick = { cancelEdit() }) { Text("Cancelar edição", color = TextSecondary) }
                     }
                     Text(

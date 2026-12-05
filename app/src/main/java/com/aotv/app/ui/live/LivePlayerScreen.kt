@@ -125,8 +125,12 @@ fun LivePlayerScreen(
     val st by viewModel.state.collectAsStateWithLifecycle()
     var currentId by remember { mutableStateOf(channelId) }
     val channel = st.channels.firstOrNull { it.id == currentId }
+    // OwnTV 3 (lote v1.54.0): a fonte do canal carrega os AJUSTES POR FONTE
+    // (User-Agent/Referer/Desistir após/correção do catch-up).
+    val source = st.sources.firstOrNull { it.id == channel?.sourceId }
     // O listener do player é criado uma vez: lê o canal por aqui, sempre atual.
     val latestChannelState = rememberUpdatedState(channel)
+    val latestSourceState = rememberUpdatedState(source)
     // A lista lateral segue o mesmo grupo do canal aberto (favoritos entram juntos).
     val siblings = remember(st.channels, channel?.group) { st.channels.filter { it.group == channel?.group }.ifEmpty { st.channels } }
     var overlay by remember { mutableStateOf(true) }
@@ -134,6 +138,8 @@ fun LivePlayerScreen(
     // v1.45.0 (item 3): guia EPG do canal sob o preview.
     var showEpg by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
+    // OwnTV 4 (lote v1.54.0): a fonte já deu o 1º quadro nesta tentativa?
+    var tuneReady by remember { mutableStateOf(false) }
     var buffering by remember { mutableStateOf(true) }
     var retries by remember { mutableIntStateOf(0) }
     // Lote v1.47.2 item 4: alternativa de stream do addon em uso (0 = URL principal;
@@ -335,7 +341,7 @@ fun LivePlayerScreen(
         val l = object : Player.Listener {
             override fun onPlaybackStateChanged(state: Int) {
                 buffering = state == Player.STATE_BUFFERING
-                if (state == Player.STATE_READY) { failed = false; retries = 0; applySavedAudioIfNeeded() }
+                if (state == Player.STATE_READY) { failed = false; retries = 0; tuneReady = true; applySavedAudioIfNeeded() }
                 // Lote v1.47.2 item 3: ENDED na live não é fim de verdade — a
                 // fonte cortou a vazão e o buffer esvaziou (o teste mostrou a
                 // imagem voltando sozinha em ~1 min). Trata como erro p/ entrar
@@ -356,8 +362,26 @@ fun LivePlayerScreen(
         onDispose { player.removeListener(l) }
     }
 
+    // OwnTV 4 (lote v1.54.0): "Desistir após, POR FONTE" — se o 1º quadro
+    // não chegar no prazo configurado na fonte, falha com motivo claro
+    // (o retry tenta o stream alternativo/canal reserva). 0 = usa o
+    // padrão do app (sem prazo próprio). A chave reinicia o relógio a
+    // cada tentativa (troca de canal, alternativa ou reserva).
+    LaunchedEffect(currentId, altTried, backupId) {
+        val src = latestSourceState.value
+        val prazo = com.aotv.app.data.live.LiveSourceTuning.tuneTimeoutMs(src?.tuneTimeoutSecs ?: 0)
+        if (prazo != null) {
+            delay(prazo)
+            if (!tuneReady && !failed && !latestInCatchup) {
+                failed = true
+                failDetail = "Desistiu após ${src?.tuneTimeoutSecs ?: 0}s: a fonte não deu o primeiro quadro no prazo (ajuste \"Desistir após\" desta fonte)"
+            }
+        }
+    }
+
     fun play(c: LiveChannel) {
         failed = false
+        tuneReady = false
         failDetail = null
         buffering = true
         audioAppliedFor = null
@@ -365,10 +389,20 @@ fun LivePlayerScreen(
         // o próximo stream que o addon trouxe, com os cabeçalhos dele (os da
         // lista + proxyHeaders do addon).
         val liveUrl = if (altTried in 1..c.altUrls.size) c.altUrls[altTried - 1] else c.url
-        val liveHeaders = if (altTried in 1..c.altUrls.size) c.altHeaders.getOrNull(altTried - 1) ?: c.headers else c.headers
+        var liveHeaders = if (altTried in 1..c.altUrls.size) c.altHeaders.getOrNull(altTried - 1) ?: c.headers else c.headers
+        // OwnTV 3 (lote v1.54.0): UA/Referer da FONTE entram só quando o canal
+        // não trouxe os próprios — o header da lista sempre vence.
+        val src = st.sources.firstOrNull { it.id == c.sourceId }
+        liveHeaders = com.aotv.app.data.live.LiveSourceTuning.headersFor(
+            liveHeaders, src?.userAgent ?: "", src?.referer ?: "",
+        )
         // Catch-up: resolve a URL da gravação; sem ela, toca o ao vivo e avisa.
+        // OwnTV 3: correção do relógio por fonte — início e fim deslocam juntos.
         val targetUrl = if (inCatchup) {
-            val resolved = viewModel.getCatchupUrl(c, catchupStart, catchupStop)
+            val (cs, ce) = com.aotv.app.data.live.LiveSourceTuning.catchupShifted(
+                catchupStart, catchupStop, src?.catchupOffsetMin ?: 0,
+            )
+            val resolved = viewModel.getCatchupUrl(c, cs, ce)
             if (resolved == null) {
                 showCatchupUnavailable = true
                 liveUrl
