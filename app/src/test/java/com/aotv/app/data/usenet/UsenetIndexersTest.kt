@@ -146,7 +146,9 @@ class UsenetIndexersTest {
     @Test
     fun erroDeArtigoOuNzbValeTrocarDeCopia() {
         assertTrue(UsenetIndexers.erroQueValeTrocarDeCopia("Artigo n\u00e3o existe mais no provedor"))
-        assertTrue(UsenetIndexers.erroQueValeTrocarDeCopia("CRC da parte n\u00e3o confere"))
+        assertTrue(UsenetIndexers.erroQueValeTrocarDeCopia("CRC32 n\u00e3o bate (artigo corrompido no servidor)"))
+        assertTrue(UsenetIndexers.erroQueValeTrocarDeCopia("Artigo truncado: 100 de 750000 bytes"))
+        assertTrue(UsenetIndexers.erroQueValeTrocarDeCopia("Artigo vazio na Usenet"))
         assertTrue(UsenetIndexers.erroQueValeTrocarDeCopia("O segmento veio com outro tamanho"))
         assertTrue(UsenetIndexers.erroQueValeTrocarDeCopia("cabe\u00e7alho de rar incompleto"))
         assertTrue(UsenetIndexers.erroQueValeTrocarDeCopia("o conte\u00fado \u00e9 um rar"))

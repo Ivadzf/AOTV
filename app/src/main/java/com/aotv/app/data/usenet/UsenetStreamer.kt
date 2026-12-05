@@ -223,7 +223,7 @@ class UsenetStreamer(private var cfg: Usenet.Config) {
          * motivo.
          *
          * U1 (JOTV 1.0.31, lote v1.54.0) — TROCA DE CÓPIA no MEIO do vídeo:
-         * artigo que caiu do provedor, CRC que não confere ou parte faltando
+         * artigo que caiu do provedor, CRC32 do yEnc que não bate, artigo truncado ou parte faltando
          * num NZB pode existir na cópia de outro indexador (outro upload,
          * outros message-ids). A cópia só serve se o arquivo tem o MESMO
          * tamanho — os offsets do Range do player continuam batendo e o

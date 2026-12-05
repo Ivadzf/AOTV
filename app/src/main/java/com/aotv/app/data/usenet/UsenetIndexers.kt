@@ -219,16 +219,19 @@ object UsenetIndexers {
     /**
      * O erro vale trocar p/ a cópia de outro indexador? São os erros do
      * ARTIGO/NZB (o outro upload tem outros message-ids, pode ter o que
-     * este perdeu): artigo fora do ar (437/430), CRC que não confere,
-     * segmento com tamanho errado (faltou parte), RAR cortado ou RAR
-     * reconhecido pelo conteúdo. Erro de PROVEDOR (login recusado, DNS,
-     * timeout) NÃO vale — a cópia usa o mesmo provedor.
+     * este perdeu): artigo fora do ar (437/430), CRC32 do yEnc que não
+     * bate, artigo truncado/vazio, segmento com tamanho errado (faltou
+     * parte), RAR cortado ou RAR reconhecido pelo conteúdo. Erro de
+     * PROVEDOR (login recusado, DNS, timeout) NÃO vale — a cópia usa o
+     * mesmo provedor.
      */
     fun erroQueValeTrocarDeCopia(msg: String): Boolean {
         val m = msg.lowercase()
         return listOf(
-            "não existe mais",     // artigo fora do ar no provedor
-            "não confere",         // CRC da parte
+            "não existe mais",     // artigo fora do ar no provedor (NntpClient)
+            "não bate",           // CRC32 do yEnc não bate (Yenc.kt: "CRC32 não bate")
+            "truncado",            // artigo truncado (Yenc.kt: "Artigo truncado: N de M bytes")
+            "vazio",               // artigo vazio (Yenc.kt: "Artigo vazio na Usenet")
             "veio com",            // segmento com tamanho diferente (faltou parte)
             "cabeçalho de rar",    // RAR cortado (volume incompleto)
             "é um rar",            // RAR reconhecido pelo conteúdo

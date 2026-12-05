@@ -2076,7 +2076,7 @@ private fun StreamsPage(
                         }
                         UsenetTextField(
                             "API key do indexador", ix.apiKey,
-                            { v -> usenetIndexers[i] = usenetIndexers[i].copy(apiKey = v) }, "cole a chave aqui",
+                            { v -> usenetIndexers[i] = usenetIndexers[i].copy(apiKey = v); salvarIndexers() }, "cole a chave aqui",
                             secret = true,
                             visible = usenetChaveVisivel[ix.base] == true,
                             onToggleVisible = { usenetChaveVisivel[ix.base] = !(usenetChaveVisivel[ix.base] == true) },
@@ -2086,7 +2086,7 @@ private fun StreamsPage(
                         // quem quiser fixar, usa este campo (JOTV 1.0.31).
                         UsenetTextField(
                             "Caminho da API (padrão /api)", ix.apiPath,
-                            { v -> usenetIndexers[i] = usenetIndexers[i].copy(apiPath = v) }, "(/api é colocado sozinho)",
+                            { v -> usenetIndexers[i] = usenetIndexers[i].copy(apiPath = v); salvarIndexers() }, "(/api é colocado sozinho)",
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                             TextButton(onClick = { usenetIndexers[i] = usenetIndexers[i].copy(priority = usenetIndexers[i].priority % 5 + 1); salvarIndexers() }) {
