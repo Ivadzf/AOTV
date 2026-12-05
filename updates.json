@@ -2,18 +2,32 @@
   "latest": {
     "assets": {
       "universal": {
-        "sha256": "2dc23e4de4770faddcb36a996727d15553f2bac78e97dca8e48b574d87df9069",
-        "size": 88368543,
-        "url": "https://github.com/Ivadzf/AOTV/releases/download/v1.52.0/AOTV-v1.52.0.apk"
+        "sha256": "053d4e3be7c29132004357a9e63bd908f2830c6df1236ca4be7c301979fa6c42",
+        "size": 88377659,
+        "url": "https://github.com/Ivadzf/AOTV/releases/download/v1.53.0/AOTV-v1.53.0.apk"
       }
     },
-    "changelog": "v1.52.0 — EPG do painel, emissora por partida, gravação sem guia.\r\n\r\nFrente 1 — EPG do painel (PR #11)\r\n- Guia de onde antes não havia: o app agora deriva o `xmltv.php` do painel a partir das URLs de stream e chama o `get_short_epg` por canal\r\n- Casamento entre variantes: HD/FHD/SD do mesmo canal partilham o mesmo guia (identidade regional + alias); o fallback por nome não é mais suprimido quando o id casa.\r\n- Correção manual: picker com busca aproximada, passo de 30 min e opção \"Nenhum guia\" — que esconde o guia na mesma sessão.\r\n- Índice SQLite do guia, com janela de 48 h p/ trás.\r\n\r\nFrente 2 — Esportes: a emissora da partida, não da liga (PR #11)\r\n- Assistir\" usa a emissora da partida o botão principal da folha do jogo agora lê o `broadcasts[].media` da ESPN — num jogo da Serie A na DAZN, abre o canal DAZN, não a ESPN da prioridade da liga.\r\n- TheSportsDB como 2ª fonte (chave premium do usuário, que passa a valer sem reiniciar o app); lista de canais candidatos por jogo na folha; memória automática do canal por competição/rede + failover; fileira de redes por marca.\r\n\r\n Frente 3 — Gravação sem guia (PR #11)\r\n- **Gravar o canal agora por duração : 30 min, 1 h, 2 h ou 3 h, sem precisar de programa no guia. O fluxo com programa não muda. Gravação com AES-128 e `.mp4`.\r\n\r\nFrente 4 —\r\n- Usenet/NNTP próprio + indexador Newznab (chave do usuário, com URL-encode); isolamento por provedor com interrupção no timeout (o app não abandona mais o motor); selos \"Testada\" por fonte (tocou / não carregou); ícones de tipo de fonte; Visual das fontes\"com 3 modos; tipo da fonte + velocidade da conexão no player; erros com o motivo; validação estrita de endereço; \"Fontes só no player\"; Descobrir com intervalo de anos; AIOStreams com ordem do addon + nome interno; backup p/ Downloads nunca leva chaves.\r\n\r\n\r\n- SHA-256 do APK: `2dc23e4de4770faddcb36a996727d15553f2bac78e97dca8e48b574d",
-    "published_at": "2026-12-02T19:16:57Z",
-    "tag": "v1.52.0",
-    "version": "1.52.0",
-    "versionCode": 98
+    "changelog": "## O que mudou\n\n**Fontes que falhavam agora tocam**\n- O player de vídeo (VOD) passa a mandar os cabeçalhos do addon (Referer, User-Agent etc.) — fontes do BestCine que davam 403 ou \"não consegui ler o stream\" voltam a tocar.\n- A verificação da fonte (\"Testada\") usa os mesmos cabeçalhos e não marca mais página de erro HTML como válida.\n- Decodificador com fallback: se o hardware recusar o vídeo, o app tenta o decodificador por software antes de desistir.\n- Botão \"Tentar no Libmpv\" na tela de erro e troca automática de motor (1 vez) só para erro de decodificador.\n\n**\"Ajustar sozinho\" (sincronia de áudio)**\n- O app compara o som da legenda/fala e acerta o atraso do áudio sozinho — botão na barra de sincronia, tecla verde na TV, ou automático ao escolher uma fonte de som. O atraso fica salvo por título.\n\n**Usenet**\n- RAR detectado pelo conteúdo (não só pela extensão), link sem extensão funciona, failover prefere NNTP, memória conforme o aparelho, e o foco do D-pad na TV alcança provedor e indexador.\n- Newznab: quem colou o caminho `/Api` (com A maiúsculo) não leva mais 404 — o app guarda o caminho como colado e tenta a outra caixa se falhar.\n\n**Outros**\n- Tipo da fonte mais específico no cartão, velocidade medida da conexão (nunca inventada), painel \"Informações da fonte\", detecção de TV sem sinal, passos do Libmpv no diagnóstico e no \"Reportar um problema\".\n\n## Problemas conhecidos\n- O Libmpv pode fechar o app ao abrir (crash nativo no `mpv.create()`). Enquanto isso não é corrigido, o recomendado é o ExoPlayer (padrão). A correção está na próxima versão (1.54/100).\n\n## Instalação\n- É preciso desinstalar a versão debug antes, se vier dela — a versão assinada usa outro certificado.\n",
+    "published_at": "2026-12-05T10:40:07Z",
+    "tag": "v1.53.0",
+    "version": "1.53.0",
+    "versionCode": 99
   },
   "versions": [
+    {
+      "assets": {
+        "universal": {
+          "sha256": "053d4e3be7c29132004357a9e63bd908f2830c6df1236ca4be7c301979fa6c42",
+          "size": 88377659,
+          "url": "https://github.com/Ivadzf/AOTV/releases/download/v1.53.0/AOTV-v1.53.0.apk"
+        }
+      },
+      "changelog": "## O que mudou\n\n**Fontes que falhavam agora tocam**\n- O player de vídeo (VOD) passa a mandar os cabeçalhos do addon (Referer, User-Agent etc.) — fontes do BestCine que davam 403 ou \"não consegui ler o stream\" voltam a tocar.\n- A verificação da fonte (\"Testada\") usa os mesmos cabeçalhos e não marca mais página de erro HTML como válida.\n- Decodificador com fallback: se o hardware recusar o vídeo, o app tenta o decodificador por software antes de desistir.\n- Botão \"Tentar no Libmpv\" na tela de erro e troca automática de motor (1 vez) só para erro de decodificador.\n\n**\"Ajustar sozinho\" (sincronia de áudio)**\n- O app compara o som da legenda/fala e acerta o atraso do áudio sozinho — botão na barra de sincronia, tecla verde na TV, ou automático ao escolher uma fonte de som. O atraso fica salvo por título.\n\n**Usenet**\n- RAR detectado pelo conteúdo (não só pela extensão), link sem extensão funciona, failover prefere NNTP, memória conforme o aparelho, e o foco do D-pad na TV alcança provedor e indexador.\n- Newznab: quem colou o caminho `/Api` (com A maiúsculo) não leva mais 404 — o app guarda o caminho como colado e tenta a outra caixa se falhar.\n\n**Outros**\n- Tipo da fonte mais específico no cartão, velocidade medida da conexão (nunca inventada), painel \"Informações da fonte\", detecção de TV sem sinal, passos do Libmpv no diagnóstico e no \"Reportar um problema\".\n\n## Problemas conhecidos\n- O Libmpv pode fechar o app ao abrir (crash nativo no `mpv.create()`). Enquanto isso não é corrigido, o recomendado é o ExoPlayer (padrão). A correção está na próxima versão (1.54/100).\n\n## Instalação\n- É preciso desinstalar a versão debug antes, se vier dela — a versão assinada usa outro certificado.\n",
+      "published_at": "2026-12-05T10:40:07Z",
+      "tag": "v1.53.0",
+      "version": "1.53.0",
+      "versionCode": 99
+    },
     {
       "assets": {
         "universal": {
