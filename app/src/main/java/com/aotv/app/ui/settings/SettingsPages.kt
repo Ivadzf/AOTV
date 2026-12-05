@@ -163,6 +163,7 @@ import com.aotv.app.data.recordings.ScheduledRecording
 import com.aotv.app.data.remote.AppUpdateService
 import com.aotv.app.data.local.PlatformMode
 import com.aotv.app.data.local.SubLangs
+import com.aotv.app.ui.movies.AutoSkipTypes
 import com.aotv.app.ui.movies.MpvScripts
 import com.aotv.app.ui.movies.PlayerPrefsViewModel
 import com.aotv.app.ui.movies.SUB_BG_OPACITIES
@@ -3261,6 +3262,9 @@ private fun AparenciaPage(
         val updateNeedsPermission by viewModel.updateNeedsPermission.collectAsStateWithLifecycle()
         val updateCheckEnabled by viewModel.appUpdateCheckEnabled.collectAsStateWithLifecycle()
         val updateBackgroundEnabled by viewModel.appUpdateBackgroundEnabled.collectAsStateWithLifecycle()
+        // CinemaOS item 5 (lote 10): canal de atualização — estável (padrão)
+        // ou beta (aceita pré-lançamento; vale na próxima checagem).
+        val updateChannel by viewModel.appUpdateChannel.collectAsStateWithLifecycle()
         val updateReadyTag by viewModel.updateReadyTag.collectAsStateWithLifecycle()
         val updateReadyHashVerified by viewModel.updateReadyHashVerified.collectAsStateWithLifecycle()
         val whatsNewText by viewModel.whatsNewText.collectAsStateWithLifecycle()
@@ -3300,6 +3304,27 @@ private fun AparenciaPage(
                     else "Só baixa quando você tocar em \"Baixar e instalar\"",
                 trailing = { Switch(checked = updateBackgroundEnabled, onCheckedChange = { viewModel.setAppUpdateBackgroundEnabled(it) }, modifier = Modifier.focusProperties { canFocus = false }) },
                 onClick = { viewModel.setAppUpdateBackgroundEnabled(!updateBackgroundEnabled) },
+                grouped = true,
+                divider = true,
+            )
+            // CinemaOS item 5 (lote 10): canal de atualização. O beta olha a
+            // LISTA de releases (aceita pré-lançamento); o estável segue no
+            // releases/latest/feed como sempre. Mudança vale na próxima
+            // checagem — o botão "Verificar atualizações" está logo abaixo.
+            com.aotv.app.ui.common.SettingsRow(
+                icon = Icons.Default.NewReleases,
+                title = "Canal de atualização",
+                sub = if (updateChannel == com.aotv.app.data.remote.UpdateChannels.BETA)
+                    "Beta: inclui pré-lançamentos do repo (vale na próxima checagem)"
+                else
+                    "Estável: só versões oficiais (vale na próxima checagem)",
+                onClick = {
+                    viewModel.setAppUpdateChannel(
+                        if (updateChannel == com.aotv.app.data.remote.UpdateChannels.BETA)
+                            com.aotv.app.data.remote.UpdateChannels.STABLE
+                        else com.aotv.app.data.remote.UpdateChannels.BETA,
+                    )
+                },
                 grouped = true,
                 divider = true,
             )
@@ -3528,6 +3553,8 @@ private fun ReproducaoPage(
     // cartão "A seguir" e equalizador.
     val autoSync by playerPrefs.autoSync.collectAsStateWithLifecycle()
     val autoSkip by playerPrefs.autoSkip.collectAsStateWithLifecycle()
+    // CinemaOS item 26 (lote 10): QUAIS segmentos o pulo automático pode pular.
+    val autoSkipTypesRaw by playerPrefs.autoSkipTypesRaw.collectAsStateWithLifecycle()
     val upNext by playerPrefs.upNext.collectAsStateWithLifecycle()
     val eqEnabled by playerPrefs.equalizer.collectAsStateWithLifecycle()
     var animeSkipDraft by remember(animeSkipId) { mutableStateOf(animeSkipId) }
@@ -4257,6 +4284,9 @@ private fun ReproducaoPage(
         )
         // Pular abertura automático (Lote 9 item 2, v1.19.0): pula a abertura
         // e o encerramento sozinho ao entrar no segmento (1x por episódio).
+        // CinemaOS item 26 (lote 10): QUAIS segmentos pode pular passou a ser
+        // escolha — abertura e encerramento têm liga/desliga próprios.
+        val autoSkipTypes = AutoSkipTypes.parse(autoSkipTypesRaw)
         com.aotv.app.ui.common.SettingsGroup(frosted = panelBlurOn) {
             com.aotv.app.ui.common.SettingsRow(
                 icon = Icons.Default.SkipNext,
@@ -4267,6 +4297,27 @@ private fun ReproducaoPage(
                 onClick = { playerPrefs.setAutoSkip(!autoSkip) },
                 grouped = true,
             )
+            if (autoSkip) {
+                com.aotv.app.ui.common.SettingsRow(
+                    icon = Icons.Default.SkipNext,
+                    title = "Pular a abertura",
+                    sub = if (AutoSkipTypes.INTRO in autoSkipTypes) "Pula sozinho ao entrar no trecho de abertura"
+                        else "A abertura não é pulada sozinha",
+                    trailing = { Switch(checked = AutoSkipTypes.INTRO in autoSkipTypes, onCheckedChange = { playerPrefs.setAutoSkipTypes(AutoSkipTypes.alternar(autoSkipTypes, AutoSkipTypes.INTRO)) }, modifier = Modifier.focusProperties { canFocus = false }) },
+                    onClick = { playerPrefs.setAutoSkipTypes(AutoSkipTypes.alternar(autoSkipTypes, AutoSkipTypes.INTRO)) },
+                    grouped = true,
+                    divider = true,
+                )
+                com.aotv.app.ui.common.SettingsRow(
+                    icon = Icons.Default.SkipNext,
+                    title = "Pular o encerramento",
+                    sub = if (AutoSkipTypes.OUTRO in autoSkipTypes) "Pula sozinho ao entrar no encerramento (vai para a cena pós-créditos quando existe)"
+                        else "O encerramento não é pulado sozinho",
+                    trailing = { Switch(checked = AutoSkipTypes.OUTRO in autoSkipTypes, onCheckedChange = { playerPrefs.setAutoSkipTypes(AutoSkipTypes.alternar(autoSkipTypes, AutoSkipTypes.OUTRO)) }, modifier = Modifier.focusProperties { canFocus = false }) },
+                    onClick = { playerPrefs.setAutoSkipTypes(AutoSkipTypes.alternar(autoSkipTypes, AutoSkipTypes.OUTRO)) },
+                    grouped = true,
+                )
+            }
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             com.aotv.app.ui.common.TvTextFieldGate(Modifier.weight(1f)) { gate ->

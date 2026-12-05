@@ -354,6 +354,8 @@ fun MoviePlayerScreen(
     // cartão "A seguir" e equalizador (prefs por perfil, ver PlayerPrefsViewModel).
     val playerAutoSync by playerPrefsVm.autoSync.collectAsState()
     val playerAutoSkip by playerPrefsVm.autoSkip.collectAsState()
+    // CinemaOS item 26 (lote 10): QUAIS segmentos o pulo automático pode pular.
+    val playerAutoSkipTypesRaw by playerPrefsVm.autoSkipTypesRaw.collectAsState()
     val playerUpNext by playerPrefsVm.upNext.collectAsState()
     val playerEqEnabled by playerPrefsVm.equalizer.collectAsState()
     val playerEqPreset by playerPrefsVm.eqPreset.collectAsState()
@@ -688,6 +690,7 @@ fun MoviePlayerScreen(
     // Lote 9 — Player parte 3 (v1.19.0).
     s.autoSyncEnabled = playerAutoSync
     s.autoSkipEnabled = playerAutoSkip
+    s.autoSkipTypes = AutoSkipTypes.parse(playerAutoSkipTypesRaw)
     s.upNextEnabled = playerUpNext
     s.eqEnabled = playerEqEnabled
     s.eqPreset = playerEqPreset
@@ -3299,13 +3302,17 @@ class PlayerSession(
         val segs = skipSegments
         val intro = segs.intro
         val outro = segs.outro
+        // CinemaOS item 26 (lote 10): cada tipo de segmento respeita a escolha
+        // do usuário — desmarcado na Configuração = essa regra não dispara.
+        val podeIntro = AutoSkipTypes.INTRO in autoSkipTypes
+        val podeOutro = AutoSkipTypes.OUTRO in autoSkipTypes
         val target: Long
         val label: String
         when {
-            intro != null && prev <= intro.start && pos >= intro.start && pos < intro.end -> {
+            podeIntro && intro != null && prev <= intro.start && pos >= intro.start && pos < intro.end -> {
                 target = intro.end; label = "Abertura pulada automaticamente"
             }
-            outro != null && prev <= outro.start && pos >= outro.start && pos < outro.end -> {
+            podeOutro && outro != null && prev <= outro.start && pos >= outro.start && pos < outro.end -> {
                 target = segs.postCredits?.start ?: outro.end; label = "Encerramento pulado automaticamente"
             }
             else -> return
@@ -3726,6 +3733,8 @@ class PlayerSession(
     var autoSyncEnabled by run { mutableStateOf(false) }
     /** Pular abertura/encerramento automático ligado (pref `pref_player_auto_skip`). */
     var autoSkipEnabled by run { mutableStateOf(false) }
+    /** Segmentos que o pulo automático pode pular (CinemaOS 26, lote 10 — `AutoSkipTypes`). */
+    var autoSkipTypes by run { mutableStateOf(AutoSkipTypes.TODOS) }
     /** Cartão "A seguir" no fim do episódio (pref `pref_player_up_next`). */
     var upNextEnabled by run { mutableStateOf(true) }
     /** Equalizador ligado (pref `pref_player_equalizer`). */

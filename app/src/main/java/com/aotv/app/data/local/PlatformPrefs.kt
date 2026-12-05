@@ -4,6 +4,8 @@ import android.content.Context
 import com.aotv.app.BuildConfig
 import com.aotv.app.data.sports.normalizeSportsName
 import com.aotv.app.data.torrent.TorrentTempCap
+import com.aotv.app.data.usenet.NntpHost
+import com.aotv.app.data.remote.UpdateChannels
 import com.aotv.app.ui.theme.CustomThemeColors
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -158,7 +160,7 @@ internal val SCOPED_KEYS = listOf(
     "pref_player_buffer",
     // Lote 9 — Player parte 3 (v1.19.0): AutoSync de legendas, pular abertura
     // automático, cartão "A seguir" e equalizador (liga, preset, bandas em dB).
-    "pref_player_autosync", "pref_player_auto_skip", "pref_player_up_next",
+    "pref_player_autosync", "pref_player_auto_skip", "pref_player_auto_skip_types", "pref_player_up_next",
     "pref_player_equalizer", "pref_player_eq_preset", "pref_player_eq_bands",
     // Lote 16 — Player parte 4 (v1.26.0): taxa de quadros, legendas nível 2
     // (foreign-only, ocultar SDH) e chave grátis do SubDL (2ª fonte).
@@ -1786,6 +1788,23 @@ class PlatformPrefs @Inject constructor(
         get() = _appUpdateCheckEnabled.value
         set(value) { prefs.edit().putBoolean("app_update_check_enabled", value).apply(); _appUpdateCheckEnabled.value = value }
 
+    // CinemaOS item 5 (lote 10): canal de atualização do aparelho — "stable"
+    // (só releases oficiais, como sempre) ou "beta" (aceita pré-lançamento,
+    // lista /releases em vez do releases/latest). GLOBAL, como as demais
+    // prefs do atualizador (a versão instalada é uma só p/ o aparelho).
+    private val _appUpdateChannel = MutableStateFlow(
+        UpdateChannels.normalize(prefs.getString("app_update_channel", "stable") ?: "stable"),
+    )
+    /** Canal de atualização: [UpdateChannels.STABLE] (padrão) ou [UpdateChannels.BETA]. */
+    val appUpdateChannelFlow: StateFlow<String> = _appUpdateChannel.asStateFlow()
+    var appUpdateChannel: String
+        get() = _appUpdateChannel.value
+        set(value) {
+            val clean = UpdateChannels.normalize(value)
+            prefs.edit().putString("app_update_channel", clean).apply()
+            _appUpdateChannel.value = clean
+        }
+
     private val _appUpdateLastCheck = MutableStateFlow(prefs.getLong("app_update_last_check_v1", 0L))
     /** Última checagem de atualização (ms desde epoch). 0 = nunca checado. */
     val appUpdateLastCheckFlow: StateFlow<Long> = _appUpdateLastCheck.asStateFlow()
@@ -2748,8 +2767,11 @@ class PlatformPrefs @Inject constructor(
     // backup). Os segredos viajam só com o toggle de segredos ligado
     // (SECRET_GLOBAL_KEYS do AotvBackup — mesmo precedente do OMDb/MDBList).
     var usenetHost: String
-        get() = prefs.getString("usenet_host", "")?.trim().orEmpty()
-        set(value) { prefs.edit().putString("usenet_host", value.trim()).apply() }
+        // JOTV 1.0.33 (lote 10): guarda SÓ o domínio — e a leitura normaliza
+        // o valor já salvo, p/ quem colou com `https://` antes da mudança
+        // migrar sem precisar salvar de novo (ver [NntpHost.normalizar]).
+        get() = NntpHost.normalizar(prefs.getString("usenet_host", "") ?: "")
+        set(value) { prefs.edit().putString("usenet_host", NntpHost.normalizar(value)).apply() }
     var usenetPort: Int
         get() = prefs.getInt("usenet_port", 563)
         set(value) { prefs.edit().putInt("usenet_port", value.coerceIn(1, 65535)).apply() }
@@ -2769,8 +2791,9 @@ class PlatformPrefs @Inject constructor(
     // usuário/senha cifrados no cofre (SECRET_GLOBAL_KEYS do AotvBackup),
     // host/porta/SSL globais.
     var usenetBackupHost: String
-        get() = prefs.getString("usenet_host_backup", "")?.trim().orEmpty()
-        set(value) { prefs.edit().putString("usenet_host_backup", value.trim()).apply() }
+        // Mesma normalização do provedor principal (JOTV 1.0.33, lote 10).
+        get() = NntpHost.normalizar(prefs.getString("usenet_host_backup", "") ?: "")
+        set(value) { prefs.edit().putString("usenet_host_backup", NntpHost.normalizar(value)).apply() }
     var usenetBackupPort: Int
         get() = prefs.getInt("usenet_port_backup", 563)
         set(value) { prefs.edit().putInt("usenet_port_backup", value.coerceIn(1, 65535)).apply() }
@@ -3571,6 +3594,18 @@ class PlatformPrefs @Inject constructor(
     var playerAutoSkip: Boolean
         get() = _playerAutoSkip.value
         set(value) { prefs.edit().putBoolean(sk("pref_player_auto_skip"), value).apply(); _playerAutoSkip.value = value }
+
+    // CinemaOS item 26 (lote 10): QUAIS segmentos o pulo automático pode
+    // pular ("intro,outro" = os dois, como antes; "" = nenhum). Branco na
+    // PREF é "nenhum" — o default de quem nunca mexeu é "intro,outro".
+    private val _playerAutoSkipTypes = MutableStateFlow(
+        prefs.getString(sk("pref_player_auto_skip_types"), "intro,outro") ?: "intro,outro",
+    )
+    /** CSV dos segmentos que o pulo automático pode pular (ver [com.aotv.app.ui.movies.AutoSkipTypes]). */
+    val playerAutoSkipTypesFlow: StateFlow<String> = _playerAutoSkipTypes.asStateFlow()
+    var playerAutoSkipTypes: String
+        get() = _playerAutoSkipTypes.value
+        set(value) { prefs.edit().putString(sk("pref_player_auto_skip_types"), value).apply(); _playerAutoSkipTypes.value = value }
 
     private val _playerUpNext = MutableStateFlow(prefs.getBoolean(sk("pref_player_up_next"), true))
     /** Cartão "A seguir" no fim do episódio (o avanço automático continua sendo `pref_player_auto_next`). */
@@ -4729,6 +4764,7 @@ class PlatformPrefs @Inject constructor(
         _playerBuffer.value = prefs.getString(sk("pref_player_buffer"), "normal") ?: "normal"
         _playerAutoSync.value = prefs.getBoolean(sk("pref_player_autosync"), false)
         _playerAutoSkip.value = prefs.getBoolean(sk("pref_player_auto_skip"), false)
+        _playerAutoSkipTypes.value = prefs.getString(sk("pref_player_auto_skip_types"), "intro,outro") ?: "intro,outro"
         _playerUpNext.value = prefs.getBoolean(sk("pref_player_up_next"), true)
         _playerEqualizer.value = prefs.getBoolean(sk("pref_player_equalizer"), false)
         _playerEqPreset.value = prefs.getString(sk("pref_player_eq_preset"), "flat") ?: "flat"

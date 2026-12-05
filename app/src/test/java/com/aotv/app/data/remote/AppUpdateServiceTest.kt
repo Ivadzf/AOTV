@@ -70,4 +70,79 @@ class AppUpdateServiceTest {
         )
         assertNull(r)
     }
+
+    // ─── Canal de atualização (lote 10, CinemaOS item 5) ───
+
+    private fun releaseListaJson(tag: String, prerelease: Boolean): JSONObject {
+        val arr = JSONArray()
+            .put(
+                JSONObject()
+                    .put("name", "AOTV-v$tag-universal.apk")
+                    .put("size", 123L)
+                    .put("browser_download_url", "${base.replace("v1.46.0", tag)}AOTV-v$tag-universal.apk"),
+            )
+        return JSONObject()
+            .put("tag_name", tag)
+            .put("name", "AOTV $tag")
+            .put("prerelease", prerelease)
+            .put("assets", arr)
+    }
+
+    @Test
+    fun `canal estavel pula o pre-lancamento e pega a oficial mais nova`() {
+        val lista = JSONArray()
+            .put(releaseListaJson("v1.55.0-beta.1", prerelease = true))
+            .put(releaseListaJson("v1.54.0", prerelease = false))
+            .put(releaseListaJson("v1.53.0", prerelease = false))
+        val releases = parseReleasesList(lista.toString(), arrayOf("arm64-v8a"))
+        assertEquals(3, releases.size)
+        assertEquals("v1.54.0", pickChannelRelease(releases, beta = false)?.tag)
+    }
+
+    @Test
+    fun `canal beta aceita o pre-lancamento mais novo`() {
+        val lista = JSONArray()
+            .put(releaseListaJson("v1.55.0-beta.1", prerelease = true))
+            .put(releaseListaJson("v1.54.0", prerelease = false))
+        val releases = parseReleasesList(lista.toString(), arrayOf("arm64-v8a"))
+        assertEquals("v1.55.0-beta.1", pickChannelRelease(releases, beta = true)?.tag)
+    }
+
+    @Test
+    fun `lista so com pre-lancamento deixa o canal estavel sem release`() {
+        val lista = JSONArray().put(releaseListaJson("v1.55.0-beta.1", prerelease = true))
+        val releases = parseReleasesList(lista.toString(), arrayOf("arm64-v8a"))
+        assertNull(pickChannelRelease(releases, beta = false))
+        assertEquals("v1.55.0-beta.1", pickChannelRelease(releases, beta = true)?.tag)
+    }
+
+    @Test
+    fun `release sem asset apk nao entra na lista`() {
+        val semApk = JSONObject()
+            .put("tag_name", "v1.52.0")
+            .put("prerelease", false)
+            .put("assets", JSONArray().put(JSONObject().put("name", "notas.txt").put("browser_download_url", "https://exemplo.com/notas.txt")))
+        val lista = JSONArray()
+            .put(releaseListaJson("v1.54.0", prerelease = false))
+            .put(semApk)
+        val releases = parseReleasesList(lista.toString(), arrayOf("arm64-v8a"))
+        assertEquals(listOf("v1.54.0"), releases.map { it.tag })
+    }
+
+    @Test
+    fun `corpo invalido da lista e lista vazia sem lancar`() {
+        assertEquals(emptyList<AppRelease>(), parseReleasesList("", arrayOf("arm64-v8a")))
+        assertEquals(emptyList<AppRelease>(), parseReleasesList("não é json", arrayOf("arm64-v8a")))
+    }
+
+    @Test
+    fun `normalize do canal so aceita beta - resto e estavel`() {
+        assertEquals("stable", UpdateChannels.normalize("stable"))
+        assertEquals("beta", UpdateChannels.normalize("beta"))
+        assertEquals("beta", UpdateChannels.normalize(" Beta "))
+        assertEquals("stable", UpdateChannels.normalize(""))
+        assertEquals("stable", UpdateChannels.normalize("qualquer coisa"))
+        assertEquals(false, UpdateChannels.aceitaPrerelease("stable"))
+        assertEquals(true, UpdateChannels.aceitaPrerelease("beta"))
+    }
 }

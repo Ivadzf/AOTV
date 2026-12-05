@@ -595,6 +595,14 @@ class PlayerPrefsViewModel @Inject constructor(
     val autoSkip: StateFlow<Boolean> = prefs.playerAutoSkipFlow
     fun setAutoSkip(v: Boolean) { prefs.playerAutoSkip = v }
 
+    /**
+     * QUAIS segmentos o pulo automático pode pular (CinemaOS item 26, lote
+     * 10): CSV cru da pref — decodificar com [AutoSkipTypes.parse]. Vazio =
+     * nenhum (o pulo automático fica ligado mas nunca pula).
+     */
+    val autoSkipTypesRaw: StateFlow<String> = prefs.playerAutoSkipTypesFlow
+    fun setAutoSkipTypes(types: Set<String>) { prefs.playerAutoSkipTypes = AutoSkipTypes.serialize(types) }
+
     /** Cartão "A seguir" no fim do episódio (padrão ligado; o avanço automático é outra pref). */
     val upNext: StateFlow<Boolean> = prefs.playerUpNextFlow
     fun setUpNext(v: Boolean) { prefs.playerUpNext = v }

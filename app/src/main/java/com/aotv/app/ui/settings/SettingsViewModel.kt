@@ -434,6 +434,10 @@ class SettingsViewModel @Inject constructor(
     val appUpdateBackgroundEnabled: StateFlow<Boolean> = platformPrefs.appUpdateBackgroundEnabledFlow
     fun setAppUpdateBackgroundEnabled(v: Boolean) { platformPrefs.appUpdateBackgroundEnabled = v }
 
+    /** Canal de atualização (CinemaOS 5, lote 10): "stable" (padrão) ou "beta" (aceita pré-lançamento). */
+    val appUpdateChannel: StateFlow<String> = platformPrefs.appUpdateChannelFlow
+    fun setAppUpdateChannel(v: String) { platformPrefs.appUpdateChannel = v }
+
     /** Tag da versão cujo APK já foi baixado e conferido em 2º plano ("" = nada pronto). */
     val updateReadyTag: StateFlow<String> = platformPrefs.appUpdateReadyTagFlow
     /** O APK pronto teve o SHA-256 conferido (false = só o tamanho). */
