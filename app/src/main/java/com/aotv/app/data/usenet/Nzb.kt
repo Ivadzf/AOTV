@@ -113,6 +113,7 @@ object NzbParser {
     private val PARTE_NUMERADA_RE = Regex("\\.(\\d{3})$", RegexOption.IGNORE_CASE)
     private val EPISODIO_RE = Regex("\\bs(\\d{1,2})e(\\d{1,3})\\b", RegexOption.IGNORE_CASE)
     private val EPISODIO_ALT_RE = Regex("\\b(\\d{1,2})x(\\d{1,3})\\b", RegexOption.IGNORE_CASE)
+    private val VIDEO_EXT = listOf(".mkv", ".mp4", ".m4v", ".mov", ".webm", ".avi", ".ts", ".m2ts", ".vob")
 
     /** Marcador de episódio no texto ("S01E02", "1x02"): (temporada, episódio); null sem marcador. */
     fun episodioDe(texto: String): Pair<Int, Int>? {
@@ -166,7 +167,15 @@ object NzbParser {
         val alvoEp = episodioDe(alvo)
         if (alvoEp != null) {
             val marcados = nzb.files.map { it to episodioDe(it.name) }
-            marcados.firstOrNull { it.second == alvoEp }?.let { return EscolhaDePacote.Ok(it.first) }
+            // Correção (rodada 6): entre os que casam com o marcador, preferir
+            // extensão de VIDEO — um .nfo/.srt do release tem o mesmo SxxEyy
+            // no nome e viria antes no NZB; sem vídeo, o maior arquivo.
+            val casados = marcados.filter { it.second == alvoEp }
+            casados
+                .filter { (f, _) -> VIDEO_EXT.any { f.name.lowercase().endsWith(it) } }
+                .maxByOrNull { (f, _) -> f.size }
+                ?.let { return EscolhaDePacote.Ok(it.first) }
+            casados.maxByOrNull { (f, _) -> f.size }?.let { return EscolhaDePacote.Ok(it.first) }
             return if (marcados.all { it.second == null }) {
                 EscolhaDePacote.Recusado(
                     "Pacote com ${nzb.files.size} arquivos e nenhum nome diz qual episódio é cada um — recusado em vez de tocar o episódio errado",

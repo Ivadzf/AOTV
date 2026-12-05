@@ -116,6 +116,11 @@ internal fun erroDeConexaoDeArtigo(msg: String): Boolean {
         "dns", "tls", "não respondeu", "sem resposta", "conexão recusada",
         "conexão caiu", "desconectado", "resposta ilegível", "saudação inesperada",
         "autenticação exigida no meio",
+        // Exceções cruas da JVM: SocketTimeoutException ("Read timed out") e
+        // SocketException ("Connection reset") escapam de body()/readLine()
+        // SEM embrulho (só o connect() embrulha timeout) — são exatamente as
+        // quedas mais comuns no MEIO do artigo.
+        "timed out", "connection reset",
     ).any { it in m }
 }
 

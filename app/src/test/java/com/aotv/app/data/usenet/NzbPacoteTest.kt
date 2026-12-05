@@ -134,6 +134,33 @@ class NzbPacoteTest {
     }
 
     @Test
+    fun `nfo com o mesmo marcador não vence o vídeo`() {
+        // Correção (rodada 6): pacotes de release trazem .nfo/.srt com o nome
+        // do release (com SxxEyy) — o VÍDEO é o que toca, não o primeiro casado.
+        val nzb = Nzb(
+            "Show",
+            listOf(arquivo("Show.S01E02.1080p.nfo"), arquivo("Show.S01E02.1080p.mkv")),
+        )
+        val escolha = NzbParser.escolherArquivoDePacote(nzb, "Show S01E02 1080p")
+        assertTrue(escolha is NzbParser.EscolhaDePacote.Ok)
+        assertEquals("Show.S01E02.1080p.mkv", (escolha as NzbParser.EscolhaDePacote.Ok).arquivo.name)
+    }
+
+    @Test
+    fun `sem vídeo entre os casados, o maior arquivo é servido`() {
+        val nzb = Nzb(
+            "Show",
+            listOf(
+                arquivo("Show.S01E02.sample", 100L),
+                arquivo("Show.S01E02.completo", 900_000L),
+            ),
+        )
+        val escolha = NzbParser.escolherArquivoDePacote(nzb, "Show S01E02")
+        assertTrue(escolha is NzbParser.EscolhaDePacote.Ok)
+        assertEquals("Show.S01E02.completo", (escolha as NzbParser.EscolhaDePacote.Ok).arquivo.name)
+    }
+
+    @Test
     fun `arquivo unico abre sem olhar marcador`() {
         val nzb = Nzb("Show", listOf(arquivo("Filme.2024.1080p")))
         val escolha = NzbParser.escolherArquivoDePacote(nzb, "Qualquer título")
@@ -170,6 +197,18 @@ class NzbPacoteTest {
     @Test
     fun `tamanho errado não é erro de conexão`() {
         assertFalse(erroDeConexaoDeArtigo("Segmento 3/10 veio com 100 bytes (esperado 750000)"))
+    }
+
+    @Test
+    fun `exceção crua de timeout da JVM vale retentativa`() {
+        // SocketTimeoutException cru, sem embrulho (body/readLine do meio do artigo).
+        assertTrue(erroDeConexaoDeArtigo("Read timed out"))
+    }
+
+    @Test
+    fun `exceção crua de conexão resetada vale retentativa`() {
+        // SocketException cru ("Connection reset") — queda no meio do artigo.
+        assertTrue(erroDeConexaoDeArtigo("Connection reset"))
     }
 
     // ── Título da fonte (t= da URL nntp) ────────────────────────────────────
