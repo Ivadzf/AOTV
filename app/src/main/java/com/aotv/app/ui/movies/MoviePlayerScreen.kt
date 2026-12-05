@@ -3539,6 +3539,9 @@ class PlayerSession(
         audioAutoSyncJob = null
         audioAutoSyncRunning = false
         audioAutoSyncStatus = ""
+        // JOTV 1.0.33 (lote 11): a faixa de áudio do vídeo volta ao estado de
+        // regime mesmo num cancelamento (o onFinish da coroutine não roda).
+        extSync?.audioDoVideoLigado(false)
     }
     /**
      * Ouve os dois áudios e acerta o atraso sozinho (só aplica com certeza).
@@ -3557,6 +3560,11 @@ class PlayerSession(
         }
         if (audioAutoSyncJob?.isActive == true) return // já ouvindo
         audioAutoSyncRunning = true
+        // JOTV 1.0.33 (lote 11): o som do vídeo SÓ é analisado enquanto o
+        // ajuste sozinho compara os dois áudios — a faixa de áudio do vídeo
+        // volta durante a escuta (o tap precisa do PCM) e sai de novo no fim.
+        val escutaT0 = System.currentTimeMillis()
+        extSync?.audioDoVideoLigado(true)
         audioAutoSyncJob = launchAudioAutoSync(
             scope, mainAudioEnvelope, extEnv,
             currentDelaySec = { audioDelay },
@@ -3565,8 +3573,17 @@ class PlayerSession(
             onFinish = { est ->
                 audioAutoSyncRunning = false
                 audioAutoSyncStatus = ""
+                extSync?.audioDoVideoLigado(false)
                 when {
-                    est == null -> toastMsg = "Não deu para acertar a sincronia sozinho. Se a voz não bater, use Ajustar sincronia."
+                    est == null -> {
+                        // A faixa do vídeo estava REABILITADA e mesmo assim
+                        // nenhum PCM chegou na escuta: o aparelho não decodifica
+                        // os dois áudios juntos (um Dolby por vez, passthrough) —
+                        // o aviso é o do JOTV, e o atraso fica nos botões.
+                        val videoSomCalou = mainAudioEnvelope.snapshot().none { (b, rms) -> b >= escutaT0 / 100 && rms > 0.0 }
+                        toastMsg = if (videoSomCalou) AVISO_DOIS_AUDIOS
+                        else "Não deu para acertar a sincronia sozinho. Se a voz não bater, use Ajustar sincronia."
+                    }
                     abs(est.lagSec) <= 0.15 -> toastMsg = "A sincronia do som já está certa (medida sozinha com ${est.overlapSec.toInt()} s de escuta)."
                     else -> toastMsg = "Sincronia do som acertada sozinha (${audioDelayLabel(est.newDelaySec)} medido em ${est.overlapSec.toInt()} s)."
                 }
@@ -5340,6 +5357,11 @@ class PlayerSession(
         extUrl = src.url
         extSync = ExtAudioSync(
             currentPlayer(), ext, scope, audioDelay,
+            // JOTV 1.0.33 (lote 11): em ARQUIVO DIRETO (não HLS/DASH) o
+            // aparelho decodifica UM áudio só — a faixa de áudio do vídeo sai
+            // quando o som externo fica pronto (e volta durante o "Ajustar
+            // sozinho"). Sem conta conectada ao cast (a TV é outro decodificador).
+            desligarAudioDoVideo = !casting && !ehTransmissao(src.url),
             onHold = { extHeld = it },
             onReady = { if (extUrl == src.url) { saveExt(); onDone(true); startAudioAutoSync(auto = true) } },
             onError = { msg ->

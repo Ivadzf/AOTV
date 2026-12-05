@@ -130,17 +130,52 @@ internal fun extAudioBlock(url: String) =
     if (!url.startsWith("http://", true) && !url.startsWith("https://", true))
         "Link que não é de vídeo direto, não serve como som" else ""
 
+// ─── JOTV 1.0.33 (lote 11, v1.54.0) — som de outra fonte mais leve ───
+
 /**
- * Correção de deriva do som. [errMs] positivo é som adiantado em relação à imagem.
- * Devolve null quando a diferença passa de 0,3 s (aí pula direto), senão a velocidade do som
- * com até 4% de correção, em degraus de 0,5%.
+ * Acima desta deriva o SOM pula direto p/ o alvo; dentro dela, a IMAGEM é
+ * que acompanha o som acelerando ou freando de leve ([seguirSom]) — sem
+ * cortes no som. Antes o teto era 0,3 s e o SOM era que seguia a imagem.
  */
-internal fun driftSpeed(errMs: Long, speed: Float): Float? {
-    if (abs(errMs) > 300) return null
+internal const val SOM_PULA_APOS_MS = 1_500L
+
+/**
+ * Correção de deriva da IMAGEM (JOTV 1.0.33, item “a imagem acompanha o
+ * som”): [errMs] positivo é o som ADIANTADO em relação à imagem — a imagem
+ * ACELERA para alcançar (sinal invertido do mecanismo antigo, em que o som
+ * é que seguia a imagem). Até 4% de correção, em degraus de 0,005, em cima
+ * da velocidade base escolhida pelo usuário. null quando a diferença passa
+ * de [SOM_PULA_APOS_MS] — aí o som pula direto em vez de a imagem ficar
+ * acelerando demais. Zona morta de 25 ms (corrigir ruído de medição não).
+ */
+internal fun seguirSom(errMs: Long, speed: Float): Float? {
+    if (abs(errMs) > SOM_PULA_APOS_MS) return null
     if (abs(errMs) < 25) return speed
     val c = (errMs / 2500f).coerceIn(-0.04f, 0.04f)
-    return Math.round(speed * (1 - c) * 200) / 200f
+    return Math.round(speed * (1 + c) * 200) / 200f
 }
+
+/**
+ * O vídeo principal é TRANSMISSÃO (HLS/DASH) e não arquivo direto? Mesmo
+ * critério do `mediaItemFor` (extensão antes da query). O JOTV 1.0.33 só
+ * desliga a faixa de áudio do vídeo em ARQUIVO DIRETO (MKV, MP4 e
+ * parecidos); em transmissão o som do vídeo segue só mudo por volume, como
+ * antes — mexer em faixa de HLS/DASH troca variante/perfil no meio.
+ */
+internal fun ehTransmissao(url: String): Boolean {
+    val p = url.substringBefore('?').substringBefore('#').lowercase()
+    return p.endsWith(".m3u8") || p.endsWith(".mpd")
+}
+
+/**
+ * Aviso do JOTV 1.0.33, mostrado quando o “Ajustar sozinho” desiste SEM
+ * ter ouvido NENHUM som do vídeo na escuta: a faixa de áudio do vídeo
+ * estava reabilitada e mesmo assim não veio PCM — o aparelho não decodifica
+ * os dois áudios ao mesmo tempo (um Dolby por vez, passthrough), então não
+ * há como comparar; o atraso fica nos botões.
+ */
+internal const val AVISO_DOIS_AUDIOS =
+    "Este aparelho não toca os dois áudios ao mesmo tempo, então não dá para comparar. Ajuste com os botões."
 
 // ── Hear it in your language (Lote 19 item 3, v1.29.0) ────────────────────
 
@@ -149,8 +184,7 @@ internal fun driftSpeed(errMs: Long, speed: Float): Float? {
  * atraso [delaySec] (mesmo sinal do som de outra fonte: + atrasa o som).
  * É o `target()` do [ExtAudioSync] sem player: a TV (CastPlayer) só
  * entrega a posição aproximada do receiver, então o alvo é aproximado e
- * a correção de deriva ([driftSpeed]) + o ajuste fino da SyncBar fazem o
- * resto. Nunca negativo.
+ * a correção fina da SyncBar faz o resto. Nunca negativo.
  */
 internal fun hearItTargetMs(tvPositionMs: Long, delaySec: Double): Long =
     (tvPositionMs - (delaySec * 1000).roundToLong()).coerceAtLeast(0L)
@@ -160,9 +194,11 @@ internal fun hearItDriftMs(audioPositionMs: Long, tvPositionMs: Long, delaySec: 
     audioPositionMs - hearItTargetMs(tvPositionMs, delaySec)
 
 /**
- * Fora da faixa que a correção de velocidade cobre (±300 ms, ver
- * [driftSpeed]): aí o som pula direto p/ o alvo em vez de acelerar ou
- * frear. O mesmo teto do som de outra fonte local.
+ * Fora da faixa que a correção de velocidade cobre no HEAR-IT (±300 ms —
+ * teto PRÓPRIO do cast: a posição da TV é aproximada, então pular cedo
+ * bate menos): aí o som do celular pula direto p/ o alvo em vez de
+ * acelerar ou frear. O teto do som de outra fonte LOCAL é outro
+ * ([SOM_PULA_APOS_MS], 1,5 s desde o lote 11).
  */
 internal fun hearItNeedsJump(driftMs: Long): Boolean = abs(driftMs) > 300
 
@@ -282,6 +318,13 @@ class ExtAudioSync(
     private val ext: ExoPlayer,
     scope: CoroutineScope,
     delaySec: Double,
+    /**
+     * JOTV 1.0.33 (lote 11): desligar a FAIXA de áudio do vídeo p/ o aparelho
+     * decodificar UM áudio só. Só vale em ARQUIVO DIRETO (a tela decide com
+     * [ehTransmissao]) — em HLS/DASH o som do vídeo segue só mudo por volume,
+     * como antes. O volume 0f continua como cinto e suspensório.
+     */
+    private val desligarAudioDoVideo: Boolean = false,
     private val onHold: (Boolean) -> Unit,
     private val onReady: () -> Unit,
     private val onError: (String) -> Unit,
@@ -296,6 +339,31 @@ class ExtAudioSync(
     private var lead = 0L
     /** Volume do [main] antes de o som externo entrar (p/ devolver na saída). */
     private var prevVolume = runCatching { main.volume }.getOrDefault(1f)
+    // JOTV 1.0.33 (lote 11): a IMAGEM segue o som — a correção de deriva
+    // ([seguirSom]) entra POR CIMA da velocidade escolhida pelo usuário.
+    // [userSpeed] é a base dele; o listener distingue a velocidade que NÓS
+    // aplicamos (com [applyingSpeed] setado) da que o usuário/controlador
+    // aplica, p/ não brigar com o controle de velocidade da tela.
+    private var userSpeed = runCatching { main.playbackParameters.speed }.getOrDefault(1f)
+    private var applyingSpeed = false
+
+    /**
+     * Liga/desliga a FAIXA de áudio do vídeo principal. `on = false` é o
+     * estado de regime (som externo tocando, um decodificador só); `on = true`
+     * reabilita temporariamente — é o que a tela faz durante o “Ajustar
+     * sozinho”, porque o tap do PCM do vídeo precisa da faixa decodificando
+     * (JOTV: “o som do vídeo só é analisado enquanto o ajuste sozinho compara
+     * os dois áudios”). Idempotente e à prova de player sem suporte.
+     */
+    fun audioDoVideoLigado(on: Boolean) {
+        if (!desligarAudioDoVideo || dead) return
+        if (!on && !ready) return // só desliga com o som externo de fato tocando
+        runCatching {
+            main.trackSelectionParameters = main.trackSelectionParameters.buildUpon()
+                .setTrackTypeDisabled(androidx.media3.common.C.TRACK_TYPE_AUDIO, !on)
+                .build()
+        }
+    }
 
     private fun target() = main.currentPosition - delayMs
 
@@ -315,6 +383,11 @@ class ExtAudioSync(
         override fun onPositionDiscontinuity(old: Player.PositionInfo, new: Player.PositionInfo, reason: Int) {
             if (ready && (reason == Player.DISCONTINUITY_REASON_SEEK || reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT)) seekExt()
         }
+
+        override fun onPlaybackParametersChanged(params: PlaybackParameters) {
+            // Velocidade trocada por fora (controle da tela): vira a nova base.
+            if (!applyingSpeed) userSpeed = params.speed
+        }
     }
 
     private val extL = object : Player.Listener {
@@ -327,6 +400,8 @@ class ExtAudioSync(
                 ready = true
                 android.util.Log.i("ExtAudio", "som pronto em ${ext.currentPosition} ms")
                 runCatching { main.volume = 0f }
+                // JOTV 1.0.33 (lote 11): arquivo direto decodifica um áudio só.
+                audioDoVideoLigado(false)
                 seekExt()
                 hold(false)
                 onReady()
@@ -364,8 +439,6 @@ class ExtAudioSync(
     private fun tick() {
         if (!ready) return
         val t = target()
-        // CastPlayer pode não ter velocidade (receiver sem suporte): 1x, sem quebrar o loop.
-        val speed = runCatching { main.playbackParameters.speed }.getOrDefault(1f)
         // Imagem tocando e o som travou carregando depois de um pulo feito com o vídeo parado.
         if (main.isPlaying && !held && ext.playbackState == Player.STATE_BUFFERING) { hold(true); return }
         val play = main.isPlaying && !held && t >= 0
@@ -375,16 +448,29 @@ class ExtAudioSync(
             return
         }
         if (!ext.isPlaying || System.currentTimeMillis() - lastSeekAt < 1_000) return
-        val fix = driftSpeed(ext.currentPosition - t, speed)
+        val err = ext.currentPosition - t
+        // JOTV 1.0.33 (lote 11): a IMAGEM acompanha o SOM — acelera ou freia
+        // de leve ([seguirSom], até 4% sobre a velocidade do usuário), sem
+        // cortes no som. O som só PULA quando a diferença passa de 1,5 s
+        // ([SOM_PULA_APOS_MS]) — antes o teto era 0,3 s e o som é que
+        // acelerava/freava, com pulos audíveis a cada deslize maior.
+        val fix = seguirSom(err, userSpeed)
         if (fix == null) {
-            val err = ext.currentPosition - t
-            // Meio passo por vez, um pulo que caiu em dado já baixado não desfaz o aprendizado.
-            if (abs(err) < 1_500) lead = (lead - err / 2).coerceIn(0L, 1_500L)
-            android.util.Log.i("ExtAudio", "deriva $err ms, pulando com $lead ms de antecipação")
+            // Meio passo por vez, um pulo que caiu em dado já baixado não desfaz
+            // o aprendizado. Janela mais larga que o teto do pulo: os pulos agora
+            // nascem AQUI (a partir de 1,5 s), então o aprendizado tem de cobri-los.
+            if (abs(err) < 10_000) lead = (lead - err / 2).coerceIn(0L, 1_500L)
+            android.util.Log.i("ExtAudio", "deriva $err ms, pulando o som com $lead ms de antecipação")
             seekExt()
             return
         }
-        if (ext.playbackParameters.speed != fix) ext.playbackParameters = PlaybackParameters(fix)
+        // A correção vai no PLAYER DA IMAGEM (era no som, antes). O flag evita
+        // que o nosso próprio ajuste seja lido como velocidade nova do usuário.
+        if (runCatching { main.playbackParameters.speed }.getOrDefault(1f) != fix) {
+            applyingSpeed = true
+            runCatching { main.playbackParameters = PlaybackParameters(fix) }
+            applyingSpeed = false
+        }
     }
 
     /** Novo atraso. Chamado só depois que a pessoa para de mexer, para não cortar o som a cada toque. */
@@ -408,12 +494,20 @@ class ExtAudioSync(
     fun reanchor(newMain: Player) {
         if (dead || newMain === main) return
         main.removeListener(mainL)
+        // Devolve volume E velocidade base E a faixa de áudio ao player antigo.
         runCatching { main.volume = prevVolume }
+        runCatching { main.playbackParameters = PlaybackParameters(userSpeed) }
+        audioDoVideoLigado(true)
         main = newMain
         prevVolume = runCatching { newMain.volume }.getOrDefault(1f)
+        userSpeed = runCatching { newMain.playbackParameters.speed }.getOrDefault(1f)
         newMain.addListener(mainL)
         if (ready) {
             runCatching { newMain.volume = 0f }
+            // No caminho de volta (cast → local) o vídeo volta a decodificar
+            // um áudio só; no local → cast o CastPlayer pode ignorar (vol. 0
+            // da TV já cobre) — tudo sob runCatching.
+            audioDoVideoLigado(false)
             seekExt()
             hold(false)
         }
@@ -429,12 +523,15 @@ class ExtAudioSync(
     /** Desliga o som da outra fonte e devolve o som original. */
     fun release() {
         if (dead) return
+        // Restaurações ANTES do dead=true (o audioDoVideoLigado não opera morto).
+        runCatching { main.volume = prevVolume }
+        runCatching { main.playbackParameters = PlaybackParameters(userSpeed) }
+        audioDoVideoLigado(true)
         dead = true
         loop.cancel()
         main.removeListener(mainL)
         ext.removeListener(extL)
         runCatching { ext.release() }
-        runCatching { main.volume = prevVolume }
         if (held) { held = false; main.playWhenReady = true; onHold(false) }
     }
 }

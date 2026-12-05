@@ -43,15 +43,37 @@ class PlayerExtrasTest {
     }
 
     @Test
-    fun `correcao de deriva`() {
-        assertNull(driftSpeed(450, 1f))
-        assertNull(driftSpeed(-301, 1f))
-        assertEquals(1f, driftSpeed(10, 1f))
-        val ahead = driftSpeed(100, 1f)!!
-        val behind = driftSpeed(-100, 1f)!!
-        assertTrue(ahead < 1f && ahead >= 0.96f)
-        assertTrue(behind > 1f && behind <= 1.04f)
-        assertEquals(1.5f, driftSpeed(0, 1.5f))
+    fun `imagem segue o som - sinal e teto do pulo`() {
+        // Fora de 1,5 s o SOM pula (a imagem não acelera mais que isso).
+        assertNull(seguirSom(1_501, 1f))
+        assertNull(seguirSom(-1_501, 1f))
+        // Zona morta de 25 ms: ruído de medição não vira correção.
+        assertEquals(1f, seguirSom(10, 1f))
+        // Som ADIANTADO (positivo) = imagem ACELERA (sinal invertido do
+        // mecanismo antigo, em que o som é que seguia a imagem).
+        val adiantado = seguirSom(100, 1f)!!
+        val atrasado = seguirSom(-100, 1f)!!
+        assertTrue(adiantado > 1f && adiantado <= 1.04f)
+        assertTrue(atrasado < 1f && atrasado >= 0.96f)
+        // A correção entra POR CIMA da velocidade base do usuário.
+        assertEquals(1.5f, seguirSom(0, 1.5f))
+        val comBase = seguirSom(100, 1.5f)!!
+        assertTrue(comBase > 1.5f && comBase <= 1.5f * 1.04f + 0.001f)
+        // Teto do pulo é o constante novo (1,5 s), não o 0,3 s antigo.
+        assertTrue(seguirSom(1_000, 1f) != null)
+        assertEquals(SOM_PULA_APOS_MS, 1_500L)
+    }
+
+    @Test
+    fun `transmissao hls e dash nao sao arquivo direto`() {
+        assertTrue(ehTransmissao("https://x.com/live/index.m3u8?token=abc"))
+        assertTrue(ehTransmissao("https://x.com/live/index.MPD"))
+        assertTrue(ehTransmissao("https://x.com/live/manifest.m3u8"))
+        // Arquivo direto (MKV, MP4 e parecidos) e link sem extensão: não é transmissão.
+        assertTrue(!ehTransmissao("https://x.com/filme.mkv"))
+        assertTrue(!ehTransmissao("https://x.com/filme.mp4?token=abc"))
+        assertTrue(!ehTransmissao("http://127.0.0.1:8080/nzb/stream"))
+        assertTrue(!ehTransmissao(""))
     }
 
     @Test
