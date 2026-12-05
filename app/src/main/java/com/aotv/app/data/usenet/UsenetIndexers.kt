@@ -214,6 +214,13 @@ object UsenetIndexers {
     fun idFromUrl(url: String): String =
         url.removePrefix("nntp://nzb/").substringBefore('?')
 
+    /**
+     * U2 (JOTV 1.0.31 item 4, lote v1.54.0): o título do release (`t=` da
+     * URL) — é o que o motor usa p/ saber QUAL episódio abrir num pacote
+     * de temporada (marcador SxxEyy).
+     */
+    fun tituloFromUrl(url: String): String = queryParam(url, "t").orEmpty()
+
     // ── Troca de cópia ────────────────────────────────────────────────────
 
     /**

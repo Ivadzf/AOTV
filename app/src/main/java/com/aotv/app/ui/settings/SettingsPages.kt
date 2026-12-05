@@ -1997,6 +1997,13 @@ private fun StreamsPage(
         var usenetPass by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(usenetPrefs.usenetPass) }
         var usenetPassVisible by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
         var usenetUa by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(usenetPrefs.usenetUserAgent) }
+        // U2 (JOTV 1.0.31 item 6, lote v1.54.0): provedor de reserva para artigos estragados.
+        var usenetBackupHost by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(usenetPrefs.usenetBackupHost) }
+        var usenetBackupPort by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(usenetPrefs.usenetBackupPort.toString()) }
+        var usenetBackupSsl by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(usenetPrefs.usenetBackupSsl) }
+        var usenetBackupUser by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(usenetPrefs.usenetBackupUser) }
+        var usenetBackupPass by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(usenetPrefs.usenetBackupPass) }
+        var usenetBackupPassVisible by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
         // ── U1 (JOTV 1.0.31, lote v1.54.0) — VÁRIOS indexadores Newznab ──
         // A mesma versão em vários indexadores vira um resultado só; o NZB
         // sai do de prioridade mais alta (1 a 5; no empate, o que respondeu
@@ -2027,7 +2034,7 @@ private fun StreamsPage(
 
         SettingsSection("Usenet (NNTP + Newznab)")
         Text(
-            "Provedor Usenet e indexador Newznab são SEUS — nada vem embutido. Com os dois cadastrados, releases da Usenet aparecem na folha de fontes como fonte nntp (só arquivo único; RAR comprimido ou com senha não toca, como no JOTV).",
+            "Provedor Usenet e indexador Newznab são SEUS — nada vem embutido. Com os dois cadastrados, releases da Usenet aparecem na folha de fontes como fonte nntp (só arquivo único: partes .001/.002 juntam e pacote de temporada abre o episódio pedido; RAR comprimido ou com senha não toca, como no JOTV).",
             fontSize = 14.sp, color = TextSecondary, lineHeight = 20.sp,
         )
         Spacer(Modifier.height(8.dp))
@@ -2050,6 +2057,35 @@ private fun StreamsPage(
                 }
                 UsenetTextField("Usuário do provedor", usenetUser, { usenetUser = it }, "seu usuário")
                 UsenetTextField("Senha do provedor", usenetPass, { usenetPass = it }, "sua senha", secret = true, visible = usenetPassVisible, onToggleVisible = { usenetPassVisible = !usenetPassVisible })
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        // U2 (JOTV 1.0.31 item 6, lote v1.54.0): provedor de reserva — artigo estragado
+        // no provedor principal é pedido de novo na reserva antes de a fonte falhar.
+        SettingsCard {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Provedor de reserva (opcional)", fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = TextPrimary)
+                Text(
+                    "Quando um artigo vier estragado (CRC não bate, truncado) ou a conexão caia no meio de um artigo, o app refaz o pedido no provedor de reserva antes de desistir da fonte. Vazio = sem reserva.",
+                    fontSize = 13.sp, color = TextSecondary, lineHeight = 18.sp,
+                )
+                UsenetTextField("Host do provedor de reserva", usenetBackupHost, { usenetBackupHost = it }, "news.reserva.com (vazio = sem reserva)")
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        UsenetTextField("Porta", usenetBackupPort, { usenetBackupPort = it.filter { c -> c.isDigit() }.take(5) }, "563")
+                    }
+                    com.aotv.app.ui.common.SettingsRow(
+                        icon = Icons.Default.Lock,
+                        title = "SSL",
+                        sub = if (usenetBackupSsl) "Conexão cifrada (porta 563/SSL)" else "Conexão sem cifrar (porta 119)",
+                        trailing = { Switch(checked = usenetBackupSsl, onCheckedChange = { usenetBackupSsl = it }, modifier = Modifier.focusProperties { canFocus = false }) },
+                        onClick = { usenetBackupSsl = !usenetBackupSsl },
+                        grouped = true,
+                        modifier = Modifier.weight(1.4f),
+                    )
+                }
+                UsenetTextField("Usuário da reserva", usenetBackupUser, { usenetBackupUser = it }, "seu usuário")
+                UsenetTextField("Senha da reserva", usenetBackupPass, { usenetBackupPass = it }, "sua senha", secret = true, visible = usenetBackupPassVisible, onToggleVisible = { usenetBackupPassVisible = !usenetBackupPassVisible })
             }
         }
         Spacer(Modifier.height(8.dp))
@@ -2144,6 +2180,11 @@ private fun StreamsPage(
                     usenetPrefs.usenetUser = usenetUser
                     usenetPrefs.usenetPass = usenetPass
                     usenetPrefs.usenetUserAgent = usenetUa
+                    usenetPrefs.usenetBackupHost = usenetBackupHost.trim()
+                    usenetPrefs.usenetBackupPort = usenetBackupPort.toIntOrNull() ?: 563
+                    usenetPrefs.usenetBackupSsl = usenetBackupSsl
+                    usenetPrefs.usenetBackupUser = usenetBackupUser
+                    usenetPrefs.usenetBackupPass = usenetBackupPass
                 },
                 trailing = {
                     if (usenetReady) Icon(Icons.Default.CheckCircle, null, tint = Ok, modifier = Modifier.size(20.dp))

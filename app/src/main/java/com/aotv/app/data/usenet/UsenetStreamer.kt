@@ -45,8 +45,17 @@ object Usenet {
         // lista completa (prioridade 1–5, liga/desliga, caminho da API).
         // Os campos singulares continuam como espelho do principal (fallback).
         val indexers: List<UsenetIndexer> = emptyList(),
+        // U2 (JOTV 1.0.31 item 6, lote v1.54.0): PROVEDOR DE RESERVA —
+        // artigo que faltou/estragou no principal é pedido a este segundo
+        // provedor. Opcional (host em branco = sem reserva).
+        val backupHost: String = "",
+        val backupPort: Int = 0,
+        val backupSsl: Boolean = true,
+        val backupUser: String = "",
+        val backupPass: String = "",
     ) {
         val providerOk: Boolean get() = host.isNotBlank() && port > 0
+        val backupOk: Boolean get() = backupHost.isNotBlank() && backupPort > 0
         val indexerOk: Boolean get() =
             (newznabBase.isNotBlank() && newznabKey.isNotBlank()) ||
                 UsenetIndexers.ativos(indexers, newznabBase, newznabKey).isNotEmpty()
@@ -63,6 +72,11 @@ object Usenet {
         newznabKey = prefs.newznabApiKey,
         userAgent = prefs.usenetUserAgent,
         indexers = UsenetIndexers.load(prefs),
+        backupHost = prefs.usenetBackupHost,
+        backupPort = prefs.usenetBackupPort,
+        backupSsl = prefs.usenetBackupSsl,
+        backupUser = prefs.usenetBackupUser,
+        backupPass = prefs.usenetBackupPass,
     )
 
     @Volatile private var engine: UsenetStreamer? = null
@@ -87,6 +101,22 @@ object Usenet {
     fun stopAll() {
         engine?.closeAll()
     }
+}
+
+/**
+ * U2 (JOTV 1.0.31 item 6, lote v1.54.0): o erro é de CONEXÃO (queda,
+ * timeout, DNS/TLS, sessão derrubada no meio do artigo) — uma conexão
+ * NOVA resolve. Erro do ARTIGO (não existe mais, CRC não bate, truncado,
+ * tamanho diferente) NÃO melhora com reconectar: é o conteúdo que está
+ * ruim — o caminho dele é o provedor de reserva / troca de cópia.
+ */
+internal fun erroDeConexaoDeArtigo(msg: String): Boolean {
+    val m = msg.lowercase()
+    return listOf(
+        "dns", "tls", "não respondeu", "sem resposta", "conexão recusada",
+        "conexão caiu", "desconectado", "resposta ilegível", "saudação inesperada",
+        "autenticação exigida no meio",
+    ).any { it in m }
 }
 
 /**
@@ -154,6 +184,9 @@ class UsenetStreamer(private var cfg: Usenet.Config) {
      */
     inner class Job(
         val releaseId: String,
+        // U2 (item 4): o título do release buscado (`t=` da URL) — é o que
+        // diz QUAL episódio abrir num pacote de temporada (SxxEyy).
+        val tituloPedido: String,
         val homeBase: String?,
         copies: List<Pair<String, String>>,
     ) {
@@ -215,7 +248,34 @@ class UsenetStreamer(private var cfg: Usenet.Config) {
             val parsed = NzbParser.parse(StringReader(raw))
             if (parsed.files.isEmpty()) throw IOException("NZB do release não tem artigos")
             NzbParser.rarReason(parsed)?.let { throw IOException(it) }
-            return parsed
+            // U2 (itens 4/5): normaliza p/ o motor de arquivo único — partes
+            // .001/.002 viram UM arquivo e o pacote escolhe o episódio pedido.
+            return normalizarNzb(parsed)
+        }
+
+        /**
+         * U2 (JOTV 1.0.31 itens 4/5, lote v1.54.0): normaliza o NZB p/ o motor.
+         * Partes de vídeo (.001/.002… consecutivas) viram UM arquivo — os
+         * segmentos juntados na ordem dos nomes, então os offsets do Range
+         * passam a cobrir o vídeo inteiro e o player toca sem saber da junção.
+         * Pacote de temporada: escolhe o arquivo do EPISÓDIO PEDIDO; quando
+         * os nomes não dizem qual é, RECUSA com aviso (nunca toca o
+         * episódio errado — antes o maior arquivo do pacote tocava).
+         */
+        private fun normalizarNzb(nzb: Nzb): Nzb {
+            val partes = NzbParser.partesDeVideoEmOrdem(nzb.files)
+            if (partes != null) {
+                if (partes.size == 1) return nzb
+                val nome = partes.first().name.replace(Regex("\\.\\d{3}$", RegexOption.IGNORE_CASE), "")
+                return Nzb(nzb.name, listOf(NzbFile(nome.ifBlank { nzb.name }, partes.flatMap { it.segments })))
+            }
+            if (nzb.files.size > 1) {
+                when (val esc = NzbParser.escolherArquivoDePacote(nzb, tituloPedido)) {
+                    is NzbParser.EscolhaDePacote.Ok -> return Nzb(nzb.name, listOf(esc.arquivo))
+                    is NzbParser.EscolhaDePacote.Recusado -> throw IOException(esc.motivo)
+                }
+            }
+            return nzb
         }
 
         /**
@@ -240,43 +300,14 @@ class UsenetStreamer(private var cfg: Usenet.Config) {
                 synchronized(connLocks[idx]) {
                 synchronized(cache) { cache[i]?.let { return it } } // duplo-cheque pós espera
                 lastUse = System.currentTimeMillis()
-                val c = conns[idx] ?: NntpClient(cfg.host, cfg.port, cfg.ssl, cfg.user, cfg.pass, cfg.userAgent)
-                    .also { client ->
-                        client.connect()
-                        conns[idx] = client
-                    }
+                var data: ByteArray? = null
                 try {
-                    val seg = f.segments[i]
-                    val raw = c.body(seg.msgId, seg.group)
-                    val out = ByteArrayOutputStream(seg.bytes.toInt().coerceAtLeast(1024))
-                    Yenc.decode(raw.inputStream(), out)
-                    val data = out.toByteArray()
-                    if (data.size.toLong() != seg.bytes) {
-                        throw IOException("Segmento ${i + 1}/${f.segments.size} veio com ${data.size} bytes (esperado ${seg.bytes})")
-                    }
-                    // JOTV 1.0.29 (N3, lote v1.53.0): o 1º segmento decide pelo
-                    // CONTEÚDO. Um NZB de arquivo único com nome .rar pode ser
-                    // um vídeo com nome embaralhado (indexador erra) — e um com
-                    // nome de vídeo pode ser um RAR. Só se recusa com a
-                    // assinatura real na mão (nunca GBs baixados à toa: é o
-                    // 1º artigo, ~750 KB).
-                    if (i == 0) {
-                        when (NzbParser.rarKindOf(data)) {
-                            NzbParser.RarKind.RAR -> throw IOException(
-                                "O arquivo é um RAR (reconhecido pelo conteúdo) — RAR comprimido ou com senha não toca (mesma limitação do JOTV)",
-                            )
-                            NzbParser.RarKind.TRUNCATED -> throw IOException(
-                                "Cabeçalho de RAR cortado — volume incompleto na Usenet",
-                            )
-                            NzbParser.RarKind.NONE -> Unit // é vídeo (ou outro mídia): toca, mesmo com nome .rar
-                        }
-                    }
-                    synchronized(cache) { cache[i] = data }
-                    return data
+                    // U2 (item 6, lote v1.54.0): o artigo passa pelo provedor
+                    // PRINCIPAL (com retentativa em conexão nova quando a
+                    // conexão cai no meio do artigo) e, falhando, pelo
+                    // provedor de RESERVA — ver [baixarComReserva].
+                    data = baixarComReserva(idx, i, f)
                 } catch (e: Exception) {
-                    // Conexão quebrada não reaproveita estado: fecha p/ reconectar na próxima.
-                    runCatching { c.close() }
-                    conns[idx] = null
                     // U1: erro de artigo/NZB (não de provedor) com cópia de
                     // outro indexador disponível e do mesmo tamanho = troca e
                     // refaz o segmento (o while lê o NZB novo no resolve()).
@@ -289,6 +320,28 @@ class UsenetStreamer(private var cfg: Usenet.Config) {
                     } else {
                         throw e
                     }
+                }
+                if (!trocarCopia) {
+                    val d = data ?: throw IOException("Segmento ${i + 1} veio vazio da Usenet")
+                    // JOTV 1.0.29 (N3, lote v1.53.0): o 1º segmento decide pelo
+                    // CONTEÚDO. Um NZB de arquivo único com nome .rar pode ser
+                    // um vídeo com nome embaralhado (indexador erra) — e um com
+                    // nome de vídeo pode ser um RAR. Só se recusa com a
+                    // assinatura real na mão (nunca GBs baixados à toa: é o
+                    // 1º artigo, ~750 KB).
+                    if (i == 0) {
+                        when (NzbParser.rarKindOf(d)) {
+                            NzbParser.RarKind.RAR -> throw IOException(
+                                "O arquivo é um RAR (reconhecido pelo conteúdo) — RAR comprimido ou com senha não toca (mesma limitação do JOTV)",
+                            )
+                            NzbParser.RarKind.TRUNCATED -> throw IOException(
+                                "Cabeçalho de RAR cortado — volume incompleto na Usenet",
+                            )
+                            NzbParser.RarKind.NONE -> Unit // é vídeo (ou outro mídia): toca, mesmo com nome .rar
+                        }
+                    }
+                    synchronized(cache) { cache[i] = d }
+                    return d
                 }
                 }
                 if (trocarCopia) continue
@@ -319,9 +372,83 @@ class UsenetStreamer(private var cfg: Usenet.Config) {
             }
         }
 
+        /** Conexões do PROVEDOR DE RESERVA (2 slots, como o principal). */
+        private val connsReserva = arrayOfNulls<NntpClient>(2)
+
+        /**
+         * U2 (JOTV 1.0.31 item 6, lote v1.54.0): baixa o artigo [i] com as
+         * duas redes de segurança do JOTV 1.0.31:
+         *  1. provedor PRINCIPAL: conexão que cai NO MEIO de um artigo
+         *     (queda, timeout, sessão derrubada) é TENTADA DE NOVO numa
+         *     conexão nova antes de a fonte falhar;
+         *  2. provedor de RESERVA (se cadastrado): artigo que faltou, veio
+         *     com CRC errado ou truncado é pedido ao segundo provedor
+         *     (outros retentions, outros artigos perdidos).
+         * Só sobe o erro quando os dois lados falharam (e o que sobe é o
+         * do principal, que é o que a folha/troca de cópia conhecem).
+         */
+        private fun baixarComReserva(idx: Int, i: Int, f: NzbFile): ByteArray {
+            try {
+                return pedirArtigo(idx, false, i, f)
+            } catch (e: Exception) {
+                if (erroDeConexaoDeArtigo(e.message.orEmpty())) {
+                    // Queda de conexão: retenta no MESMO provedor com conexão nova.
+                    try {
+                        return pedirArtigo(idx, false, i, f)
+                    } catch (e2: Exception) {
+                        if (!cfg.backupOk) throw e2
+                        return pedirArtigo(idx, true, i, f)
+                    }
+                }
+                // Erro do ARTIGO (fora do ar/CRC/truncado): prova o reserva.
+                if (!cfg.backupOk) throw e
+                return try {
+                    pedirArtigo(idx, true, i, f)
+                } catch (e2: Exception) {
+                    // Os dois provedores não têm o artigo — sobe o erro do
+                    // principal (o que a troca de cópia conhece).
+                    throw e
+                }
+            }
+        }
+
+        /** Pede 1 artigo (conexão do slot criada sob demanda). Falha fecha a conexão do slot. */
+        private fun pedirArtigo(idx: Int, reserva: Boolean, i: Int, f: NzbFile): ByteArray {
+            val slot = if (reserva) connsReserva else conns
+            val c = slot[idx] ?: criarConexao(reserva).also { client ->
+                client.connect()
+                slot[idx] = client
+            }
+            return try {
+                val seg = f.segments[i]
+                val raw = c.body(seg.msgId, seg.group)
+                val out = ByteArrayOutputStream(seg.bytes.toInt().coerceAtLeast(1024))
+                Yenc.decode(raw.inputStream(), out)
+                val dados = out.toByteArray()
+                if (dados.size.toLong() != seg.bytes) {
+                    throw IOException("Segmento ${i + 1}/${f.segments.size} veio com ${dados.size} bytes (esperado ${seg.bytes})")
+                }
+                dados
+            } catch (e: Exception) {
+                // Conexão quebrada não reaproveita estado: fecha p/ reconectar na próxima.
+                runCatching { c.close() }
+                slot[idx] = null
+                throw e
+            }
+        }
+
+        private fun criarConexao(reserva: Boolean): NntpClient =
+            if (reserva) {
+                NntpClient(cfg.backupHost, cfg.backupPort, cfg.backupSsl, cfg.backupUser, cfg.backupPass, cfg.userAgent)
+            } else {
+                NntpClient(cfg.host, cfg.port, cfg.ssl, cfg.user, cfg.pass, cfg.userAgent)
+            }
+
         fun closeAll() {
             conns.forEach { runCatching { it?.close() } }
             for (i in conns.indices) conns[i] = null
+            connsReserva.forEach { runCatching { it?.close() } }
+            for (i in connsReserva.indices) connsReserva[i] = null
             synchronized(cache) { cache.clear() }
         }
     }
@@ -335,7 +462,10 @@ class UsenetStreamer(private var cfg: Usenet.Config) {
     }
 
     fun updateConfig(c: Usenet.Config) {
-        if (c.host != cfg.host || c.port != cfg.port || c.ssl != cfg.ssl || c.user != cfg.user || c.pass != cfg.pass) {
+        if (c.host != cfg.host || c.port != cfg.port || c.ssl != cfg.ssl || c.user != cfg.user || c.pass != cfg.pass ||
+            c.backupHost != cfg.backupHost || c.backupPort != cfg.backupPort || c.backupSsl != cfg.backupSsl ||
+            c.backupUser != cfg.backupUser || c.backupPass != cfg.backupPass
+        ) {
             // Provedor mudou: conexões abertas não valem mais.
             closeAll()
             jobs.clear()
@@ -365,7 +495,12 @@ class UsenetStreamer(private var cfg: Usenet.Config) {
         if (!nntpUrl.startsWith("nntp://nzb/")) return nntpUrl
         val jid = jobId(nntpUrl)
         jobs.computeIfAbsent(jid) {
-            Job(idOf(nntpUrl).orEmpty(), UsenetIndexers.baseFromUrl(nntpUrl), UsenetIndexers.copiesFromUrl(nntpUrl))
+            Job(
+                idOf(nntpUrl).orEmpty(),
+                UsenetIndexers.tituloFromUrl(nntpUrl),
+                UsenetIndexers.baseFromUrl(nntpUrl),
+                UsenetIndexers.copiesFromUrl(nntpUrl),
+            )
         }
         ensureServer()
         return "http://127.0.0.1:${server?.listeningPort ?: 0}/$token/$jid?u=" + URLEncoder.encode(nntpUrl, "UTF-8")

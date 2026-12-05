@@ -88,6 +88,9 @@ object AotvBackup {
         // API do indexador Newznab (do usuário): segredo, só com o toggle de
         // segredos ligado (mesmo precedente do OMDb/MDBList).
         "usenet_user", "usenet_pass", "newznab_apikey",
+        // U2 (JOTV 1.0.31 item 6, lote v1.54.0): credenciais do PROVEDOR DE
+        // RESERVA — mesmas regras do principal (viajam só com segredos ligados).
+        "usenet_user_backup", "usenet_pass_backup",
         // Lote 10 (v1.20.0) — Client ID OAuth do Google Drive (configurável,
         // vazio por padrão): mesmo precedente do client ID do Trakt.
         "drive_client_id",

@@ -2686,6 +2686,27 @@ class PlatformPrefs @Inject constructor(
     var usenetPass: String
         get() = secGetGlobal("usenet_pass")
         set(value) { secPutGlobal("usenet_pass", value.trim()) }
+    // U2 (JOTV 1.0.31 item 6, lote v1.54.0): PROVEDOR DE RESERVA — artigo que
+    // faltou, veio com CRC errado ou truncado no provedor principal é pedido
+    // a este segundo provedor antes de a fonte falhar. Opcional (em branco =
+    // sem reserva, comportamento de antes). Mesmo tratamento do principal:
+    // usuário/senha cifrados no cofre (SECRET_GLOBAL_KEYS do AotvBackup),
+    // host/porta/SSL globais.
+    var usenetBackupHost: String
+        get() = prefs.getString("usenet_host_backup", "")?.trim().orEmpty()
+        set(value) { prefs.edit().putString("usenet_host_backup", value.trim()).apply() }
+    var usenetBackupPort: Int
+        get() = prefs.getInt("usenet_port_backup", 563)
+        set(value) { prefs.edit().putInt("usenet_port_backup", value.coerceIn(1, 65535)).apply() }
+    var usenetBackupSsl: Boolean
+        get() = prefs.getBoolean("usenet_ssl_backup", true)
+        set(value) { prefs.edit().putBoolean("usenet_ssl_backup", value).apply() }
+    var usenetBackupUser: String
+        get() = secGetGlobal("usenet_user_backup")
+        set(value) { secPutGlobal("usenet_user_backup", value.trim()) }
+    var usenetBackupPass: String
+        get() = secGetGlobal("usenet_pass_backup")
+        set(value) { secPutGlobal("usenet_pass_backup", value.trim()) }
     var newznabBase: String
         get() = prefs.getString("newznab_base", "")?.trim().orEmpty()
         set(value) { prefs.edit().putString("newznab_base", value.trim().trimEnd('/')).apply() }

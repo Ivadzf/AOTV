@@ -11,9 +11,11 @@ import java.io.Reader
  * cadastrou em Configurações (nada embutido).
  *
  * Regra dura da Frente 4 (JOTV 1.0.28): RAR comprimido ou com senha não toca
- * (mesma limitação do JOTV). O parser aceita só NZB de ARQUIVO ÚNICO —
- * coleção de partes (.rar/.r00/…) é recusada com motivo, nunca tocada pela
- * metade.
+ * (mesma limitação do JOTV). U2 (JOTV 1.0.31, lote v1.54.0): além do arquivo
+ * Único, agora tocam (a) vídeo dividido em PARTES (.001/.002/…) — juntadas
+ * na ordem dos nomes — e (b) PACOTE de temporada, abrindo o EPISÓDIO PEDIDO;
+ * quando os nomes não dizem qual episódio é, o pacote é recusado com aviso
+ * em vez de tocar o episódio errado. Coleção RAR continua recusada.
  */
 data class NzbSegment(
     /** Message-ID completo do artigo ("\<abc@group\>"). */
@@ -82,15 +84,102 @@ object NzbParser {
      * embaralha nome, e um "movie.rar" pode ser um MKV com nome trocado.
      */
     fun rarReason(nzb: Nzb): String? {
-        if (nzb.files.size > 1) return "Coleção RAR (${nzb.files.size} partes) — o app toca só arquivo único da Usenet"
-        val name = nzb.files.firstOrNull()?.name.orEmpty()
-        // Volume de CONTINUAÇÃO sem o volume 1 (.r00/.part2+.): o vídeo nunca
-        // completa — recusa já pelo nome, sem baixar.
-        if (Regex("\\.(r[0-9][0-9]|s[0-9][0-9]|part(?:[2-9]|[0-9]{2,})\\.rar?)$", RegexOption.IGNORE_CASE).containsMatchIn(name)) {
-            return "Volumes do RAR faltando no NZB — o app toca só arquivo único da Usenet"
+        if (nzb.files.size == 1) {
+            val name = nzb.files.first().name
+            // Volume de CONTINUAÇÃO sem o volume 1 (.r00/.part2+.): o vídeo nunca
+            // completa — recusa já pelo nome, sem baixar.
+            if (Regex("\\.(r[0-9][0-9]|s[0-9][0-9]|part(?:[2-9]|[0-9]{2,})\\.rar?)$", RegexOption.IGNORE_CASE).containsMatchIn(name)) {
+                return "Volumes do RAR faltando no NZB — o app toca só arquivo único da Usenet"
+            }
+            // .rar de arquivo único: nome não decide — o conteúdo decide (no 1º segmento).
+            return null
         }
-        // .rar de arquivo único: nome não decide — o conteúdo decide (no 1º segmento).
+        // ── U2 (JOTV 1.0.31 itens 4/5, lote v1.54.0): NZB multi-arquivo ──
+        // Partes de UM vídeo dividido (.001/.002…, consecutivas) TOCAM — o
+        // motor junta os segmentos na ordem dos nomes.
+        if (partesDeVideoEmOrdem(nzb.files) != null) return null
+        // Coleção RAR de verdade (volumes .rar/.r00/.partN no meio): recusa.
+        if (nzb.files.any { RAR_PART.containsMatchIn(it.name) }) {
+            return "Coleção RAR (${nzb.files.size} partes) — o app não junta volumes de RAR da Usenet"
+        }
+        // Pacote de temporada/episódios: a escolha do EPISÓDIO PEDIDO acontece
+        // no motor ([escolherArquivoDePacote], com o título da fonte) — e a
+        // recusa por "não dá p/ saber qual é" também. Aqui não recusa.
         return null
+    }
+
+    // ── U2 — partes de vídeo e pacote de temporada (JOTV 1.0.31, lote v1.54.0) ──
+
+    private val PARTE_NUMERADA_RE = Regex("\\.(\\d{3})$", RegexOption.IGNORE_CASE)
+    private val EPISODIO_RE = Regex("\\bs(\\d{1,2})e(\\d{1,3})\\b", RegexOption.IGNORE_CASE)
+    private val EPISODIO_ALT_RE = Regex("\\b(\\d{1,2})x(\\d{1,3})\\b", RegexOption.IGNORE_CASE)
+
+    /** Marcador de episódio no texto ("S01E02", "1x02"): (temporada, episódio); null sem marcador. */
+    fun episodioDe(texto: String): Pair<Int, Int>? {
+        EPISODIO_RE.find(texto)?.let {
+            return (it.groupValues[1].toIntOrNull() ?: 0) to (it.groupValues[2].toIntOrNull() ?: 0)
+        }
+        EPISODIO_ALT_RE.find(texto)?.let {
+            return (it.groupValues[1].toIntOrNull() ?: 0) to (it.groupValues[2].toIntOrNull() ?: 0)
+        }
+        return null
+    }
+
+    /**
+     * U2 (item 5): os arquivos são UM vídeo dividido em partes (.001/.002…)?
+     * Todos os nomes terminam em .NNN e a sequência começa em .001 sem
+     * buraco (com buraco, o vídeo não completa — recusa). Devolve as partes
+     * NA ORDEM da junção.
+     */
+    fun partesDeVideoEmOrdem(files: List<NzbFile>): List<NzbFile>? {
+        if (files.size < 2) return null
+        val nums = mutableListOf<Pair<Int, NzbFile>>()
+        for (f in files) {
+            val m = PARTE_NUMERADA_RE.find(f.name) ?: return null
+            val n = m.groupValues[1].toIntOrNull() ?: return null
+            nums.add(n to f)
+        }
+        nums.sortBy { it.first }
+        var esperado = 1
+        for ((n, _) in nums) {
+            if (n != esperado) return null
+            esperado++
+        }
+        return nums.map { it.second }
+    }
+
+    /** U2 (item 4): resultado da escolha do episódio num pacote. */
+    sealed class EscolhaDePacote {
+        data class Ok(val arquivo: NzbFile) : EscolhaDePacote()
+        data class Recusado(val motivo: String) : EscolhaDePacote()
+    }
+
+    /**
+     * U2 (item 4): escolhe o arquivo do pacote que é o EPISÓDIO PEDIDO.
+     * [alvo] é o título que veio na fonte (`t=` da URL nntp — o release
+     * buscado). Quando os nomes não deixam saber qual episódio é cada
+     * arquivo, o pacote é RECUSADO com aviso em vez de tocar o episódio
+     * errado (comportamento do JOTV 1.0.31).
+     */
+    fun escolherArquivoDePacote(nzb: Nzb, alvo: String): EscolhaDePacote {
+        if (nzb.files.size == 1) return EscolhaDePacote.Ok(nzb.files.first())
+        val alvoEp = episodioDe(alvo)
+        if (alvoEp != null) {
+            val marcados = nzb.files.map { it to episodioDe(it.name) }
+            marcados.firstOrNull { it.second == alvoEp }?.let { return EscolhaDePacote.Ok(it.first) }
+            return if (marcados.all { it.second == null }) {
+                EscolhaDePacote.Recusado(
+                    "Pacote com ${nzb.files.size} arquivos e nenhum nome diz qual episódio é cada um — recusado em vez de tocar o episódio errado",
+                )
+            } else {
+                EscolhaDePacote.Recusado(
+                    "O pacote não tem o episódio pedido (S%02dE%02d) — os arquivos são de outros episódios".format(alvoEp.first, alvoEp.second),
+                )
+            }
+        }
+        return EscolhaDePacote.Recusado(
+            "Pacote com ${nzb.files.size} episódios e o título pedido não diz qual abrir — recusado em vez de tocar o primeiro",
+        )
     }
 
     /** O que o cabeçalho (primeiros bytes) do arquivo diz que ele é. */
