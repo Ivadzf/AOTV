@@ -801,6 +801,27 @@ class LiveChannelManagerViewModel @Inject constructor(
             .map { it.first }
     }
 
+    /**
+     * FIDAL 5 (lote v1.54.0): a MELHOR escolha de guia para o canal (sem
+     * busca), com o score — base da sugestão aceitar/dispensar do diálogo de
+     * Assign EPG ([com.aotv.app.data.live.EpgMatch] decide o limiar).
+     */
+    fun bestEpgChoice(targetName: String): Pair<Triple<String, String, String>, Int>? {
+        val q = epgClean(targetName)
+        if (q.isEmpty()) return null
+        return epgChoices()
+            .map { it to epgScore(q, it.second, "") }
+            .maxByOrNull { it.second }
+    }
+
+    fun isEpgSuggestionDismissed(channelId: String, epgId: String): Boolean =
+        com.aotv.app.data.live.EpgMatch.dismissKey(channelId, epgId) in prefs.liveEpgSuggestDismissed
+
+    fun dismissEpgSuggestion(channelId: String, epgId: String) {
+        prefs.liveEpgSuggestDismissed =
+            prefs.liveEpgSuggestDismissed + com.aotv.app.data.live.EpgMatch.dismissKey(channelId, epgId)
+    }
+
     private fun epgScore(qClean: String, choiceName: String, needle: String): Int {
         val c = epgClean(choiceName)
         if (qClean.isEmpty() || c.isEmpty()) return 0

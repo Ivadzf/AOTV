@@ -231,6 +231,14 @@ internal val SCOPED_KEYS = listOf(
     "live_backup_channel", "live_in_continue", "live_remember_audio", "live_catchup_hls",
     // OwnTV 9/10 (lote v1.54.0): timeshift local e prévia na lista, por perfil.
     "live_timeshift_min", "live_list_preview",
+    // FIDAL 5/6/7/8 (lote v1.54.0): prioridade/logos do guia, modo de
+    // atualização do EPG, memória de navegação por seção e dispensas de
+    // sugestão de Assign EPG — tudo por perfil.
+    "live_refresh_epg_mode", "live_epg_use_feed_logos", "live_epg_suggest_dismissed",
+    "browsing_last_category",
+    "browse_last_guide_cat", "browse_last_guide_chan",
+    "browse_last_ondemand_movies_cat", "browse_last_ondemand_series_cat",
+    "browse_last_ondemand_movies_idx", "browse_last_ondemand_series_idx",
     "live_audio_v1", "live_group_favorites_v1",
     // Lote 12 (v1.22.0) — Live TV parte 2 (Frente 1): Multiview, gerenciar
     // canais (ocultar, ordem, renomear, grupo, número), Assign EPG + time
@@ -834,6 +842,74 @@ class PlatformPrefs @Inject constructor(
     var liveRefreshEpgHours: Int
         get() = _liveRefreshEpgHours.value
         set(value) { val v = value.coerceIn(1, 168); prefs.edit().putInt(sk("live_refresh_epg_hours"), v).apply(); _liveRefreshEpgHours.value = v }
+
+    // FIDAL 7 (lote v1.54.0): modo da atualização automática do guia —
+    // 0 intervalo (padrão), 1 desligada, 2 na inicialização, 3 quando
+    // desatualizado, 4 manual. As horas continuam valendo p/ 0 e 3.
+    private val _liveRefreshEpgMode = MutableStateFlow(prefs.getInt(sk("live_refresh_epg_mode"), 0))
+    val liveRefreshEpgModeFlow: StateFlow<Int> = _liveRefreshEpgMode.asStateFlow()
+    var liveRefreshEpgMode: Int
+        get() = _liveRefreshEpgMode.value
+        set(value) { val v = value.coerceIn(0, 4); prefs.edit().putInt(sk("live_refresh_epg_mode"), v).apply(); _liveRefreshEpgMode.value = v }
+
+    // FIDAL 5 (lote v1.54.0): "Usar os logotipos de canais deste guia" —
+    // quando ligado, o `<icon>` do `<channel>` do feed XMLTV vence o logo
+    // da lista. Desligado (padrão), a lista continua mandando.
+    private val _liveEpgUseFeedLogos = MutableStateFlow(prefs.getBoolean(sk("live_epg_use_feed_logos"), false))
+    val liveEpgUseFeedLogosFlow: StateFlow<Boolean> = _liveEpgUseFeedLogos.asStateFlow()
+    var liveEpgUseFeedLogos: Boolean
+        get() = _liveEpgUseFeedLogos.value
+        set(value) { prefs.edit().putBoolean(sk("live_epg_use_feed_logos"), value).apply(); _liveEpgUseFeedLogos.value = value }
+
+    // FIDAL 5 (lote v1.54.0): ordem de PRIORIDADE das fontes do guia
+    // (subir/descer). GLOBAL de propósito: os feeds vêm das fontes ao vivo
+    // (que são globais) — a ordem acompanha elas, não o perfil.
+    var liveEpgFeedOrder: List<String>
+        get() = runCatching {
+            val a = org.json.JSONArray(prefs.getString("live_epg_feed_order_v1", "[]") ?: "[]")
+            (0 until a.length()).map { a.getString(it) }
+        }.getOrDefault(emptyList())
+        set(value) {
+            val a = org.json.JSONArray()
+            value.forEach { a.put(it) }
+            prefs.edit().putString("live_epg_feed_order_v1", a.toString()).apply()
+        }
+
+    /** Sugestões de Assign EPG dispensadas ("canal|guia"), por perfil (FIDAL 5). */
+    var liveEpgSuggestDismissed: Set<String>
+        get() = runCatching {
+            val a = org.json.JSONArray(prefs.getString(sk("live_epg_suggest_dismissed"), "[]") ?: "[]")
+            (0 until a.length()).map { a.getString(it) }.toSet()
+        }.getOrDefault(emptySet())
+        set(value) {
+            val a = org.json.JSONArray()
+            value.sorted().forEach { a.put(it) }
+            prefs.edit().putString(sk("live_epg_suggest_dismissed"), a.toString()).apply()
+        }
+
+    /** Toggle "Lembrar última categoria" (FIDAL 8; padrão ligado, como no OwnTV). */
+    var browsingLastCategory: Boolean
+        get() = prefs.getBoolean(sk("browsing_last_category"), true)
+        set(value) { prefs.edit().putBoolean(sk("browsing_last_category"), value).apply() }
+
+    // ── Memória de navegação por seção (FIDAL 8, lote v1.54.0) ──
+    // Chaves simples (sem JSON — org.json não existe nos testes e o volume é
+    // pequeno). Sem StateFlow: são lidas UMA vez na abertura da seção e
+    // escritas ao sair/trocar — não há observador.
+    var browseLastGuideCat: String
+        get() = prefs.getString(sk("browse_last_guide_cat"), "") ?: ""
+        set(value) { prefs.edit().putString(sk("browse_last_guide_cat"), value).apply() }
+    var browseLastGuideChan: String
+        get() = prefs.getString(sk("browse_last_guide_chan"), "") ?: ""
+        set(value) { prefs.edit().putString(sk("browse_last_guide_chan"), value).apply() }
+    fun browseLastOnDemandCat(tab: String): String =
+        prefs.getString(sk("browse_last_ondemand_${tab}_cat"), "") ?: ""
+    fun setBrowseLastOnDemandCat(tab: String, value: String) =
+        prefs.edit().putString(sk("browse_last_ondemand_${tab}_cat"), value).apply()
+    fun browseLastOnDemandIdx(tab: String): Int =
+        prefs.getInt(sk("browse_last_ondemand_${tab}_idx"), 0)
+    fun setBrowseLastOnDemandIdx(tab: String, value: Int) =
+        prefs.edit().putInt(sk("browse_last_ondemand_${tab}_idx"), value.coerceAtLeast(0)).apply()
 
     private val _liveShowLogos = MutableStateFlow(prefs.getBoolean(sk("live_show_logos"), true))
     /** Logo do canal visível nas fileiras da aba Ao vivo. */
@@ -4649,6 +4725,8 @@ class PlatformPrefs @Inject constructor(
         _liveGuideHoursBack.value = prefs.getInt(sk("live_guide_hours_back"), 1).coerceIn(0, 24)
         _liveRefreshListsHours.value = prefs.getInt(sk("live_refresh_lists_hours"), 24).coerceIn(1, 168)
         _liveRefreshEpgHours.value = prefs.getInt(sk("live_refresh_epg_hours"), 12).coerceIn(1, 168)
+        _liveRefreshEpgMode.value = prefs.getInt(sk("live_refresh_epg_mode"), 0).coerceIn(0, 4)
+        _liveEpgUseFeedLogos.value = prefs.getBoolean(sk("live_epg_use_feed_logos"), false)
         _liveShowLogos.value = prefs.getBoolean(sk("live_show_logos"), true)
         _liveShowNames.value = prefs.getBoolean(sk("live_show_names"), true)
         _liveShowNumbers.value = prefs.getBoolean(sk("live_show_numbers"), false)

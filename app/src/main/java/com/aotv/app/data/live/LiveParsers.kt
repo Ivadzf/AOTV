@@ -287,6 +287,8 @@ object XmltvParser {
         hoursBack: Int = 48,
         daysAhead: Int = 1,
         regions: Map<String, String> = emptyMap(),
+        /** FIDAL 5 (lote v1.54.0): sai preenchido com os `<icon>` dos `<channel>` (id do guia, minúsculo, → URL). */
+        chLogos: MutableMap<String, String>? = null,
     ): Map<String, List<LiveProgram>> {
         val from = now - hoursBack.coerceIn(0, 48) * 3_600_000L
         val to = now + daysAhead.coerceIn(1, 7) * 24 * 3_600_000L
@@ -353,6 +355,13 @@ object XmltvParser {
                         // dentro do `<programme>`; só a primeira vale.
                         "icon" -> if (progCh != null && image.isBlank()) {
                             image = p.getAttributeValue(null, "src")?.trim().orEmpty()
+                        } else if (chId != null) {
+                            // FIDAL 5 (lote v1.54.0): logo do canal no PRÓPRIO feed
+                            // XMLTV (`<channel><icon src>`) — usado quando o usuário
+                            // liga "usar os logos do guia". O primeiro feed (na ordem
+                            // de prioridade) que trouxer o logo vence.
+                            p.getAttributeValue(null, "src")?.trim()?.takeIf { it.isNotEmpty() }
+                                ?.let { src -> chLogos?.putIfAbsent(chId.lowercase(), src.take(500)) }
                         }
                     }
                 }

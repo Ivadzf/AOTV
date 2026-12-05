@@ -601,6 +601,28 @@ class SettingsViewModel @Inject constructor(
     val liveRefreshEpgHours: StateFlow<Int> = platformPrefs.liveRefreshEpgHoursFlow
     fun setLiveRefreshEpgHours(v: Int) { platformPrefs.liveRefreshEpgHours = v }
 
+    // FIDAL 5/7 (lote v1.54.0): modo da atualização do guia, logos do feed
+    // e prioridade das fontes de EPG (subir/descer).
+    val liveRefreshEpgMode: StateFlow<Int> = platformPrefs.liveRefreshEpgModeFlow
+    fun setLiveRefreshEpgMode(v: Int) { platformPrefs.liveRefreshEpgMode = v }
+
+    val liveEpgUseFeedLogos: StateFlow<Boolean> = platformPrefs.liveEpgUseFeedLogosFlow
+    fun setLiveEpgUseFeedLogos(v: Boolean) { platformPrefs.liveEpgUseFeedLogos = v }
+
+    /** Feeds de guia conhecidos, na ordem de prioridade salva. */
+    val liveEpgFeedOrder: List<String> get() = platformPrefs.liveEpgFeedOrder
+
+    /** Move o feed na prioridade (delta -1 sobe, +1 desce). */
+    fun moveEpgFeed(url: String, delta: Int) {
+        val cur = platformPrefs.liveEpgFeedOrder.toMutableList()
+        val i = cur.indexOf(url)
+        if (i < 0) return
+        val j = (i + delta).coerceIn(0, cur.size - 1)
+        if (i == j) return
+        cur.removeAt(i).also { cur.add(j, it) }
+        platformPrefs.liveEpgFeedOrder = cur
+    }
+
     val liveShowLogos: StateFlow<Boolean> = platformPrefs.liveShowLogosFlow
     fun setLiveShowLogos(v: Boolean) { platformPrefs.liveShowLogos = v }
 

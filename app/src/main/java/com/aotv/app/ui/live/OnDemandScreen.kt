@@ -54,6 +54,31 @@ fun OnDemandScreen(
     val pad = com.aotv.app.ui.common.pagePadding()
     var searching by remember { mutableStateOf(false) }
     val hasDetail = v.detail.movie != null || v.detail.series != null
+    // FIDAL 6 (lote v1.54.0): ordenação do catálogo (Playlist/A-Z/Nota — o
+    // "adicionado" do OwnTV não existe aqui: o item de catálogo não traz data
+    // de adição). Só nesta tela, como o Cartões/Lista do guia.
+    var catalogSort by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(0) }
+    // FIDAL 8 (lote v1.54.0): lembra a última categoria e a posição de
+    // rolagem POR ABA (filmes/séries), por perfil.
+    val odCtx = androidx.compose.ui.platform.LocalContext.current
+    val odPrefs = remember(odCtx) { com.aotv.app.data.local.PlatformPrefs(odCtx) }
+    LaunchedEffect(v.tab, v.categories) {
+        val saved = odPrefs.browseLastOnDemandCat(v.tab)
+        if (odPrefs.browsingLastCategory && v.category.isBlank() && saved.isNotBlank() &&
+            v.categories.any { it.id == saved }
+        ) viewModel.setCategory(saved)
+    }
+    LaunchedEffect(v.tab, v.category) {
+        if (odPrefs.browsingLastCategory) odPrefs.setBrowseLastOnDemandCat(v.tab, v.category)
+    }
+    val gridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
+    LaunchedEffect(v.tab, v.category) {
+        val idx = odPrefs.browseLastOnDemandIdx(v.tab)
+        if (idx > 0) gridState.scrollToItem(idx)
+    }
+    androidx.compose.runtime.DisposableEffect(v.tab) {
+        onDispose { odPrefs.setBrowseLastOnDemandIdx(v.tab, gridState.firstVisibleItemIndex) }
+    }
 
     // Deep link: 1x por entrada na tela; o ViewModel consome e não reabre.
     LaunchedEffect(initialTab, initialItemId) {
@@ -140,6 +165,18 @@ fun OnDemandScreen(
         ) {
             item { com.aotv.app.ui.common.FilterChipPill("Filmes", v.tab == OnDemandViewModel.MOVIES, { viewModel.setTab(OnDemandViewModel.MOVIES) }, icon = Icons.Default.Movie) }
             item { com.aotv.app.ui.common.FilterChipPill("Séries", v.tab == OnDemandViewModel.SERIES, { viewModel.setTab(OnDemandViewModel.SERIES) }, icon = Icons.Default.Tv) }
+            // FIDAL 6 (lote v1.54.0): ordenação do catálogo.
+            item {
+                com.aotv.app.ui.common.FilterChipPill(
+                    "Ordem: " + when (com.aotv.app.data.live.catalogSortFrom((catalogSort as Int))) {
+                        com.aotv.app.data.live.CatalogSort.PLAYLIST -> "Fonte"
+                        com.aotv.app.data.live.CatalogSort.ALPHA -> "A-Z"
+                        com.aotv.app.data.live.CatalogSort.RATING -> "Nota"
+                    },
+                    selected = false,
+                    onClick = { catalogSort = ((catalogSort as Int) + 1) % 3 },
+                )
+            }
             item { com.aotv.app.ui.common.FilterChipPill("Todas ${v.total}", v.category.isBlank(), { viewModel.setCategory("") }) }
             items(v.categories, key = { it.id }) { cat ->
                 com.aotv.app.ui.common.FilterChipPill(
@@ -178,14 +215,22 @@ fun OnDemandScreen(
             return@Column
         }
 
+        // FIDAL 6 (lote v1.54.0): itens ordenados (a fonte manda no padrão).
+        val itens = remember(v.items, catalogSort) {
+            com.aotv.app.data.live.sortCatalog(
+                v.items, com.aotv.app.data.live.catalogSortFrom(catalogSort as Int),
+                titleOf = { it.title }, ratingRawOf = { it.rating },
+            )
+        }
         LazyVerticalGrid(
+            state = gridState,
             columns = GridCells.Adaptive(minSize = 120.dp),
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(start = pad, end = pad, top = 4.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            items(v.items, key = { it.id }) { item ->
+            items(itens, key = { it.id }) { item ->
                 com.aotv.app.ui.common.MediaPosterCard(
                     title = item.title,
                     imageUrl = item.cover.ifBlank { null },

@@ -120,6 +120,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -143,6 +144,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -2522,6 +2524,9 @@ private fun IntegracoesPage(
     val liveGuideHoursBack by viewModel.liveGuideHoursBack.collectAsStateWithLifecycle()
     val liveRefreshListsHours by viewModel.liveRefreshListsHours.collectAsStateWithLifecycle()
     val liveRefreshEpgHours by viewModel.liveRefreshEpgHours.collectAsStateWithLifecycle()
+    // FIDAL 5/7 (lote v1.54.0): modo da atualização do guia + logos do feed.
+    val liveRefreshEpgMode by viewModel.liveRefreshEpgMode.collectAsStateWithLifecycle()
+    val liveEpgUseFeedLogos by viewModel.liveEpgUseFeedLogos.collectAsStateWithLifecycle()
     val liveShowLogos by viewModel.liveShowLogos.collectAsStateWithLifecycle()
     val liveShowNames by viewModel.liveShowNames.collectAsStateWithLifecycle()
     val liveShowNumbers by viewModel.liveShowNumbers.collectAsStateWithLifecycle()
@@ -2646,15 +2651,70 @@ private fun IntegracoesPage(
                 listOf(6 to "6 h", 12 to "12 h", 24 to "24 h", 48 to "48 h", 168 to "7 dias"),
                 liveRefreshListsHours, viewModel::setLiveRefreshListsHours,
             )
+            // FIDAL 7 (lote v1.54.0): modos do OwnTV EpgAutoRefresh — o
+            // inteiro "a cada N horas" virou uma opção entre cinco.
             PrefRow(
-                "Guia: atualizar a cada",
-                listOf(1 to "1 h", 6 to "6 h", 12 to "12 h", 24 to "24 h"),
-                liveRefreshEpgHours, viewModel::setLiveRefreshEpgHours,
+                "Guia: atualização automática",
+                listOf(
+                    0 to "A cada N horas",
+                    1 to "Desligada",
+                    2 to "Na inicialização",
+                    3 to "Quando desatualizado",
+                    4 to "Manual (só o botão)",
+                ),
+                liveRefreshEpgMode, viewModel::setLiveRefreshEpgMode,
             )
+            if (liveRefreshEpgMode == 0 || liveRefreshEpgMode == 3) {
+                PrefRow(
+                    "Guia: atualizar a cada",
+                    listOf(1 to "1 h", 6 to "6 h", 12 to "12 h", 24 to "24 h"),
+                    liveRefreshEpgHours, viewModel::setLiveRefreshEpgHours,
+                )
+            }
             Text(
-                "A atualização automática acontece ao abrir a aba Ao vivo. O botão de atualizar nas telas Ao vivo e Fontes força na hora.",
+                when (liveRefreshEpgMode) {
+                    1 -> "Desligada: o guia só atualiza quando você toca em Atualizar."
+                    2 -> "Na inicialização: o guia atualiza 1× ao abrir o app e depois não insiste."
+                    3 -> "Quando desatualizado: atualiza no intervalo OU quando o fim da programação conhecida chega a menos de 2 h de agora."
+                    4 -> "Manual: igual a desligada — só o botão de atualizar nas telas Ao vivo e Fontes."
+                    else -> "A atualização automática acontece ao abrir a aba Ao vivo. O botão de atualizar nas telas Ao vivo e Fontes força na hora."
+                },
                 fontSize = 14.sp, color = TextSecondary, lineHeight = 20.sp, modifier = Modifier.padding(top = 8.dp),
             )
+        }
+        // FIDAL 5 (lote v1.54.0): prioridade das fontes do guia (OwnTV
+        // settings_epg_sources_priority). Os feeds sao conhecidos depois do
+        // 1o download do guia; a ordem salva vale na proxima rodada.
+        SettingsSection("Fontes do guia")
+        SettingsCard {
+            var feedTick by remember { mutableIntStateOf(0) }
+            val feeds = remember(feedTick) { viewModel.liveEpgFeedOrder }
+            Text("Prioridade do guia", fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = TextPrimary)
+            Text(
+                "Quando duas fontes listam o mesmo canal, é usada a que está mais acima nesta lista.",
+                fontSize = 13.sp, color = TextSecondary, lineHeight = 18.sp,
+            )
+            if (feeds.isEmpty()) {
+                Text(
+                    "Os feeds (XMLTV das listas + o guia manual) aparecem aqui depois do primeiro download do guia.",
+                    fontSize = 13.sp, color = TextTertiary, lineHeight = 18.sp,
+                )
+            }
+            feeds.forEach { url ->
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        com.aotv.app.data.live.EpgFeeds.hostOf(url),
+                        color = TextPrimary, fontSize = 14.sp,
+                        modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                    TextButton(onClick = { viewModel.moveEpgFeed(url, -1); feedTick++ }) { Text("↑", color = TextPrimary) }
+                    TextButton(onClick = { viewModel.moveEpgFeed(url, 1); feedTick++ }) { Text("↓", color = TextPrimary) }
+                }
+            }
         }
         SettingsSection("Exibição dos canais")
         com.aotv.app.ui.common.SettingsGroup {
@@ -2664,6 +2724,15 @@ private fun IntegracoesPage(
                 sub = if (liveShowLogos) "Ligado: a logo aparece na fileira" else "Desligado: só o nome",
                 trailing = { Switch(checked = liveShowLogos, onCheckedChange = { viewModel.setLiveShowLogos(it) }, modifier = Modifier.focusProperties { canFocus = false }) },
                 onClick = { viewModel.setLiveShowLogos(!liveShowLogos) },
+                grouped = true,
+            )
+            // FIDAL 5 (lote v1.54.0): logos do próprio feed XMLTV.
+            com.aotv.app.ui.common.SettingsRow(
+                icon = Icons.Default.Visibility,
+                title = "Usar os logotipos do guia",
+                sub = if (liveEpgUseFeedLogos) "Ligado: o logo do feed XMLTV vence o da lista" else "Desligado: a lista de canais manda",
+                trailing = { Switch(checked = liveEpgUseFeedLogos, onCheckedChange = { viewModel.setLiveEpgUseFeedLogos(it) }, modifier = Modifier.focusProperties { canFocus = false }) },
+                onClick = { viewModel.setLiveEpgUseFeedLogos(!liveEpgUseFeedLogos) },
                 grouped = true,
             )
             com.aotv.app.ui.common.SettingsRow(
