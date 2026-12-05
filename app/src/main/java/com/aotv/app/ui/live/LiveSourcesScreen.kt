@@ -13,6 +13,8 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Refresh
@@ -31,6 +33,7 @@ import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.aotv.app.data.live.LiveSource
+import com.aotv.app.data.local.PlatformPrefs
 import com.aotv.app.data.live.LiveSourceType
 import com.aotv.app.ui.common.ButtonTone
 import com.aotv.app.ui.common.AotvButton
@@ -66,6 +69,10 @@ fun LiveSourcesScreen(
     val editing = editingSource
     val focus = androidx.compose.ui.platform.LocalFocusManager.current
     val context = LocalContext.current
+    // OwnTV 9/10 (lote v1.54.0): prefs do timeshift local e da prévia na lista.
+    val livePrefs = remember { PlatformPrefs(context) }
+    val tsMin by livePrefs.liveTimeshiftMinFlow.collectAsStateWithLifecycle()
+    val listPreview by livePrefs.liveListPreviewFlow.collectAsStateWithLifecycle()
     // Importar lista M3U por arquivo (SAF): o ViewModel guarda a URI e os canais.
     val pickM3uFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) viewModel.addM3uFromFile(context, uri, name, epg)
@@ -232,6 +239,38 @@ fun LiveSourcesScreen(
                             )
                         },
                         onClick = { viewModel.setShowInBar(!st.showInBar) },
+                    )
+                    // OwnTV 9 (lote v1.54.0): TIMESIFT LOCAL p/ canais SEM catch-up do
+                    // provedor — o canal é salvo neste aparelho enquanto assiste e o
+                    // player ganha "−1 min"/"−5 min". Ciclo 0→5→10→15→30→0; 0 = desligado
+                    // (padrão: enquanto grava, o stream é baixado 2×).
+                    com.aotv.app.ui.common.SettingsRow(
+                        icon = Icons.Default.History,
+                        title = "Timeshift local (canais sem catch-up)",
+                        sub = "Salva o canal neste aparelho enquanto você assiste, para voltar minutos depois. Enquanto grava, o stream é baixado 2×.",
+                        trailing = {
+                            TextButton(onClick = {
+                                livePrefs.liveTimeshiftMin = when (livePrefs.liveTimeshiftMin) {
+                                    0 -> 5; 5 -> 10; 10 -> 15; 15 -> 30; else -> 0
+                                }
+                            }) {
+                                Text(if (tsMin == 0) "Desligado" else tsMin.toString() + " min", color = Accent, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                            }
+                        },
+                    )
+                    // OwnTV 10 (lote v1.54.0): PRÉVIA AO VIVO NA LISTA — o canal em
+                    // foco (TV) ou em toque longo (celular) toca mudo num painel
+                    // pequeno. Desligada por padrão (consome dados como um canal tocando).
+                    com.aotv.app.ui.common.SettingsRow(
+                        icon = Icons.Default.PlayCircle,
+                        title = "Prévia ao focar ou segurar o canal na lista",
+                        sub = "O canal em foco toca mudo num painel pequeno ao lado da lista. Consome dados como um canal tocando.",
+                        trailing = {
+                            Switch(
+                                checked = listPreview, onCheckedChange = { livePrefs.liveListPreview = it },
+                                colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = Accent, uncheckedThumbColor = TextTertiary, uncheckedTrackColor = BackgroundCard2, uncheckedBorderColor = Border),
+                            )
+                        },
                     )
                     // Lote 12 (v1.22.0): gerenciar canais — ocultar, reordenar,
                     // renomear, renumerar, grupo próprio, Assign EPG, time

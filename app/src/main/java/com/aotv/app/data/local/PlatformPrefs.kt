@@ -861,6 +861,28 @@ class PlatformPrefs @Inject constructor(
         get() = _liveCleanGroupNames.value
         set(value) { prefs.edit().putBoolean(sk("live_clean_group_names"), value).apply(); _liveCleanGroupNames.value = value }
 
+    private val _liveTimeshiftMin = MutableStateFlow(prefs.getInt(sk("live_timeshift_min"), 0))
+    /**
+     * OwnTV 9 (lote v1.54.0) — TIMESIFT LOCAL p/ canais SEM catch-up: quantos
+     * minutos do stream ficam salvos no aparelho enquanto você assiste
+     * (0 = desligado, padrão — o stream é baixado 2× enquanto grava).
+     */
+    val liveTimeshiftMinFlow: StateFlow<Int> = _liveTimeshiftMin.asStateFlow()
+    var liveTimeshiftMin: Int
+        get() = _liveTimeshiftMin.value
+        set(value) { prefs.edit().putInt(sk("live_timeshift_min"), value.coerceIn(0, 60)).apply(); _liveTimeshiftMin.value = value.coerceIn(0, 60) }
+
+    private val _liveListPreview = MutableStateFlow(prefs.getBoolean(sk("live_list_preview"), false))
+    /**
+     * OwnTV 10 (lote v1.54.0) — PRÉVIA AO VIVO NA LISTA: o canal em foco
+     * (TV) ou com toque longo (celular) toca mudo num painel pequeno.
+     * Desligada por padrão (consome dados como um canal tocando).
+     */
+    val liveListPreviewFlow: StateFlow<Boolean> = _liveListPreview.asStateFlow()
+    var liveListPreview: Boolean
+        get() = _liveListPreview.value
+        set(value) { prefs.edit().putBoolean(sk("live_list_preview"), value).apply(); _liveListPreview.value = value }
+
     private val _liveBackupChannel = MutableStateFlow(prefs.getBoolean(sk("live_backup_channel"), true))
     /** Canal reserva ligado: se o canal falhar, tenta outro com o mesmo nome de outra fonte (1 vez). */
     val liveBackupChannelFlow: StateFlow<Boolean> = _liveBackupChannel.asStateFlow()
