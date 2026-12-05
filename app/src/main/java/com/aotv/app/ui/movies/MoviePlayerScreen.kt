@@ -5360,8 +5360,10 @@ class PlayerSession(
             // JOTV 1.0.33 (lote 11): em ARQUIVO DIRETO (não HLS/DASH) o
             // aparelho decodifica UM áudio só — a faixa de áudio do vídeo sai
             // quando o som externo fica pronto (e volta durante o "Ajustar
-            // sozinho"). Sem conta conectada ao cast (a TV é outro decodificador).
-            desligarAudioDoVideo = !casting && !ehTransmissao(src.url),
+            // sozinho"). Correção do review: o critério é o VÍDEO assistido
+            // ([streamUrl], não a fonte do som — são diferentes por
+            // construção); URL desconhecida = não desliga (direção segura).
+            desligarAudioDoVideo = !casting && desligarAudioDoVideoPara(streamUrl),
             onHold = { extHeld = it },
             onReady = { if (extUrl == src.url) { saveExt(); onDone(true); startAudioAutoSync(auto = true) } },
             onError = { msg ->

@@ -163,8 +163,26 @@ internal fun seguirSom(errMs: Long, speed: Float): Float? {
  * antes — mexer em faixa de HLS/DASH troca variante/perfil no meio.
  */
 internal fun ehTransmissao(url: String): Boolean {
-    val p = url.substringBefore('?').substringBefore('#').lowercase()
+    // Sufixo Kodi `|Header=...` sai antes de checar (mesmo cuidado do
+    // mediaItemFor) — um HLS com sufixo não vira "arquivo direto".
+    val p = url.substringBefore('|').substringBefore('?').substringBefore('#').lowercase()
     return p.endsWith(".m3u8") || p.endsWith(".mpd")
+}
+
+/**
+ * Desligar a faixa de áudio do VÍDEO principal? (JOTV 1.0.33, lote 11 +
+ * correção do review) O critério é o VÍDEO ASSISTIDO — a URL classificada é
+ * a do player principal ([com.aotv.app.ui.movies.MoviePlayerScreen] `streamUrl`),
+ * NUNCA a da fonte do som externo (são diferentes por construção: o som é
+ * outra fonte). Só desliga em arquivo direto; em transmissão (HLS/DASH) o
+ * som do vídeo segue só mudo por volume — mexer em faixa de HLS/DASH troca
+ * variante/perfil no meio. URL desconhecida/vazia = NÃO desliga (a direção
+ * segura: cai no mute por volume de antes).
+ */
+internal fun desligarAudioDoVideoPara(videoUrl: String?): Boolean {
+    val url = videoUrl?.trim().orEmpty()
+    if (url.isBlank()) return false
+    return !ehTransmissao(splitKodiStreamHeaders(url).first)
 }
 
 /**

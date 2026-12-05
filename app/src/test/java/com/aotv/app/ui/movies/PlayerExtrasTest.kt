@@ -74,6 +74,24 @@ class PlayerExtrasTest {
         assertTrue(!ehTransmissao("https://x.com/filme.mp4?token=abc"))
         assertTrue(!ehTransmissao("http://127.0.0.1:8080/nzb/stream"))
         assertTrue(!ehTransmissao(""))
+        // Sufixo Kodi não disfarça: continua sendo transmissão.
+        assertTrue(ehTransmissao("https://x.com/live.m3u8|Referer=https://y/"))
+    }
+
+    @Test
+    fun `desligar audio do video decide pela url do video e nao pela do som`() {
+        // Vídeo principal HLS + som externo em MP4: NÃO desliga (mexer em faixa
+        // de HLS troca variante/perfil no meio — o mute por volume cobre).
+        assertTrue(!desligarAudioDoVideoPara("https://x.com/live/index.m3u8?token=abc"))
+        // Vídeo principal MP4 + som externo em HLS: DESLIGA (é o benefício do lote).
+        assertTrue(desligarAudioDoVideoPara("https://x.com/filme.mp4"))
+        assertTrue(desligarAudioDoVideoPara("https://x.com/filme.mkv"))
+        // HLS principal com sufixo Kodi continua sendo transmissão.
+        assertTrue(!desligarAudioDoVideoPara("https://x.com/live.m3u8|Referer=https://y/"))
+        // URL do vídeo desconhecida/vazia = NÃO desliga (direção segura).
+        assertTrue(!desligarAudioDoVideoPara(null))
+        assertTrue(!desligarAudioDoVideoPara(""))
+        assertTrue(!desligarAudioDoVideoPara("   "))
     }
 
     @Test
