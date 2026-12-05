@@ -70,9 +70,22 @@ class DebridViewModel @Inject constructor(
         if (debrid.active() != null) openCloudFolder("")
         // Conta trocando (conectou, desconectou, preferiu outra): a nuvem
         // antiga é da conta anterior — volta à raiz e recarrega.
+        // Correção do review do lote 10: a 1ª CONEXÃO na vida deste
+        // ViewModel também tem de carregar sozinha — a tela de Debrid é onde
+        // se conecta, e até aqui o coletor só recarregava quando JÁ havia
+        // nuvem carregada (chave ou lista não vazia), então conectar a 1ª
+        // conta ali mesmo deixava a seção com o texto de vazio sem fetch.
+        // O gate `active() != null` é obrigatório: `cloudFiles("")` sem conta
+        // falha com motivo, e um coletor sem o gate mostraria erro ao
+        // DESCONECTAR (accounts emite, nuvem já zerada).
         viewModelScope.launch {
             debrid.accounts.collect {
-                if (local.value.cloudKey.isNotBlank() || local.value.cloudFiles.isNotEmpty()) openCloudFolder("")
+                if (debrid.active() == null) return@collect
+                val nuncaCarregada = local.value.cloudKey.isBlank() &&
+                    local.value.cloudFiles.isEmpty() && !local.value.cloudLoading
+                if (local.value.cloudKey.isNotBlank() || local.value.cloudFiles.isNotEmpty() || nuncaCarregada) {
+                    openCloudFolder("")
+                }
             }
         }
     }

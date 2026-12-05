@@ -214,7 +214,11 @@ fun DebridScreen(
                                 }
                             }
                             st.cloudError?.let { e -> item { Notice(e, ok = false, onClose = viewModel::clearCloudError) } }
-                            if (st.cloudFiles.isEmpty() && !st.cloudLoading) {
+                            // Correção do review do lote 10 (R1): com erro de
+                            // load à vista, o texto de "conta vazia" some — o
+                            // Notice já explica; os dois juntos são ruído e o
+                            // de vazio soa como conta limpa após uma falha.
+                            if (st.cloudFiles.isEmpty() && !st.cloudLoading && st.cloudError == null) {
                                 item {
                                     Text(
                                         if (st.cloudKey.isBlank())
