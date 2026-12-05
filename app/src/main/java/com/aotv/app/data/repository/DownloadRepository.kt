@@ -61,6 +61,11 @@ class DownloadRepository @Inject constructor(
     @ApplicationContext private val context: Context,
     private val dao: DownloadDao,
     private val prefs: PlatformPrefs,
+    // CinemaOS 10 (lote v1.54.0): a legenda do download vem dos mesmos
+    // serviços do player (OpenSubtitles/addon — SubtitleService; imdb do
+    // TMDB — TmdbApiService).
+    private val subtitleService: com.aotv.app.data.remote.SubtitleService,
+    private val tmdb: com.aotv.app.data.remote.TmdbApiService,
 ) {
     private val dm by lazy { context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager }
 
@@ -257,6 +262,10 @@ class DownloadRepository @Inject constructor(
                                 dao.updateStatus(d.id, "done", uri)
                                 // Pasta SAF escolhida: move o arquivo p/ lá (falha = fica na pasta do app).
                                 runCatching { moveToDownloadFolder(d, uri) }
+                                // CinemaOS 10 (lote v1.54.0): busca e salva a legenda do título
+                                // junto (fora do caminho do status — falha de legenda não muda
+                                // o resultado do download).
+                                scope.launch { runCatching { baixarLegendaDoDownload(d) } }
                             }
                             DownloadManager.STATUS_FAILED -> {
                                 lastSeenBytes.remove(d.downloadId)
@@ -361,5 +370,87 @@ class DownloadRepository @Inject constructor(
             }
         }
         dao.delete(entity)
+    }
+
+    // ── CinemaOS 10 (lote v1.54.0) — legendas no download ─────────────────
+
+
+    /**
+     * Busca, valida e salva a legenda do título junto com o vídeo
+     * concluído. Chamada quando o DownloadManager marca SUCCESSFUL (fora
+     * do caminho do status: falha aqui NÃO muda o resultado do download —
+     * o vídeo fica "done" sem legenda e a próxima tela de Downloads nem
+     * vê diferença).
+     *
+     * Caminho: imdb do título (TMDB external_ids) → legendas do
+     * [com.aotv.app.data.remote.SubtitleService] (OpenSubtitles v3 + addons;
+     * SubDL só com chave) → [escolherLegenda] pelo idioma do perfil →
+     * download do arquivo (trata GZIP/ZIP/charsets) → salva o TEXTO
+     * decodificado como .srt ao lado do vídeo (mesmo nome-base, na pasta
+     * de downloads do app) → registra no manifesto ([DownloadDao.updateSubtitle]).
+     * Silencioso por desenho: sem imdb, sem legenda disponível ou sem
+     * rede, o download fica sem legenda (nunca falha o vídeo por causa
+     * dela).
+     */
+    private suspend fun baixarLegendaDoDownload(d: DownloadEntity) {
+        if (d.tmdbId <= 0) return // link colado (Lote 18 item 3): sem título no TMDB, sem legenda
+        val atual = dao.get(d.id) ?: return
+        if (atual.subtitleLocalUri.isNotBlank()) return // já tem
+        val imdb = runCatching {
+            if (d.type == "SERIES") tmdb.getSeriesExternalIds(d.tmdbId, apiKey = prefs.tmdbApiKey).imdbId
+            else tmdb.getMovieExternalIds(d.tmdbId, apiKey = prefs.tmdbApiKey).imdbId
+        }.getOrNull()?.takeIf { it.startsWith("tt") } ?: return
+        val m = if (d.lastEpisode.isNotBlank()) Regex("T(\\d+):E(\\d+)").find(d.lastEpisode) else null
+        val subs = runCatching {
+            subtitleService.subtitles(imdb, d.type, m?.groupValues?.get(1)?.toIntOrNull() ?: 0, m?.groupValues?.get(2)?.toIntOrNull() ?: 0)
+        }.getOrDefault(emptyList())
+        val chosen = escolherLegenda(subs, prefs.subLang) ?: return
+        val texto = runCatching { subtitleService.download(chosen.url) }.getOrNull()?.takeIf { it.isNotBlank() } ?: return
+        // Mesmo nome-base do vídeo (startDownload): o player e o gerenciador
+        // de arquivos mostram os dois juntos.
+        val safeName = (d.title + if (d.lastEpisode.isNotBlank()) "_${d.lastEpisode}" else "")
+            .replace(Regex("[^A-Za-z0-9._-]"), "_").take(60)
+        val salvo = withContext(Dispatchers.IO) {
+            runCatching {
+                val dir = context.getExternalFilesDir(Environment.DIRECTORY_MOVIES) ?: return@runCatching null
+                val f = java.io.File(dir, "$safeName.srt")
+                f.writeText(texto)
+                Uri.fromFile(f).toString()
+            }.getOrNull()
+        } ?: return
+        dao.updateSubtitle(d.id, chosen.url, chosen.lang, chosen.label, salvo)
+    }
+
+    /**
+     * A legenda salva do download ([baixarLegendaDoDownload]), p/ o player
+     * tocar o arquivo offline com legenda sem rede. null = download não
+     * concluído, sem legenda salva ou link colado.
+     */
+    suspend fun savedSubtitle(tmdbId: Int, type: String, lastEpisode: String): Pair<String, String>? {
+        if (tmdbId <= 0) return null
+        val d = dao.get("$tmdbId:$type:$lastEpisode") ?: return null
+        if (d.status != "done" || d.subtitleLocalUri.isBlank()) return null
+        return d.subtitleLocalUri to d.subtitleLabel.ifBlank { "Legenda do download" }
+    }
+    companion object {
+        /**
+         * Escolhe a legenda do download entre as disponíveis, puro p/ servir
+         * aos testes. Regra do porte do item 10 ("a legenda escolhida, ou a
+         * primeira disponível"): primeiro a que casa com o idioma preferido do
+         * perfil ([prefLang], código SubLangs tipo "pob") — por código exato OU
+         * pela mesma família ("pt" casa "pob"/"pt-BR"); sem casamento, a
+         * primeira da lista (o [com.aotv.app.data.remote.SubtitleService] já
+         * entrega ordenada pelo rank do idioma do perfil). Lista vazia = null.
+         */
+        fun escolherLegenda(
+            subs: List<com.aotv.app.data.remote.ExternalSub>,
+            prefLang: String,
+        ): com.aotv.app.data.remote.ExternalSub? {
+            if (subs.isEmpty()) return null
+            val prefFamily = com.aotv.app.data.local.SubLangs.of(prefLang)?.family
+            return subs.firstOrNull { it.lang == prefLang }
+                ?: subs.firstOrNull { prefFamily != null && com.aotv.app.data.local.SubLangs.of(it.lang)?.family == prefFamily }
+                ?: subs.first()
+        }
     }
 }

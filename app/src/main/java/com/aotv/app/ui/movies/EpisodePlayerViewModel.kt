@@ -31,6 +31,7 @@ class EpisodePlayerViewModel @Inject constructor(
     private val prober: com.aotv.app.data.remote.SourceProber,
     private val debrid: com.aotv.app.data.debrid.DebridService,
     private val wiki: com.aotv.app.data.remote.WikiService,
+    private val downloads: com.aotv.app.data.repository.DownloadRepository,
 ) : ViewModel() {
 
     /** Serviço de debrid em uso ("Real-Debrid"). null sem conta ou desligado. */
@@ -113,6 +114,17 @@ class EpisodePlayerViewModel @Inject constructor(
     /** Falas de uma legenda externa (SRT, VTT ou ASS). Vazio se não baixou. */
     suspend fun subtitleCues(url: String): List<SubCue> =
         subtitleService.download(url)?.let { parseSubs(it) }.orEmpty()
+
+    /**
+     * A legenda salva junto com o download do título (CinemaOS 10, lote
+     * v1.54.0), p/ o player OFFLINE — toca o arquivo do download sem rede e
+     * ainda tem legenda. Devolve (uri "salva://", rótulo) ou null quando o
+     * download não tem legenda salva. O player coloca ela na MESMA lista de
+     * legendas externas (com a URL fantasma), então a escolha automática e
+     * o painel funcionam igual.
+     */
+    suspend fun savedDownloadSubtitle(tmdbId: Int, type: String, lastEpisode: String): Pair<String, String>? =
+        runCatching { downloads.savedSubtitle(tmdbId, type, lastEpisode) }.getOrNull()
 
     /**
      * Falas de um arquivo de legenda importado no player (Lote do remodel

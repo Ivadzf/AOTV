@@ -167,6 +167,13 @@ private fun mediaSourceFactory(
     context: android.content.Context,
     /** Headers extras p/ esta fonte (ex.: os do sufixo Kodi `|...`). */
     extraHeaders: Map<String, String> = emptyMap(),
+    /**
+     * CinemaOS 9 (lote v1.54.0): cache de VOD em disco. null = sem cache
+     * (torrent local, arquivo de download, modo desligado, falha ao criar).
+     * O medidor de dados ([com.aotv.app.data.local.StreamingDataMeter]) fica
+     * no UPSTREAM — cache hit não entra na conta (não é rede).
+     */
+    cache: androidx.media3.datasource.cache.SimpleCache? = null,
 ): DefaultMediaSourceFactory {
     // OkHttpDataSource usa o DNS-over-HTTPS Cloudflare (AppDns.mediaClient). O torrent local tem cliente próprio.
     // v1.2.7: o player usa o kodiMediaClient (mesmo DNS/headers, só o hostname
@@ -184,8 +191,37 @@ private fun mediaSourceFactory(
             androidx.media3.datasource.okhttp.OkHttpDataSource.Factory(calls)
                 .setDefaultRequestProperties(STREAM_HEADERS + extraHeaders),
         )
+    // CinemaOS 9 (lote v1.54.0): lê do disco quando o byte já está no cache,
+    // grava nele quando não está, e em erro de cache segue pro upstream
+    // (FLAG_IGNORE_CACHE_ON_ERROR — o cache nunca derruba a reprodução).
+    val dataSource: androidx.media3.datasource.DataSource.Factory = if (cache != null) {
+        androidx.media3.datasource.cache.CacheDataSource.Factory()
+            .setCache(cache)
+            .setUpstreamDataSourceFactory(http)
+            .setFlags(androidx.media3.datasource.cache.CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+    } else {
+        http
+    }
     // DefaultDataSource delega file://, content:// e asset:// para as fontes locais.
-    return DefaultMediaSourceFactory(androidx.media3.datasource.DefaultDataSource.Factory(context, http))
+    return DefaultMediaSourceFactory(androidx.media3.datasource.DefaultDataSource.Factory(context, dataSource))
+}
+
+/**
+ * CinemaOS 9 (lote v1.54.0): o cache de VOD para esta URL, ou null. Só
+ * cacheia fonte de rede direta (http/https) — torrent (127.0.0.1) e
+ * arquivo de download (file:///content://) já são local. Modo e tamanho
+ * vêm das prefs globais ([VodCacheSizing]); a instância única do
+ * [VodCache] nasce com o tamanho da 1ª criação no processo.
+ */
+private fun vodCacheFor(context: android.content.Context, url: String): androidx.media3.datasource.cache.SimpleCache? {
+    val clean = splitKodiStreamHeaders(url).first
+    if (!clean.startsWith("http", ignoreCase = true)) return null
+    if (clean.contains("127.0.0.1") || clean.contains("localhost")) return null
+    return runCatching {
+        val p = com.aotv.app.data.local.PlatformPrefs(context)
+        val size = VodCacheSizing.resolveBytes(p.vodCacheMode, p.vodCacheManualBytes, context.cacheDir.usableSpace)
+        VodCache.get(context, size)
+    }.getOrNull()
 }
 
 /**
@@ -1039,6 +1075,24 @@ private fun PlayerSourceEffects(s: PlayerSession) = with(s) {
         // automático, como a legenda — a escolha à mão valia p/ o vídeo anterior.
         audioPicked = false
         externalSubs = runCatching { episodeVm.subtitlesFor(tmdbId, type, curSeason, curEpisode) }.getOrDefault(emptyList())
+        // CinemaOS 10 (lote v1.54.0): tocando o ARQUIVO do download (offline),
+        // a legenda salva junto com o vídeo entra na MESMA lista de legendas
+        // externas — a URL fantasma `salva://` carrega do disco (sem rede) e a
+        // escolha automática/o painel funcionam igual. Só quando a busca de
+        // rede não devolveu nada (offline o caso típico) e o download tem
+        // legenda registrada.
+        if (externalSubs.isEmpty() && isLocalUrl(streamUrl) && tmdbId > 0) {
+            episodeVm.savedDownloadSubtitle(tmdbId, type, lastEpisode)?.let { (uri, label) ->
+                externalSubs = listOf(
+                    com.aotv.app.data.remote.ExternalSub(
+                        url = "salva://" + java.net.URLEncoder.encode(uri, "UTF-8"),
+                        lang = com.aotv.app.data.local.SubLangs.of(subLang)?.key ?: subLang,
+                        label = label,
+                        source = "Download",
+                    ),
+                )
+            }
+        }
         pickAutoSub()
     }
     // A 2ª chave é p/ reimportar o mesmo nome de arquivo: sem ela o
@@ -1065,6 +1119,25 @@ private fun PlayerSourceEffects(s: PlayerSession) = with(s) {
                 emptyList()
             }
             if (externalCues.isEmpty() && selectedSubUrl == u) toastMsg = "Não deu para carregar essa legenda"
+            return@LaunchedEffect
+        }
+        if (u.startsWith("salva://")) {
+            // CinemaOS 10 (lote v1.54.0): legenda salva junto com o download
+            // (o .srt ficou na pasta de downloads do app) — lê do disco e
+            // decodifica pelo MESMO caminho da legenda importada (ZIP,
+            // charsets legados e parse SRT/VTT/ASS já resolvidos lá).
+            val bytes = withContext(Dispatchers.IO) {
+                runCatching {
+                    val path = java.net.URLDecoder.decode(u.removePrefix("salva://"), "UTF-8")
+                    if (path.startsWith("content://")) {
+                        context.contentResolver.openInputStream(android.net.Uri.parse(path))?.use { it.readBytes() }
+                    } else {
+                        android.net.Uri.parse(path).path?.let { java.io.File(it) }?.takeIf { it.isFile }?.readBytes()
+                    }
+                }.getOrNull()
+            }
+            externalCues = if (bytes != null) episodeVm.importedSubtitleCues(bytes, "Legenda salva") else emptyList()
+            if (externalCues.isEmpty() && selectedSubUrl == u) toastMsg = "Não deu para carregar a legenda salva"
             return@LaunchedEffect
         }
         externalCues = emptyList()
@@ -1187,7 +1260,9 @@ private fun PlayerSourceEffects(s: PlayerSession) = with(s) {
                 // JOTV 1.0.30 (Fix A1, lote v1.53.0): proxyHeaders do addon por
                 // último (vencem o genérico e o sufixo Kodi em chave repetida).
                 val addonHeaders = currentSources.firstOrNull { it.url == url }?.stream?.proxyHeaders.orEmpty()
-                exoPlayer.setMediaSource(mediaSourceFactory(context, factoryHeaders + addonHeaders).createMediaSource(mediaItemFor(context, playUrl)))
+                // CinemaOS 9 (lote v1.54.0): VOD de rede direta passa pelo cache de disco
+                // (torrent e arquivo de download não — ver vodCacheFor).
+                exoPlayer.setMediaSource(mediaSourceFactory(context, factoryHeaders + addonHeaders, vodCacheFor(context, playUrl)).createMediaSource(mediaItemFor(context, playUrl)))
                 exoPlayer.prepare()
                 if (!didSeek && pendingSeekMs > 0) { exoPlayer.seekTo(pendingSeekMs); didSeek = true }
                 // Transmitindo: mantém o player local MUDO (o Cast recebe a fonte em efeito próprio).

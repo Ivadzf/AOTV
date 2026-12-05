@@ -4328,6 +4328,9 @@ private fun MpvPage(
     val playerDecoder by playerPrefs.decoder.collectAsStateWithLifecycle()
     // Buffer do player (Lote 5 item 1, v1.14.0): perfil de buffer do ExoPlayer.
     val playerBuffer by playerPrefs.buffer.collectAsStateWithLifecycle()
+    // CinemaOS 9 (lote v1.54.0): cache de VOD em disco (ExoPlayer).
+    val vodCacheMode by playerPrefs.vodCacheMode.collectAsStateWithLifecycle()
+    val vodCacheManualBytes by playerPrefs.vodCacheManualBytes.collectAsStateWithLifecycle()
     // Lote mpv 3 (v1.38.0) — Playback avançado: opções do mpv e detecção de hardware do upscaling.
     val mpvDisplayFps by playerPrefs.mpvDisplayFps.collectAsStateWithLifecycle()
     val mpvVideoSync by playerPrefs.mpvVideoSync.collectAsStateWithLifecycle()
@@ -4371,6 +4374,21 @@ private fun MpvPage(
                 listOf("low" to "Baixo", "normal" to "Normal", "high" to "Alto"),
                 playerBuffer, playerPrefs::setBuffer,
             )
+            Spacer(Modifier.height(14.dp))
+            // CinemaOS 9 (lote v1.54.0): cache de VOD em disco.
+            PrefRow(
+                "Cache de VOD em disco",
+                listOf("off" to "Desligado", "auto" to "Automático", "manual" to "Manual"),
+                vodCacheMode, playerPrefs::setVodCacheMode,
+            )
+            if (vodCacheMode == "manual") {
+                Spacer(Modifier.height(14.dp))
+                PrefRow(
+                    "Tamanho do cache",
+                    playerPrefs.vodCacheSizeOptions,
+                    vodCacheManualBytes, playerPrefs::setVodCacheManualBytes,
+                )
+            }
         }
         Text(
             "Buffer: Baixo guarda menos vídeo na frente (começa mais rápido, trava mais fácil se a internet oscilar), Normal é o padrão do ExoPlayer e Alto guarda até 3 minutos (aguenta internet instável, mas espera mais no início). Vale a partir da próxima reprodução. Não vale para TV ao vivo, player externo nem Cast.",
@@ -4386,6 +4404,11 @@ private fun MpvPage(
         )
         Text(
             "Decoder: HW usa só o hardware do aparelho. Com fallback, se o decoder de hardware falhar ao iniciar, o player tenta outro decoder do aparelho antes de trocar de fonte. Não há decoder por software: ele exigiria a extensão FFmpeg do Media3, não incluída. O decoder vale a partir da próxima reprodução.",
+            fontSize = 14.sp, color = TextSecondary, lineHeight = 20.sp,
+        )
+        // CinemaOS 9 (lote v1.54.0): cache de VOD em disco.
+        Text(
+            "Cache de VOD: o que o ExoPlayer baixa de fonte direta (arquivo/HLS de rede) fica em disco e a próxima abertura da MESMA fonte começa do disco, sem baixar de novo — bom p/ internet ruim e p/ reassistir. Automático usa até 25% do espaço livre (teto de 2 GB); Manual usa o tamanho escolhido (100 MB–64 GB). Sempre fica 1 GB livre de reserva; com menos que isso, o cache fica desligado. NÃO vale p/ TV ao vivo, torrent/P2P, Libmpv, player externo nem Cast, e o tamanho muda só na próxima abertura do app. O cache mora na pasta de cache do sistema — o Android pode apagá-lo quando faltar espaço no aparelho.",
             fontSize = 14.sp, color = TextSecondary, lineHeight = 20.sp,
         )
         // CinemaOS 11 (lote v1.54.0): o modo Automático escolhe o motor pelo

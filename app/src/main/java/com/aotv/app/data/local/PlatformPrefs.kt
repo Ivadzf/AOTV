@@ -3474,6 +3474,28 @@ class PlatformPrefs @Inject constructor(
         get() = _mpvCreateProven.value
         set(value) { prefs.edit().putBoolean("pref_mpv_create_proven_v1", value).apply(); _mpvCreateProven.value = value }
 
+    // ── CinemaOS 9 (lote v1.54.0): cache de VOD em disco — GLOBAL (é do
+    // APARELHO, não do perfil). "off" (padrão) | "auto" (25% do espaço
+    // livre, teto 2 GB) | "manual" (o valor de pref_vod_cache_manual_bytes).
+    // Tamanho entre 100 MB e 64 GB, sempre respeitando a reserva de 1 GB
+    // livre ([com.aotv.app.ui.movies.VodCacheSizing]). O cache só vale no
+    // ExoPlayer (VOD; não vale p/ TV ao vivo, torrent nem Libmpv) e o
+    // tamanho muda só na próxima abertura do app (o evictor LRU nasce com
+    // o tamanho da 1ª criação no processo).
+    private val _vodCacheMode = MutableStateFlow(prefs.getString("pref_vod_cache_mode", "off") ?: "off")
+    /** Modo do cache de VOD ("off" | "auto" | "manual"). */
+    val vodCacheModeFlow: StateFlow<String> = _vodCacheMode.asStateFlow()
+    var vodCacheMode: String
+        get() = _vodCacheMode.value
+        set(value) { prefs.edit().putString("pref_vod_cache_mode", value).apply(); _vodCacheMode.value = value }
+
+    private val _vodCacheManualBytes = MutableStateFlow(prefs.getLong("pref_vod_cache_manual_bytes", 2L * 1024 * 1024 * 1024))
+    /** Tamanho escolhido no modo manual (bytes; clamps em VodCacheSizing). */
+    val vodCacheManualBytesFlow: StateFlow<Long> = _vodCacheManualBytes.asStateFlow()
+    var vodCacheManualBytes: Long
+        get() = _vodCacheManualBytes.value
+        set(value) { prefs.edit().putLong("pref_vod_cache_manual_bytes", value).apply(); _vodCacheManualBytes.value = value }
+
     // Decoder de vídeo: "hw" (só hardware) ou "hw_fallback" (tenta outro
     // decoder de plataforma se o de hardware falhar ao iniciar). NÃO há
     // modo SW: exigiria a extensão FFmpeg do Media3, não incluída
