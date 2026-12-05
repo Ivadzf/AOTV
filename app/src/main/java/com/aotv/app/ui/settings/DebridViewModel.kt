@@ -64,6 +64,10 @@ class DebridViewModel @Inject constructor(
 
     init {
         local.update { it.copy(nameTemplate = runCatching { prefs.debridNameTemplate }.getOrDefault("")) }
+        // CinemaOS 6 (correção do review do lote 9): a nuvem carrega SOZINHA na
+        // 1ª abertura da tela — sem fetch, o texto "Nada na nuvem da conta
+        // ainda" aparecia sem nenhum request ter acontecido (mentia).
+        if (debrid.active() != null) openCloudFolder("")
         // Conta trocando (conectou, desconectou, preferiu outra): a nuvem
         // antiga é da conta anterior — volta à raiz e recarrega.
         viewModelScope.launch {
@@ -155,11 +159,17 @@ class DebridViewModel @Inject constructor(
             debrid.cloudFiles(key).fold(
                 onSuccess = { files ->
                     local.update { cur ->
-                        // Entrou numa pasta (não é recarga da mesma): (chave, nome) empilha.
+                        // Entrou numa pasta: (chave, nome) entra no caminho. Se a
+                        // chave JÁ está no caminho (é o caso do "subir", que reabre
+                        // a pasta anterior), TRUNCA até ela em vez de empilhar —
+                        // senão o caminho cresce ao subir e o próximo "subir"
+                        // reabre a pasta da qual o usuário acabou de sair.
                         val caminho = when {
                             key == cur.cloudKey -> cur.cloudPath
                             key.isBlank() -> emptyList()
-                            else -> cur.cloudPath + (key to nome)
+                            else -> cur.cloudPath.indexOfFirst { it.first == key }.takeIf { it >= 0 }
+                                ?.let { idx -> cur.cloudPath.subList(0, idx + 1).toList() }
+                                ?: (cur.cloudPath + (key to nome))
                         }
                         cur.copy(
                             cloudKey = key, cloudFiles = files, cloudPath = caminho,

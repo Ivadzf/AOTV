@@ -2946,7 +2946,10 @@ private fun SourceCardRow(
             // do addon. Os dados são SÓ os que a folha já extraiu do rótulo
             // (releaseInfo) + a sigla do debrid em uso — o engine nunca inventa
             // campo, e o modelo em branco não muda nada (comportamento atual).
-            // O nome do addon continua na pill de provedores do cartão.
+            // O nome do addon continua na pill de provedores do cartão — e o
+            // LOGO do cartão olha o addon ORIGINAL (guardado antes da troca;
+            // logoForAddon é lookup por nome e o nome renderizado não casa).
+            val addonName = info.addon
             if (data.debridNameTemplate.isNotBlank() && com.aotv.app.data.torrent.TorrentMagnet.isMagnet(source.url)) {
                 val out = com.aotv.app.data.debrid.DebridNameTemplate.render(
                     data.debridNameTemplate,
@@ -3002,7 +3005,7 @@ private fun SourceCardRow(
                 androidx.compose.runtime.key(source.url) {
                     SourceCard(info, tag, color, onClick = { onPlay(source) }, onDownload = onDownload(source), note = note,
                         suggested = group.members.any { it.url == data.best },
-                        logoUrl = if (cardPrefs.showLogo) cardPrefs.logoOf(info.addon) else "",
+                        logoUrl = if (cardPrefs.showLogo) cardPrefs.logoOf(addonName) else "",
                         cardPrefs = cardPrefs,
                         // Frente 4 (item 4.3a/b/c, v1.52.0): tipo com ícone e o
                         // modo de exibição da pref source_visual_v1 (o [debridTag]

@@ -176,11 +176,28 @@ class DebridCloudApiTest {
     }
 
     @Test
-    fun `premiumize com erro não inventa lista`() {
+    fun `premiumize com erro lança com motivo, nunca lista vazia`() {
         val (pm, _) = api(FakeHttp(mutableListOf(
             "folder/list" to { res("""{"status":"error","message":"auth"}""", 401) },
         )))
-        assertTrue(pm.cloudFolder("chave", "").isEmpty())
+        val e = runCatching { pm.cloudFolder("chave", "") }.exceptionOrNull()
+        assertEquals("Chave do Premiumize não vale mais. Conecte de novo.", e?.message)
+    }
+
+    @Test
+    fun `torbox sem resposta lança com motivo, nunca lista vazia`() {
+        val (_, tb) = api(FakeHttp(mutableListOf())) // sem regra = 404
+        val e = runCatching { tb.cloudList("tok") }.exceptionOrNull()
+        assertEquals("TorBox não respondeu (404)", e?.message)
+    }
+
+    @Test
+    fun `torbox torrent apagado da conta lança ao abrir a pasta`() {
+        val (_, tb) = api(FakeHttp(mutableListOf(
+            "mylist?id=99" to { res("""{"success":true,"data":null}""") },
+        )))
+        val e = runCatching { tb.cloudTorrent("tok", "99") }.exceptionOrNull()
+        assertTrue(e?.message?.contains("não listou esse torrent") == true)
     }
 
     @Test

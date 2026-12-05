@@ -254,12 +254,17 @@ class DebridService @Inject constructor(
         )
         runCatching {
             when (a.provider) {
+                // Correção do review do lote 9: chave malformada (ou chave de
+                // arquivo usada como pasta) LANÇA com motivo — lista vazia
+                // silenciosa aqui era lida como "conta vazia".
                 DebridProvider.PREMIUMIZE -> if (key.isBlank()) pm.cloudFolder(a.token, "")
-                else CloudKeys.folderId(key)?.let { pm.cloudFolder(a.token, it) } ?: emptyList()
+                else CloudKeys.folderId(key)?.let { pm.cloudFolder(a.token, it) }
+                    ?: throw IllegalStateException("Pasta da nuvem não reconhecida — abra a nuvem de novo")
                 DebridProvider.TORBOX -> when {
                     key.isBlank() -> tb.cloudList(a.token)
-                    key.startsWith("tb:") -> CloudKeys.folderId(key)?.let { tb.cloudTorrent(a.token, it) } ?: emptyList()
-                    else -> emptyList() // chave de arquivo não é pasta
+                    key.startsWith("tb:") -> CloudKeys.folderId(key)?.let { tb.cloudTorrent(a.token, it) }
+                        ?: throw IllegalStateException("Pasta da nuvem não reconhecida — abra a nuvem de novo")
+                    else -> throw IllegalStateException("Chave de arquivo não é uma pasta — toque nele para tocar")
                 }
                 // RD/AD: fora do porte da nuvem (ver KDoc) — recusa com motivo.
                 DebridProvider.REAL_DEBRID, DebridProvider.ALL_DEBRID ->

@@ -328,13 +328,15 @@ internal class TorBoxApi(private val http: DebridHttp) {
     /**
      * Torrents prontos da conta (o porte lista a nuvem do TorBox). Só entra
      * torrent com download_state "completed" — o que ainda está baixando não
-     * toca, e mostrar arquivo pela metade seria enganar.
+     * toca, e mostrar arquivo pela metade seria enganar. Falha de rede/chave
+     * LANÇA com motivo (nunca lista vazia — ver [cloudFolder]).
      */
     fun cloudList(token: String): List<CloudFile> {
         val r = http.get("$BASE/torrents/mylist?bypass_cache=true", token)
-        val o = r.json() ?: return emptyList()
-        if (!r.ok) return emptyList()
-        val arr = o.optJSONArray("data") ?: return emptyList()
+        if (r.code == 401 || r.code == 403) throw IllegalStateException("Chave do TorBox não vale mais. Conecte de novo.")
+        val o = r.json() ?: throw IllegalStateException("TorBox não respondeu (${r.code})")
+        if (!r.ok) throw IllegalStateException("TorBox não respondeu (${r.code})")
+        val arr = o.optJSONArray("data") ?: throw IllegalStateException("TorBox não listou a nuvem")
         return (0 until arr.length()).mapNotNull { i ->
             parseCloudTorrent(arr.optJSONObject(i) ?: return@mapNotNull null)
         }
@@ -343,10 +345,13 @@ internal class TorBoxApi(private val http: DebridHttp) {
     /** Uma pasta do TorBox = um torrent: mylist?id=<id> devolve só ele. */
     fun cloudTorrent(token: String, torrentId: String): List<CloudFile> {
         val r = http.get("$BASE/torrents/mylist?id=$torrentId&bypass_cache=true", token)
-        val o = r.json() ?: return emptyList()
-        if (!r.ok) return emptyList()
+        if (r.code == 401 || r.code == 403) throw IllegalStateException("Chave do TorBox não vale mais. Conecte de novo.")
+        val o = r.json() ?: throw IllegalStateException("TorBox não respondeu (${r.code})")
+        if (!r.ok) throw IllegalStateException("TorBox não respondeu (${r.code})")
         val d = o.opt("data")
-        val t = when (d) { is JSONObject -> d; is JSONArray -> d.optJSONObject(0); else -> null } ?: return emptyList()
+            ?: throw IllegalStateException("TorBox não listou esse torrent — ele pode ter sido apagado da conta")
+        val t = when (d) { is JSONObject -> d; is JSONArray -> d.optJSONObject(0); else -> null }
+            ?: throw IllegalStateException("TorBox não listou esse torrent — ele pode ter sido apagado da conta")
         return parseCloudTorrentFiles(t, torrentId)
     }
 
@@ -428,12 +433,20 @@ internal class PremiumizeApi(private val http: DebridHttp) {
      * parent_id vazio. Pastas voltam com type "folder" (navegáveis por id);
      * arquivos já trazem o link direto — a nuvem do Premiumize é a única que
      * entrega o link pronto na listagem.
+     *
+     * Correção do review do lote 9: falha de rede/chave LANÇA com motivo —
+     * devolver lista vazia aqui fazia a tela ler "conta vazia" num 401 ou
+     * sem rede (o mesmo modo de falha que o lote promete evitar).
      */
     fun cloudFolder(key: String, parentId: String): List<CloudFile> {
         val pid = java.net.URLEncoder.encode(parentId, "UTF-8")
         val r = http.get("$BASE/folder/list?apikey=${enc(key)}&parent_id=$pid")
-        val o = r.json() ?: return emptyList()
-        if (!r.ok || o.optString("status") != "success") return emptyList()
+        if (r.code == 401 || r.code == 403) throw IllegalStateException("Chave do Premiumize não vale mais. Conecte de novo.")
+        val o = r.json() ?: throw IllegalStateException("Premiumize não respondeu (${r.code})")
+        if (!r.ok) throw IllegalStateException("Premiumize não respondeu (${r.code})")
+        if (o.optString("status") != "success") {
+            throw IllegalStateException(o.optString("message").ifBlank { "Premiumize recusou a listagem da nuvem" })
+        }
         return parseCloudFolder(o)
     }
 
