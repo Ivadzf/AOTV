@@ -526,6 +526,7 @@ class PlayerPrefsViewModel @Inject constructor(
         prefs.playerEngine = when (v) {
             "external" -> "external"
             "libmpv" -> "libmpv"
+            "auto" -> "auto" // CinemaOS 11 (lote v1.54.0): motor por conteúdo.
             else -> "exoplayer"
         }
     }

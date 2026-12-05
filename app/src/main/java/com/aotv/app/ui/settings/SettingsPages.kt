@@ -4351,7 +4351,12 @@ private fun MpvPage(
         SettingsCard {
             PrefRow(
                 "Player padrão",
-                listOf("exoplayer" to "ExoPlayer (interno)", "libmpv" to "Libmpv (interno)", "external" to "Player externo (VLC, MX…)"),
+                listOf(
+                    "exoplayer" to "ExoPlayer (interno)",
+                    "libmpv" to "Libmpv (interno)",
+                    "external" to "Player externo (VLC, MX…)",
+                    "auto" to "Automático (por conteúdo)", // CinemaOS 11 (lote v1.54.0)
+                ),
                 playerEngine, playerPrefs::setEngine,
             )
             Spacer(Modifier.height(14.dp))
@@ -4381,6 +4386,12 @@ private fun MpvPage(
         )
         Text(
             "Decoder: HW usa só o hardware do aparelho. Com fallback, se o decoder de hardware falhar ao iniciar, o player tenta outro decoder do aparelho antes de trocar de fonte. Não há decoder por software: ele exigiria a extensão FFmpeg do Media3, não incluída. O decoder vale a partir da próxima reprodução.",
+            fontSize = 14.sp, color = TextSecondary, lineHeight = 20.sp,
+        )
+        // CinemaOS 11 (lote v1.54.0): o modo Automático escolhe o motor pelo
+        // conteúdo, na abertura da reprodução.
+        Text(
+            "Automático: anime abre no Libmpv (melhor com traço e upscale) e HDR/Dolby Vision abre no ExoPlayer; o resto abre no ExoPlayer. Tocar num título resolve o motor na abertura — trocar dentro do player grava o motor escolhido e substitui o Automático para as próximas reproduções.",
             fontSize = 14.sp, color = TextSecondary, lineHeight = 20.sp,
         )
         // Opções do Libmpv (Lote mpv 3, v1.38.0): só valem com o Libmpv

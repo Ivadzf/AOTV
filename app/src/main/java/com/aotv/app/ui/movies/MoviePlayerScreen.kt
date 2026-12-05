@@ -286,6 +286,9 @@ fun MoviePlayerScreen(
     /** Fonte travada ao abrir (guarda de duração confirmada, v1.21.0): o
      *  player não auto-troca por duração nem por lentidão nesta fonte. */
     startLocked: Boolean = false,
+    /** CinemaOS 11 (lote v1.54.0): o conteúdo é anime (gêneros do catálogo)?
+     *  Só entra na regra do motor Automático; o motor manual ignora. */
+    isAnime: Boolean = false,
     television: Boolean = com.aotv.app.ui.common.LocalIsTv.current,
     progressVm: PlayerProgressViewModel = androidx.hilt.navigation.compose.hiltViewModel(),
     episodeVm: EpisodePlayerViewModel = androidx.hilt.navigation.compose.hiltViewModel(),
@@ -339,7 +342,16 @@ fun MoviePlayerScreen(
             forceTv = forceTv, kodiDiag = kodiDiag,
             decoderMode = DecoderMode.fromId(playerDecoder),
             bufferProfile = BufferProfile.fromId(playerBuffer),
-            engineMode = PlayerEngineMode.fromId(playerEngine),
+            // CinemaOS 11 (lote v1.54.0): pref "auto" resolve o motor pelo
+            // conteúdo na abertura (anime → mpv, HDR/DV → ExoPlayer, resto
+            // → ExoPlayer). HDR vem do rótulo das fontes disponíveis.
+            engineMode = run {
+                val m = PlayerEngineMode.fromId(playerEngine)
+                if (m == PlayerEngineMode.AUTO) resolveAutoPlaybackEngine(
+                    isAnime = isAnime,
+                    isHdrDolby = sources.any { isHdrDolbyLabel(it.label) },
+                ) else m
+            },
             startLocked = startLocked,
         )
     }
@@ -1200,6 +1212,23 @@ private fun PlayerSourceEffects(s: PlayerSession) = with(s) {
                     streamUrl?.let { noteSourceReady(it) }
                     readyUrl = streamUrl
                     switching = false // novo episódio no ar, tira o loading da troca
+                    // CinemaOS 17 (lote v1.54.0): capítulos MKV no ExoPlayer —
+                    // a Media3 1.6.0 não expõe capítulos do Matroska; lê o
+                    // começo do arquivo e parseia o elemento Chapters (mesmo
+                    // papel do MatroskaChapterParser do CinemaOS). O mpv
+                    // continua com as propriedades chapter-list dele.
+                    mpvChapters = emptyList()
+                    val capsUrl = streamUrl
+                    if (capsUrl != null && MatroskaChapters.isMkvUrl(capsUrl)) {
+                        scope.launch {
+                            val capHeaders = STREAM_HEADERS +
+                                currentSources.firstOrNull { it.url == capsUrl }?.stream?.proxyHeaders.orEmpty()
+                            val data = MatroskaChapters.headBytes(capsUrl, capHeaders)
+                            val caps = data?.let { MatroskaChapters.parse(it) }.orEmpty()
+                            // A fonte pode ter trocado durante o download.
+                            if (caps.isNotEmpty() && streamUrl == capsUrl) mpvChapters = caps
+                        }
+                    }
                     // Lote de correções (v1.42.0) — Problema 3: a troca de
                     // motor terminou (o motor novo está tocando) — tira o
                     // "Trocando de motor…" e confirma o motor em vigor.
@@ -5105,9 +5134,25 @@ class PlayerSession(
             }
             subPicked = wasSubPicked
             val est = estimateSubDelay(embedded, externalCues)
+            // CinemaOS 16 (lote v1.54.0) — 2º estágio: quando o atraso FIXO
+            // não serve (não mediu, ou mede mas o resíduo é grande), tenta o
+            // retiming AFIM (escala + deslocamento) sobre os mesmos pares
+            // casados — legenda com ritmo diferente (outro corte/fps).
+            val retimePairs = matchedSubPairs(embedded, externalCues)
+            val retime = fitSubRetime(retimePairs)
+            val retimeGanha = retime != null && retimeVenceOFixo(
+                retimePairs, est?.medianOffsetMs ?: Long.MAX_VALUE, retime,
+            )
             autoSyncState = AutoSyncState.IDLE
             autoSyncJob = null
             when {
+                retimeGanha && retime != null -> {
+                    // O afim reescreve os tempos das falas externas; o atraso
+                    // fixo volta a 0 (o deslocamento já está no retiming).
+                    externalCues = applySubRetime(externalCues, retime)
+                    subDelay = 0.0
+                    toastMsg = "Legenda retemporizada (ritmo ${"%.3f".format(retime.scale)}×): o atraso fixo não bastava. Medido em ${retimePairs.size} falas."
+                }
                 est == null -> toastMsg = "Não deu para medir — as falas não bateram. O ajuste manual continua valendo."
                 kotlin.math.abs(est.adjustmentSec) < 0.5 -> toastMsg = "A legenda já está sincronizada (diferença medida de ${est.medianOffsetMs} ms em ${est.matchedCues} falas)"
                 else -> {

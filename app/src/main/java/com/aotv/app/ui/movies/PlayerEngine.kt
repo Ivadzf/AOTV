@@ -39,6 +39,10 @@ import java.nio.ByteBuffer
  *   selecionável nas Configurações; qualquer falha ao iniciar volta p/ o
  *   ExoPlayer sem crash.
  * - [EXTERNAL]: abre o link resolvido num player instalado (VLC, MX…).
+ * - [AUTO]: CinemaOS 11 (lote v1.54.0) — escolhe o motor pelo CONTEÚDO na
+ *   abertura da sessão ([resolveAutoPlaybackEngine]): anime → Libmpv,
+ *   HDR/Dolby Vision → ExoPlayer, resto → ExoPlayer. O que o usuário trocar
+ *   dentro do player sobrepõe (grava o motor concreto na pref).
  *
  * Valor desconhecido volta p/ [EXOPLAYER] (nunca p/ externo: abrir outro
  * app sem o usuário pedir seria surpresa).
@@ -46,12 +50,51 @@ import java.nio.ByteBuffer
 enum class PlayerEngineMode(val id: String) {
     EXOPLAYER("exoplayer"),
     LIBMPV("libmpv"),
-    EXTERNAL("external");
+    EXTERNAL("external"),
+    AUTO("auto");
 
     companion object {
         fun fromId(id: String): PlayerEngineMode =
             entries.firstOrNull { it.id == id } ?: EXOPLAYER
     }
+}
+
+/**
+ * CinemaOS 11 (lote v1.54.0): o rótulo da fonte anuncia HDR/Dolby Vision
+ * (ou HLG/BT2020 — mesmo problema de decodificação)? Mesmo caminho do
+ * TENBIT_RE do SourceRanking (item 15), aqui no rótulo em bruto.
+ */
+fun isHdrDolbyLabel(label: String): Boolean = Regex(
+    "\\b(hdr10\\+?|hdr|hlg|bt\\.?2020|dv|dovi|dolby[ .-]?vision)\\b",
+    RegexOption.IGNORE_CASE,
+).containsMatchIn(label)
+
+/**
+ * CinemaOS 11 (lote v1.54.0): o conteúdo é ANIME pelos gêneros do catálogo
+ * (TMDB "Animação"/"Animation")? Puro p/ servir à navegação e aos testes.
+ */
+fun isAnimeContent(genres: List<String>): Boolean =
+    genres.any { it.contains("anima", ignoreCase = true) }
+
+/**
+ * CinemaOS 11 (lote v1.54.0) — modo Automático do motor, a mesma regra do
+ * `resolveAutoPlaybackEngine` do CinemaOS: anime → libmpv (o mpv trata
+ * melhor o traço e o upscale), HDR/Dolby Vision → ExoPlayer (o caminho de
+ * HDR/mediacodec é o mais testado), o resto → ExoPlayer (o padrão do app,
+ * que é o fallback de tudo).
+ *
+ * RESSALVA OBRIGATÓRIA (doc do item 11): resolver p/ o Libmpv só vale
+ * DEPOIS de o `mpv.create()` sobreviver no aparelho (Fix A) — enquanto o
+ * crash nativo existir, o anime no modo Auto cai no mesmo crash. A regra
+ * fica aqui completa; o teste unificado no aparelho decide se ela fica
+ * valendo ou se o anime volta p/ ExoPlayer até o Fix A provar o mpv.
+ */
+fun resolveAutoPlaybackEngine(isAnime: Boolean, isHdrDolby: Boolean): PlayerEngineMode = when {
+    isAnime -> PlayerEngineMode.LIBMPV
+    // HDR/Dolby Vision fica EXPLICITAMENTE no ExoPlayer: se um dia a regra
+    // acima crescer (outro conteúdo → mpv), o HDR continua fora dela.
+    isHdrDolby -> PlayerEngineMode.EXOPLAYER
+    else -> PlayerEngineMode.EXOPLAYER
 }
 
 /**

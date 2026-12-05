@@ -205,6 +205,9 @@ private data class PlayerData(
     // Fonte travada (guarda de duração confirmada, v1.21.0): o player abre
     // com userLockedSource e não auto-troca por duração nem por lentidão.
     val lockedSource: Boolean = false,
+    // CinemaOS 11 (lote v1.54.0): conteúdo anime (gêneros do catálogo) — só
+    // entra na regra do motor Automático; nos outros motores é ignorado.
+    val isAnime: Boolean = false,
 )
 private val playerCache = mutableMapOf<Int, PlayerData>()
 private var playerIdCounter = 0
@@ -355,6 +358,7 @@ fun MoviesNavigation(
         sources: List<MoviePlayerSource> = emptyList(),
         kodiDiag: String = "",
         lockedSource: Boolean = false,
+        isAnime: Boolean = false,
     ) {
         // Novo play mata o mini player ativo (só existe 1 player por vez — sem
         // isso o áudio minimizado seguiria tocando junto com o novo).
@@ -362,7 +366,7 @@ fun MoviesNavigation(
         val playId = ++playerIdCounter
         playerCache[playId] = PlayerData(
             embedUrl, title, tmdbId, type, posterUrl, lastEpisode, startPositionMs, backdropUrl,
-            season, episode, episodeTotal, sources, kodiDiag, lockedSource,
+            season, episode, episodeTotal, sources, kodiDiag, lockedSource, isAnime,
         )
         navController.navigate(MoviesRoute.Player.create(playId))
     }
@@ -443,6 +447,8 @@ fun MoviesNavigation(
                             posterUrl = item.posterUrl, lastEpisode = "T$season:E$episode",
                             backdropUrl = item.backdropUrl,
                             season = season, episode = episode, episodeTotal = epTotal,
+                            // CinemaOS 11 (lote v1.54.0): anime pelo gênero do catálogo.
+                            isAnime = com.aotv.app.ui.movies.isAnimeContent(item.genres),
                         )
                     },
                 )
@@ -498,6 +504,12 @@ fun MoviesNavigation(
                     year = "", rating = 0.0, type = mediaType,
                 )
                 val detailVm: com.aotv.app.ui.movies.MovieDetailViewModel = androidx.hilt.navigation.compose.hiltViewModel()
+                // CinemaOS 11 (lote v1.54.0): anime pelos gêneros do catálogo
+                // (filme OU série já carregados no detalhe na hora do play).
+                val ehAnime: () -> Boolean = {
+                    val st = detailVm.uiState.value
+                    com.aotv.app.ui.movies.isAnimeContent(st.item?.genres ?: st.series?.genres.orEmpty())
+                }
                 // Episódio abre o player sem URL. O player busca as fontes do episódio nos addons.
                 val onPlayEpisodeCb: (Int, Int, Int, Int) -> Unit = { tid, season, episode, epTotal ->
                     detailVm.markEpisodeWatched(season, episode)
@@ -505,6 +517,7 @@ fun MoviesNavigation(
                         "", stub.title, tmdbId = tid, type = "SERIES",
                         posterUrl = stub.posterUrl, lastEpisode = "T$season:E$episode", backdropUrl = stub.backdropUrl,
                         season = season, episode = episode, episodeTotal = epTotal,
+                        isAnime = ehAnime(),
                     )
                 }
                 val onPlayDirectCb: (String, Long, String, List<MoviePlayerSource>, Int, Int, Int) -> Unit = { url, startPos, lastEp, sources, season, episode, epTotal ->
@@ -513,6 +526,7 @@ fun MoviesNavigation(
                         posterUrl = stub.posterUrl, lastEpisode = lastEp, startPositionMs = startPos, backdropUrl = stub.backdropUrl,
                         season = season, episode = episode, episodeTotal = epTotal,
                         sources = sources,
+                        isAnime = ehAnime(),
                     )
                 }
                 // Guarda de duração confirmada (v1.21.0): o play sai com a fonte
@@ -525,6 +539,7 @@ fun MoviesNavigation(
                         posterUrl = stub.posterUrl, lastEpisode = lastEp, startPositionMs = startPos, backdropUrl = stub.backdropUrl,
                         season = season, episode = episode, episodeTotal = epTotal,
                         sources = sources, lockedSource = true,
+                        isAnime = ehAnime(),
                     )
                 }
                 val onBackCb: () -> Unit = { navController.popBackStack() }
@@ -611,6 +626,7 @@ fun MoviesNavigation(
                     // ExoPlayer, mesma posição), em vez de criar outro player.
                     playId = playId,
                     existingSession = com.aotv.app.ui.movies.MiniPlayerState.sessionFor(playId),
+                    isAnime = data.isAnime,
                 )
                 }
             }
