@@ -72,7 +72,11 @@ fun OnDemandScreen(
         if (odPrefs.browsingLastCategory) odPrefs.setBrowseLastOnDemandCat(v.tab, v.category)
     }
     val gridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
-    LaunchedEffect(v.tab, v.category) {
+    // FIDAL 8 (correção do review do lote 6): o índice é salvo POR ABA, não
+    // por (aba, categoria) — restaurar o scroll a cada mudança de categoria
+    // pularia para a posição de OUTRA categoria. Só na entrada da aba
+    // categoria e índice são os da última visita juntos.
+    LaunchedEffect(v.tab) {
         val idx = odPrefs.browseLastOnDemandIdx(v.tab)
         if (idx > 0) gridState.scrollToItem(idx)
     }

@@ -759,7 +759,7 @@ class LiveTvRepository @Inject constructor(
         val now = System.currentTimeMillis()
         // O Assign EPG entra na assinatura: trocar a associação força o
         // download do guia novo junto com o resto.
-        val sig = (urls.sorted().joinToString("|") + channels.size + "|$daysAhead|$hoursBack|" + platformPrefs.liveEpgAssign.hashCode())
+        val sig = (urls.joinToString("|") + channels.size + "|$daysAhead|$hoursBack|" + platformPrefs.liveEpgAssign.hashCode())
         if (!force && epgDb.meta("sig") == sig && now - (epgDb.meta("at")?.toLongOrNull() ?: 0L) < epgIntervalMs()) {
             _state.update { it.copy(epg = epgDb.all(now, hoursBack, daysAhead)) }
             lastEpgAt = System.currentTimeMillis()
@@ -802,10 +802,13 @@ class LiveTvRepository @Inject constructor(
         // mesmo canal, vale a que está mais acima na lista.
         val orderedUrls = EpgFeeds.ordered(urls, platformPrefs.liveEpgFeedOrder)
         platformPrefs.liveEpgFeedOrder = EpgFeeds.remembered(urls, platformPrefs.liveEpgFeedOrder)
-        // Logos do feed (`<channel><icon>`): o primeiro feed da ordem que
-        // trouxer o logo do guia vence; guardado no meta "epg_logos".
+        // Logos do feed (`<channel><icon>`): coletados num mapa VAZIO na
+        // ordem dos feeds — o primeiro da ordem que trouxer o logo do canal
+        // vence (correção do review do lote 6: semear com os persistidos
+        // fazia o logo ANTIGO vencer o feed de maior prioridade). Ao
+        // persistir, o fresco sobrepõe o antigo; o persistido fica só para
+        // o canal que nenhum feed cobriu nesta rodada.
         val feedLogosNovos = LinkedHashMap<String, String>()
-        feedLogos().forEach { (k, v) -> feedLogosNovos[k] = v }
         fun downloadParse(u: String): Map<String, List<LiveProgram>>? = runCatching {
             client.newCall(Request.Builder().url(u).header("User-Agent", "AOTV").build()).execute().use { r ->
                 if (!r.isSuccessful) return@use null
@@ -821,10 +824,12 @@ class LiveTvRepository @Inject constructor(
             val parsed = downloadParse(u) ?: continue
             for ((k, v) in parsed) if (merged[k] == null && v.isNotEmpty()) merged[k] = v
         }
-        if (feedLogosNovos != feedLogos()) {
-            epgFeedLogos = feedLogosNovos
+        val logosFinais = LinkedHashMap<String, String>(feedLogos())
+        feedLogosNovos.forEach { (k, v) -> logosFinais[k] = v }
+        if (logosFinais != feedLogos()) {
+            epgFeedLogos = logosFinais
             epgFeedLogosLoaded = true
-            epgDb.putMeta("epg_logos", org.json.JSONObject(feedLogosNovos).toString())
+            epgDb.putMeta("epg_logos", org.json.JSONObject(logosFinais).toString())
         }
         // Frente 1 (item 1.1): fontes M3U sem url-tvg (ex.: lista Ramys) —
         // deriva o xmltv.php do painel das URLs de stream e tenta os
@@ -919,7 +924,11 @@ class LiveTvRepository @Inject constructor(
             }
             val accepted = bestParsed
             if (accepted != null && bestCoverage > 0f && !bestUrl.isNullOrBlank()) {
-                accepted.forEach { (k, v) -> if ((merged[k]?.size ?: 0) < v.size) merged[k] = v }
+                // O papel do painel derivado é PREENCHER LACUNAS, não competir
+                // por prioridade (correção do review do lote 6: com "mais
+                // programas vencem" o painel de 7 dias sobrescrevia canais já
+                // cobertos pelo feed de maior prioridade).
+                accepted.forEach { (k, v) -> if (merged[k] == null) merged[k] = v }
                 prefs.edit().putString(cacheKey, bestUrl).apply()
             }
         }

@@ -389,8 +389,11 @@ class UsenetStreamer(private var cfg: Usenet.Config) {
          *  2. provedor de RESERVA (se cadastrado): artigo que faltou, veio
          *     com CRC errado ou truncado é pedido ao segundo provedor
          *     (outros retentions, outros artigos perdidos).
-         * Só sobe o erro quando os dois lados falharam (e o que sobe é o
-         * do principal, que é o que a folha/troca de cópia conhecem).
+         * Sobe o erro do lado que falhou por ÚLTIMO: no caminho de CONEXÃO o
+         * erro da RESERVA sobe sem embrulho (deixa a troca de cópia ver um
+         * erro de artigo da reserva); no caminho de ARTIGO o erro do
+         * PRINCIPAL sobe (`throw e`) — é o que a folha/troca de cópia
+         * conhecem.
          */
         private fun baixarComReserva(idx: Int, i: Int, f: NzbFile): ByteArray {
             try {

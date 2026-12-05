@@ -196,10 +196,15 @@ fun LiveGuideScreen(
     }
     // FIDAL 8 (lote v1.54.0): sem canal vindo do player, restaura o último
     // canal aberto (memória de navegação), se o toggle liga — rola a lista
-    // até ele (depois das declarações de [guideRows] e [guideSort]).
-    LaunchedEffect(focusChannelId, v.rows, guideSort) {
+    // até ele. As chaves incluem [guideRows] (o índice é calculado na lista
+    // JÁ filtrada pela categoria restaurada — correção do review do lote 6)
+    // e só restaura enquanto nenhum toque manual de categoria aconteceu
+    // ([categorySeq] == 0), para não brigar com o scroll ao topo do toque.
+    LaunchedEffect(focusChannelId, guideRows, categorySeq) {
+        if (categorySeq > 0) return@LaunchedEffect
         val alvo = focusChannelId
             ?: guidePrefs.browseLastGuideChan.takeIf { guidePrefs.browsingLastCategory && it.isNotBlank() }
+        if (alvo == null) return@LaunchedEffect
         val idx = guideRows.indexOfFirst { it.channel.id == alvo }
         if (idx >= 0) listState.scrollToItem(idx)
     }
