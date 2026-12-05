@@ -2668,6 +2668,13 @@ class PlatformPrefs @Inject constructor(
     var newznabApiKey: String
         get() = secGetGlobal("newznab_apikey")
         set(value) { secPutGlobal("newznab_apikey", value.trim()) }
+    // U1 (JOTV 1.0.31, lote v1.54.0): VÁRIOS indexadores Newznab — a lista
+    // serializada (uma linha por indexador; campos URL-encodados separados
+    // por |) vai no COFRE, com a mesma proteção da chave singular antiga.
+    // Sintaxe/ migração em [UsenetIndexers.load]/[UsenetIndexers.save].
+    var usenetIndexersJson: String
+        get() = secGetGlobal("usenet_indexers_v1")
+        set(value) { secPutGlobal("usenet_indexers_v1", value) }
     /** User agent do cliente NNTP/Newznab — editável, como o JOTV 1.0.28 pede. */
     var usenetUserAgent: String
         get() = prefs.getString("usenet_ua", "")?.trim().takeUnless { it.isNullOrBlank() }

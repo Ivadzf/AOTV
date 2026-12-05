@@ -1996,12 +1996,34 @@ private fun StreamsPage(
         var usenetUser by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(usenetPrefs.usenetUser) }
         var usenetPass by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(usenetPrefs.usenetPass) }
         var usenetPassVisible by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
-        var newznabBase by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(usenetPrefs.newznabBase) }
-        var newznabKey by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(usenetPrefs.newznabApiKey) }
-        var newznabKeyVisible by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
         var usenetUa by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(usenetPrefs.usenetUserAgent) }
-        val usenetReady = usenetHost.isNotBlank() && (usenetPort.toIntOrNull() ?: 0) > 0 &&
-            newznabBase.isNotBlank() && newznabKey.isNotBlank()
+        // ── U1 (JOTV 1.0.31, lote v1.54.0) — VÁRIOS indexadores Newznab ──
+        // A mesma versão em vários indexadores vira um resultado só; o NZB
+        // sai do de prioridade mais alta (1 a 5; no empate, o que respondeu
+        // mais rápido) e, se a cópia falhar ou perder artigos, o app passa
+        // para a cópia do outro indexador. Cada indexador tem Testar,
+        // Caminho da API, Prioridade, Ligar/Desligar e Remover (as opções
+        // do JOTV). O cadastro singular antigo migra para o 1º da lista.
+        val usenetEscopo = androidx.compose.runtime.rememberCoroutineScope()
+        val usenetIndexers = androidx.compose.runtime.remember {
+            androidx.compose.runtime.mutableStateListOf<com.aotv.app.data.usenet.UsenetIndexer>()
+        }
+        val usenetTestes = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateMapOf<String, String>() }
+        val usenetChaveVisivel = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateMapOf<String, Boolean>() }
+        var novaIndexerBase by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf("") }
+        var novaIndexerKey by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf("") }
+        var novaIndexerKeyVisible by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+        androidx.compose.runtime.LaunchedEffect(Unit) {
+            val carregada = withContext(Dispatchers.IO) { com.aotv.app.data.usenet.UsenetIndexers.load(usenetPrefs) }
+            usenetIndexers.clear()
+            usenetIndexers.addAll(carregada)
+        }
+        // Cada mudança salva na hora (a lista inteira vai no cofre, é leve).
+        val salvarIndexers: () -> Unit = {
+            usenetEscopo.launch(Dispatchers.IO) { com.aotv.app.data.usenet.UsenetIndexers.save(usenetPrefs, usenetIndexers.toList()) }
+        }
+        val indexersOk = usenetIndexers.any { it.enabled && it.ok }
+        val usenetReady = usenetHost.isNotBlank() && (usenetPort.toIntOrNull() ?: 0) > 0 && indexersOk
 
         SettingsSection("Usenet (NNTP + Newznab)")
         Text(
@@ -2033,11 +2055,78 @@ private fun StreamsPage(
         Spacer(Modifier.height(8.dp))
         SettingsCard {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                // Lote v1.53.0: alguns indexadores só respondem no caminho "/Api"
-                // (case-sensitive) — o app tenta /api e /Api sozinho; quem quiser
-                // fixar, cola a base já com o caminho.
-                UsenetTextField("Base do indexador Newznab", newznabBase, { newznabBase = it }, "https://seu-indexador.com  (/api é colocado sozinho)")
-                UsenetTextField("API key do indexador", newznabKey, { newznabKey = it }, "cole a chave aqui", secret = true, visible = newznabKeyVisible, onToggleVisible = { newznabKeyVisible = !newznabKeyVisible })
+                Text("Indexadores Newznab", fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = TextPrimary)
+                Text(
+                    "Pode cadastrar mais de um: a mesma versão em vários indexadores vira um resultado só, o NZB sai do de prioridade mais alta (no empate, o que respondeu mais rápido) e, se a cópia falhar, o app usa a de outro indexador.",
+                    fontSize = 13.sp, color = TextSecondary, lineHeight = 18.sp,
+                )
+                usenetIndexers.forEachIndexed { i, ix ->
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                            Text(
+                                com.aotv.app.data.usenet.UsenetIndexers.hostOf(ix.base).ifBlank { ix.base },
+                                fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = TextPrimary,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Switch(
+                                checked = ix.enabled,
+                                onCheckedChange = { ligado -> usenetIndexers[i] = ix.copy(enabled = ligado); salvarIndexers() },
+                                modifier = Modifier.focusProperties { canFocus = false },
+                            )
+                        }
+                        UsenetTextField(
+                            "API key do indexador", ix.apiKey,
+                            { v -> usenetIndexers[i] = usenetIndexers[i].copy(apiKey = v) }, "cole a chave aqui",
+                            secret = true,
+                            visible = usenetChaveVisivel[ix.base] == true,
+                            onToggleVisible = { usenetChaveVisivel[ix.base] = !(usenetChaveVisivel[ix.base] == true) },
+                        )
+                        // Lote v1.53.0: alguns indexadores só respondem no caminho
+                        // "/Api" (case-sensitive) — o app tenta /api e /Api sozinho;
+                        // quem quiser fixar, usa este campo (JOTV 1.0.31).
+                        UsenetTextField(
+                            "Caminho da API (padrão /api)", ix.apiPath,
+                            { v -> usenetIndexers[i] = usenetIndexers[i].copy(apiPath = v) }, "(/api é colocado sozinho)",
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            TextButton(onClick = { usenetIndexers[i] = usenetIndexers[i].copy(priority = usenetIndexers[i].priority % 5 + 1); salvarIndexers() }) {
+                                Text("Prioridade: ${usenetIndexers[i].priority}", color = TextSecondary)
+                            }
+                            TextButton(onClick = {
+                                usenetTestes[ix.base] = "Testando…"
+                                val alvo = usenetIndexers[i]
+                                usenetEscopo.launch(Dispatchers.IO) {
+                                    val resultado = runCatching {
+                                        com.aotv.app.data.usenet.UsenetIndexers.clientFor(alvo, usenetPrefs.usenetUserAgent).test()
+                                    }.getOrElse { it.message }
+                                    usenetTestes[ix.base] = resultado ?: "OK — o indexador respondeu"
+                                }
+                            }) { Text("Testar", color = TextPrimary) }
+                            TextButton(onClick = { usenetIndexers.removeAt(i); salvarIndexers() }) {
+                                Text("Remover", color = DangerText)
+                            }
+                        }
+                        usenetTestes[ix.base]?.let {
+                            Text(it, fontSize = 13.sp, color = TextSecondary, lineHeight = 18.sp)
+                        }
+                    }
+                }
+                UsenetTextField("Adicionar indexador — endereço", novaIndexerBase, { novaIndexerBase = it }, "https://outro-indexador.com")
+                UsenetTextField("Adicionar indexador — API key", novaIndexerKey, { novaIndexerKey = it }, "chave do indexador", secret = true, visible = novaIndexerKeyVisible, onToggleVisible = { novaIndexerKeyVisible = !novaIndexerKeyVisible })
+                TextButton(onClick = {
+                    if (novaIndexerBase.isNotBlank() && novaIndexerKey.isNotBlank()) {
+                        usenetIndexers.add(com.aotv.app.data.usenet.UsenetIndexer(novaIndexerBase.trim(), novaIndexerKey.trim()))
+                        novaIndexerBase = ""
+                        novaIndexerKey = ""
+                        salvarIndexers()
+                        Toast.makeText(activity, "Indexador salvo.", Toast.LENGTH_SHORT).show()
+                    }
+                }) { Text("Adicionar indexador Newznab", color = TextPrimary) }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        SettingsCard {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 UsenetTextField("User agent (opcional)", usenetUa, { usenetUa = it }, "AOTV (padrão)")
             }
         }
@@ -2047,15 +2136,13 @@ private fun StreamsPage(
                 icon = Icons.Default.Save,
                 title = "Salvar cadastro Usenet",
                 sub = if (usenetReady) "Provedor e indexador preenchidos — fontes nntp entram na folha"
-                    else "Preencha host/porta e a base + chave do indexador para ativar",
+                    else "Preencha host/porta do provedor e cadastre um indexador Newznab para ativar",
                 onClick = {
                     usenetPrefs.usenetHost = usenetHost.trim()
                     usenetPrefs.usenetPort = usenetPort.toIntOrNull() ?: 563
                     usenetPrefs.usenetSsl = usenetSsl
                     usenetPrefs.usenetUser = usenetUser
                     usenetPrefs.usenetPass = usenetPass
-                    usenetPrefs.newznabBase = newznabBase.trim()
-                    usenetPrefs.newznabApiKey = newznabKey
                     usenetPrefs.usenetUserAgent = usenetUa
                 },
                 trailing = {

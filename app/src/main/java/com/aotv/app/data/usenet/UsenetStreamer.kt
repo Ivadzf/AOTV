@@ -41,9 +41,15 @@ object Usenet {
         val newznabBase: String,
         val newznabKey: String,
         val userAgent: String,
+        // U1 (JOTV 1.0.31, lote v1.54.0): VÁRIOS indexadores Newznab — a
+        // lista completa (prioridade 1–5, liga/desliga, caminho da API).
+        // Os campos singulares continuam como espelho do principal (fallback).
+        val indexers: List<UsenetIndexer> = emptyList(),
     ) {
         val providerOk: Boolean get() = host.isNotBlank() && port > 0
-        val indexerOk: Boolean get() = newznabBase.isNotBlank() && newznabKey.isNotBlank()
+        val indexerOk: Boolean get() =
+            (newznabBase.isNotBlank() && newznabKey.isNotBlank()) ||
+                UsenetIndexers.ativos(indexers, newznabBase, newznabKey).isNotEmpty()
         val ready: Boolean get() = providerOk && indexerOk
     }
 
@@ -56,6 +62,7 @@ object Usenet {
         newznabBase = prefs.newznabBase,
         newznabKey = prefs.newznabApiKey,
         userAgent = prefs.usenetUserAgent,
+        indexers = UsenetIndexers.load(prefs),
     )
 
     @Volatile private var engine: UsenetStreamer? = null
@@ -137,12 +144,25 @@ class UsenetStreamer(private var cfg: Usenet.Config) {
     @Volatile private var server: Server? = null
     private val lock = Any()
 
-    /** Job por release: nzb preguiçoso (busca no 1º pedido do player). */
-    inner class Job(val releaseId: String) {
+    /**
+     * Job por release: nzb preguiçoso (busca no 1º pedido do player).
+     *
+     * U1 (JOTV 1.0.31, lote v1.54.0): além do id, o job sabe DE QUAL
+     * indexador o id saiu ([homeBase]) e quais cópias do MESMO release
+     * existem em outros indexadores ([copies]) — é por elas que a troca
+     * de cópia acontece (no download do NZB e no meio do vídeo).
+     */
+    inner class Job(
+        val releaseId: String,
+        val homeBase: String?,
+        copies: List<Pair<String, String>>,
+    ) {
         @Volatile var nzb: Nzb? = null
         @Volatile var lastError: String? = null
         @Volatile var lastUse = System.currentTimeMillis()
         val readers = AtomicInteger()
+        /** Cópias ainda não usadas (base, id), na ordem de reserva. */
+        @Volatile private var copiasRestantes: List<Pair<String, String>> = copies
         // Cache LRU de segmentos decodificados (contagem — NZB típico ≈ 750 KB/artigo).
         // JOTV 1.0.29 (N6, lote v1.53.0): o tamanho segue a memória do aparelho
         // (antes ~32 artigos fixos; aparelho fraco reduz p/ não fechar o app).
@@ -159,23 +179,65 @@ class UsenetStreamer(private var cfg: Usenet.Config) {
             synchronized(this) {
                 nzb?.let { return it }
                 if (!cfg.ready) throw IOException("Usenet: cadastre provedor e indexador Newznab em Configurações")
-                val api = NewznabClient(cfg.newznabBase, cfg.newznabKey, cfg.userAgent)
-                val raw = api.fetchNzb(releaseId)
-                val parsed = NzbParser.parse(StringReader(raw))
-                if (parsed.files.isEmpty()) throw IOException("NZB do release não tem artigos")
-                NzbParser.rarReason(parsed)?.let { throw IOException(it) }
-                nzb = parsed
-                return parsed
+                // U1 (JOTV 1.0.31, lote v1.54.0) — TROCA DE CÓPIA no download
+                // do NZB: o NZB sai do indexador de prioridade mais alta; se
+                // a cópia não baixa, é recusada (<error>), abre página de
+                // login, vem sem artigos ou é coleção RAR, o app passa para
+                // a cópia do outro indexador (ordem de reserva da URL).
+                val origem = homeBase ?: cfg.newznabBase
+                val tentativas = buildList {
+                    add(origem to releaseId)
+                    synchronized(this@Job) { copiasRestantes.forEach { (b, id) -> add(b to id) } }
+                }.distinctBy { "${it.first} ${it.second}" }
+                var ultimoErro: Exception? = null
+                for ((base, id) in tentativas) {
+                    try {
+                        val parsed = resolverNzbDe(base, id)
+                        synchronized(this@Job) {
+                            copiasRestantes = copiasRestantes.filter { (b, i) -> !(b == base && i == id) }
+                        }
+                        nzb = parsed
+                        return parsed
+                    } catch (e: Exception) {
+                        ultimoErro = e
+                    }
+                }
+                throw ultimoErro ?: IOException("NZB do release não está disponível em nenhum indexador")
             }
         }
 
-        /** Baixa (com cache LRU) o segmento [i] decodificado. Erro lança com motivo. */
+        /** Baixa e valida o NZB do release [id] no indexador [base]. */
+        private fun resolverNzbDe(base: String, id: String): Nzb {
+            val key = UsenetIndexers.apiKeyFor(cfg.indexers, cfg.newznabBase, cfg.newznabKey, base)
+            if (key.isBlank()) throw IOException("Indexador sem chave de API cadastrada: ${UsenetIndexers.hostOf(base)}")
+            val api = NewznabClient(base, key, cfg.userAgent)
+            val raw = api.fetchNzb(id)
+            val parsed = NzbParser.parse(StringReader(raw))
+            if (parsed.files.isEmpty()) throw IOException("NZB do release não tem artigos")
+            NzbParser.rarReason(parsed)?.let { throw IOException(it) }
+            return parsed
+        }
+
+        /**
+         * Baixa (com cache LRU) o segmento [i] decodificado. Erro lança com
+         * motivo.
+         *
+         * U1 (JOTV 1.0.31, lote v1.54.0) — TROCA DE CÓPIA no MEIO do vídeo:
+         * artigo que caiu do provedor, CRC que não confere ou parte faltando
+         * num NZB pode existir na cópia de outro indexador (outro upload,
+         * outros message-ids). A cópia só serve se o arquivo tem o MESMO
+         * tamanho — os offsets do Range do player continuam batendo e o
+         * servidor local segue do mesmo ponto, sem o player saber.
+         */
         fun segment(i: Int): ByteArray {
-            val f = resolve().singleFile!!
-            synchronized(cache) { cache[i]?.let { return it } }
-            // Conexão livre: a que ninguém estiver usando (round-robin pelo índice).
-            val idx = (i % 2 + 2) % 2
-            synchronized(connLocks[idx]) {
+            var copiasTentadas = 0
+            while (true) {
+                val f = resolve().singleFile ?: throw IOException("NZB do release não tem arquivo único")
+                synchronized(cache) { cache[i]?.let { return it } }
+                // Conexão livre: a que ninguém estiver usando (round-robin pelo índice).
+                val idx = (i % 2 + 2) % 2
+                var trocarCopia = false
+                synchronized(connLocks[idx]) {
                 synchronized(cache) { cache[i]?.let { return it } } // duplo-cheque pós espera
                 lastUse = System.currentTimeMillis()
                 val c = conns[idx] ?: NntpClient(cfg.host, cfg.port, cfg.ssl, cfg.user, cfg.pass, cfg.userAgent)
@@ -215,8 +277,45 @@ class UsenetStreamer(private var cfg: Usenet.Config) {
                     // Conexão quebrada não reaproveita estado: fecha p/ reconectar na próxima.
                     runCatching { c.close() }
                     conns[idx] = null
-                    throw e
+                    // U1: erro de artigo/NZB (não de provedor) com cópia de
+                    // outro indexador disponível e do mesmo tamanho = troca e
+                    // refaz o segmento (o while lê o NZB novo no resolve()).
+                    val valeTrocar = copiasTentadas < 3 &&
+                        UsenetIndexers.erroQueValeTrocarDeCopia(e.message.orEmpty()) &&
+                        trocarParaProximaCopia(f.size)
+                    if (valeTrocar) {
+                        copiasTentadas++
+                        trocarCopia = true // o continue acontece FORA do synchronized
+                    } else {
+                        throw e
+                    }
                 }
+                }
+                if (trocarCopia) continue
+            }
+        }
+
+        /**
+         * Passa o job para a próxima cópia (NZB de outro indexador), só se
+         * o arquivo dela tem o MESMO tamanho do atual (senão os offsets do
+         * Range não batem e a cópia não serve). true = trocou.
+         */
+        private fun trocarParaProximaCopia(tamanhoAtual: Long): Boolean {
+            while (true) {
+                val proxima = synchronized(this@Job) {
+                    val p = copiasRestantes.firstOrNull() ?: return false
+                    copiasRestantes = copiasRestantes.drop(1)
+                    p
+                }
+                val parsed = try {
+                    resolverNzbDe(proxima.first, proxima.second)
+                } catch (e: Exception) {
+                    continue
+                }
+                val outro = parsed.singleFile ?: continue
+                if (outro.size != tamanhoAtual) continue
+                nzb = parsed
+                return true
             }
         }
 
@@ -265,7 +364,9 @@ class UsenetStreamer(private var cfg: Usenet.Config) {
     fun playUrl(nntpUrl: String): String {
         if (!nntpUrl.startsWith("nntp://nzb/")) return nntpUrl
         val jid = jobId(nntpUrl)
-        jobs.computeIfAbsent(jid) { Job(idOf(nntpUrl).orEmpty()) }
+        jobs.computeIfAbsent(jid) {
+            Job(idOf(nntpUrl).orEmpty(), UsenetIndexers.baseFromUrl(nntpUrl), UsenetIndexers.copiesFromUrl(nntpUrl))
+        }
         ensureServer()
         return "http://127.0.0.1:${server?.listeningPort ?: 0}/$token/$jid?u=" + URLEncoder.encode(nntpUrl, "UTF-8")
     }

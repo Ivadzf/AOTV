@@ -99,17 +99,50 @@ class NewznabClient(private val base: String, private val apiKey: String, privat
             if (episode > 0) add("ep" to episode.toString())
         }, limit)
 
-    /** Baixa o NZB cru (XML) do release. */
-    fun fetchNzb(releaseId: String): String = http(url("get", listOf("id" to releaseId)))
+    /**
+     * Baixa o NZB cru (XML) do release.
+     *
+     * U1 (JOTV 1.0.31, lote v1.54.0): o download distingue o MOTIVO —
+     * `<error>` da API (key ruim, limite) vira "O indexador recusou o NZB",
+     * uma página de login/limite no lugar do arquivo é detectada (HTML) e
+     * NZB entregue compactado (gzip) abre mesmo sem o cabeçalho de resposta.
+     * Antes um 200 com `<error>` ou um HTML viravam "NZB sem artigos",
+     * escondendo o motivo real.
+     */
+    fun fetchNzb(releaseId: String): String {
+        val xml = String(httpBytes(url("get", listOf("id" to releaseId))), Charsets.UTF_8)
+        errorFrom(xml)?.let { throw NewznabException("O indexador recusou o NZB: $it") }
+        if (xml.contains("<html", ignoreCase = true) || xml.contains("<!doctype html", ignoreCase = true)) {
+            throw NewznabException(
+                "O link do NZB abriu uma página da web em vez do arquivo (login, limite ou bloqueio do indexador)",
+            )
+        }
+        return xml
+    }
+
+    /**
+     * U1 (JOTV 1.0.31, lote v1.54.0) — teste do indexador p/ as opções
+     * "Testar" de Configurações. null = o indexador respondeu e a chave foi
+     * aceita ("sem resultados" conta como ok — a API respondeu com um erro
+     * de BUSCA vazia, não de chave); não-null = o motivo legível.
+     */
+    fun test(): String? = try {
+        fetch("search", listOf("q" to "aotv-teste"), 1)
+        null
+    } catch (e: NewznabException) {
+        if (e.message.orEmpty().contains("sem resultados")) null else e.message
+    } catch (e: Exception) {
+        e.message
+    }
 
     private fun fetch(path: String, params: List<Pair<String, String>>, limit: Int): List<Release> {
-        val body = http(url(path, params + listOf("limit" to limit.toString(), "extended" to "0")))
+        val body = String(httpBytes(url(path, params + listOf("limit" to limit.toString(), "extended" to "0"))), Charsets.UTF_8)
         // Newznab devolve 200 com <error code="…"/> quando a key é ruim.
         errorFrom(body)?.let { throw NewznabException("Indexador Newznab: $it") }
         return parseRss(body)
     }
 
-    private fun http(url: String): String {
+    private fun httpBytes(url: String): ByteArray {
         val req = try {
             Request.Builder().url(url).header("User-Agent", userAgent).build()
         } catch (e: IllegalArgumentException) {
@@ -148,16 +181,26 @@ class NewznabClient(private val base: String, private val apiKey: String, privat
                     altResp.use { a ->
                         if (a.isSuccessful) {
                             apiPathMemo[root] = alt.dropLast(1)
-                            return a.body?.string().orEmpty()
+                            return descomprimir(a.body?.bytes() ?: ByteArray(0))
                         }
                     }
                     throw NewznabException("Indexador Newznab: HTTP 404 (testei $url e o caminho alternativo — confira o endereço do indexador)")
                 }
             }
             if (!it.isSuccessful) throw NewznabException("Indexador Newznab: HTTP ${it.code}")
-            return it.body?.string().orEmpty()
+            return descomprimir(it.body?.bytes() ?: ByteArray(0))
         }
     }
+
+    /**
+     * U1 (JOTV 1.0.31, lote v1.54.0): NZB gzip SEM o cabeçalho
+     * `Content-Encoding` chega cru — o OkHttp só descomprime o gzip que ele
+     * mesmo pediu. Magic 0x1F 0x8B descomprime aqui, com cabeçalho ou sem.
+     */
+    private fun descomprimir(b: ByteArray): ByteArray =
+        if (b.size >= 2 && b[0] == 0x1f.toByte() && b[1] == 0x8b.toByte()) {
+            runCatching { java.util.zip.GZIPInputStream(b.inputStream()).readBytes() }.getOrElse { b }
+        } else b
 
     private fun errorFrom(xml: String): String? {
         if (!xml.contains("<error", ignoreCase = true)) return null
