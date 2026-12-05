@@ -678,6 +678,32 @@ class LiveSourcesViewModel @Inject constructor(private val repo: LiveTvRepositor
         }
     }
 
+    /** OwnTV 4 (lote v1.54.0): testa a fonte (acesso/assinatura/conexões) com veredito. */
+    fun testSource(id: String) {
+        if (_ui.value.busy != null) return
+        _ui.update { it.copy(busy = "test", error = null, message = null) }
+        viewModelScope.launch {
+            val verdict = repo.testSource(id).getOrElse { e ->
+                _ui.update { it.copy(busy = null, error = e.message) }
+                return@launch
+            }
+            _ui.update { it.copy(busy = null, message = verdict) }
+        }
+    }
+
+    /** OwnTV 3 (lote v1.54.0): salva os ajustes por fonte (UA/Referer/Desistir após/Catch-up). */
+    fun updateTuning(id: String, userAgent: String, referer: String, tuneTimeoutSecs: Int, catchupOffsetMin: Int) {
+        if (_ui.value.busy != null) return
+        _ui.update { it.copy(busy = "tuning", error = null, message = null) }
+        viewModelScope.launch {
+            val updated = repo.updateTuning(id, userAgent, referer, tuneTimeoutSecs, catchupOffsetMin).getOrElse { e ->
+                _ui.update { it.copy(busy = null, error = e.message) }
+                return@launch
+            }
+            _ui.update { it.copy(busy = null, message = "Ajustes de ${updated.name} salvos") }
+        }
+    }
+
     fun refresh() {
         if (_ui.value.busy != null) return
         _ui.update { it.copy(busy = "refresh", error = null, message = null) }
@@ -773,6 +799,27 @@ class LiveChannelManagerViewModel @Inject constructor(
             .filter { needle.isBlank() || it.second > 0 }
             .sortedWith(compareByDescending<Pair<Triple<String, String, String>, Int>> { it.second }.thenBy { it.first.third })
             .map { it.first }
+    }
+
+    /**
+     * FIDAL 5 (lote v1.54.0): a MELHOR escolha de guia para o canal (sem
+     * busca), com o score — base da sugestão aceitar/dispensar do diálogo de
+     * Assign EPG ([com.aotv.app.data.live.EpgMatch] decide o limiar).
+     */
+    fun bestEpgChoice(targetName: String): Pair<Triple<String, String, String>, Int>? {
+        val q = epgClean(targetName)
+        if (q.isEmpty()) return null
+        return epgChoices()
+            .map { it to epgScore(q, it.second, "") }
+            .maxByOrNull { it.second }
+    }
+
+    fun isEpgSuggestionDismissed(channelId: String, epgId: String): Boolean =
+        com.aotv.app.data.live.EpgMatch.dismissKey(channelId, epgId) in prefs.liveEpgSuggestDismissed
+
+    fun dismissEpgSuggestion(channelId: String, epgId: String) {
+        prefs.liveEpgSuggestDismissed =
+            prefs.liveEpgSuggestDismissed + com.aotv.app.data.live.EpgMatch.dismissKey(channelId, epgId)
     }
 
     private fun epgScore(qClean: String, choiceName: String, needle: String): Int {

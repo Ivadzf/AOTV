@@ -20,6 +20,14 @@ data class LiveSource(
     val epgUrl: String = "",
     val enabled: Boolean = true,
     val isFileUri: Boolean = false,
+    // OwnTV 3/4 (lote v1.54.0) — ajustes POR FONTE (valem p/ todos os
+    // canais dela; o header que a lista manda sempre vence):
+    val userAgent: String = "",
+    val referer: String = "",
+    /** "Desistir após": prazo p/ o 1º quadro, em s (0 = padrão do app). */
+    val tuneTimeoutSecs: Int = 0,
+    /** Correção do relógio do catch-up, em minutos (positiva adianta). */
+    val catchupOffsetMin: Int = 0,
 )
 
 /** Um canal. [id] é estável entre atualizações (fonte + id do canal na fonte). */

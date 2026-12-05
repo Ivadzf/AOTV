@@ -85,6 +85,28 @@ class LiveTvRepository @Inject constructor(
         get() = prefs.getLong("live_last_epg_at", 0L)
         set(value) { prefs.edit().putLong("live_last_epg_at", value).apply() }
 
+    // FIDAL 5 (lote v1.54.0): logos que os feeds XMLTV trazem nos seus
+    // `<channel><icon>` (id do guia minúsculo → URL). Em memória + meta
+    // "epg_logos" no banco (sobrevive ao processo); carregado sob demanda.
+    @Volatile private var epgFeedLogosLoaded = false
+    @Volatile private var epgFeedLogos: Map<String, String> = emptyMap()
+    private fun feedLogos(): Map<String, String> {
+        if (!epgFeedLogosLoaded) {
+            epgFeedLogos = runCatching {
+                val raw = epgDb.meta("epg_logos") ?: "{}"
+                val o = org.json.JSONObject(raw)
+                val out = HashMap<String, String>()
+                o.keys().forEach { k -> out[k] = o.optString(k) }
+                out
+            }.getOrDefault(emptyMap())
+            epgFeedLogosLoaded = true
+        }
+        return epgFeedLogos
+    }
+
+    /** FIDAL 7 (lote v1.54.0): a atualização "na inicialização" roda 1× por processo. */
+    private var epgStartupRefreshDone = false
+
     /** Intervalo da atualização das listas, em ms (pref por perfil, padrão 24 h). */
     fun listsIntervalMs(): Long = platformPrefs.liveRefreshListsHours.coerceIn(1, 168) * 3_600_000L
 
@@ -161,6 +183,7 @@ class LiveTvRepository @Inject constructor(
         val s = _state.value.sources.filter { it.enabled }
         val chans = s.flatMap { readChannels(it.id)?.first.orEmpty() }
         migrateLegacyEpgJson()
+        runCatching { feedLogos() }
         val now = System.currentTimeMillis()
         _state.update {
             it.copy(
@@ -430,6 +453,89 @@ class LiveTvRepository @Inject constructor(
         Result.failure(e)
     }
 
+    /**
+     * OwnTV 3 (lote v1.54.0) — salva os AJUSTES POR FONTE (User-Agent,
+     * Referer, "Desistir após" e correção do relógio do catch-up) sem
+     * tocar em credenciais nem recarregar canais.
+     */
+    suspend fun updateTuning(
+        id: String,
+        userAgent: String,
+        referer: String,
+        tuneTimeoutSecs: Int,
+        catchupOffsetMin: Int,
+    ): Result<LiveSource> = try {
+        val existing = getSource(id) ?: throw Exception("Fonte $id não encontrada")
+        val updated = existing.copy(
+            userAgent = userAgent.trim(),
+            referer = referer.trim(),
+            tuneTimeoutSecs = tuneTimeoutSecs.coerceIn(0, 600),
+            catchupOffsetMin = catchupOffsetMin.coerceIn(-720, 720),
+        )
+        writeSources(_state.value.sources.map { if (it.id == id) updated else it })
+        Result.success(updated)
+    } catch (e: Exception) {
+        Result.failure(e)
+    }
+
+    /**
+     * OwnTV 4 (lote v1.54.0) — TESTE DA FONTE com veredito: "Conexão
+     * correta", recusa de acesso (HTTP 401/403), "Esta assinatura
+     * expirou" e "Conexões: X de Y em uso". M3U por arquivo não testa
+     * pela rede. [Result.failure] carrega o motivo no texto.
+     */
+    suspend fun testSource(id: String): Result<String> = withContext(Dispatchers.IO) {
+        val src = getSource(id) ?: return@withContext Result.failure(Exception("Fonte não encontrada"))
+        when {
+            src.type == LiveSourceType.M3U && src.isFileUri ->
+                Result.success("Fonte local por arquivo — nada a testar pela rede")
+            src.type == LiveSourceType.M3U -> {
+                val url = src.url
+                if (!url.startsWith("http", true)) {
+                    Result.failure(Exception("A fonte não tem um endereço válido"))
+                } else {
+                    try {
+                        client.newCall(Request.Builder().url(url).addHeader("Range", "bytes=0-511").build()).execute().use { r ->
+                            when {
+                                r.code == 401 || r.code == 403 ->
+                                    Result.failure(Exception("A lista recusou o acesso (HTTP ${r.code}) — confira o endereço ou o token"))
+                                !r.isSuccessful ->
+                                    Result.failure(Exception("A lista respondeu HTTP ${r.code}"))
+                                else -> {
+                                    val head = r.peekBody(512).string().trimStart()
+                                    if (head.startsWith("#EXTM3U")) Result.success("Conexão correta — a lista respondeu e é um M3U válido")
+                                    else Result.failure(Exception("O endereço respondeu, mas o começo do arquivo não é uma lista M3U"))
+                                }
+                            }
+                        }
+                    } catch (e: Exception) {
+                        Result.failure(Exception("Não consegui abrir a lista: ${e.message ?: "erro de rede"}"))
+                    }
+                }
+            }
+            else -> {
+                val json = getText("${src.server}/player_api.php?username=${enc(src.user)}&password=${enc(src.pass)}")
+                    ?: return@withContext Result.failure(Exception("Servidor não aceitou usuário e senha"))
+                val acc = XtreamParser.account(json)
+                    ?: return@withContext Result.failure(Exception("Servidor não aceitou usuário e senha"))
+                val conns = when {
+                    acc.maxConnections > 0 -> "Conexões: ${acc.activeConnections} de ${acc.maxConnections} em uso"
+                    acc.activeConnections > 0 -> "${acc.activeConnections} telas em uso"
+                    else -> null
+                }
+                val expires = if (acc.expiresAt > 0) {
+                    " · vence em " + java.text.SimpleDateFormat("dd/MM/yyyy", java.util.Locale("pt", "BR")).format(java.util.Date(acc.expiresAt))
+                } else ""
+                when (acc.status.lowercase()) {
+                    "active" -> Result.success("Conexão correta$expires" + (conns?.let { " · $it" } ?: ""))
+                    "expired" -> Result.failure(Exception("Esta assinatura expirou" + (conns?.let { " · $it" } ?: "")))
+                    "banned", "disabled" -> Result.failure(Exception("A conta está ${acc.status.lowercase()} no servidor"))
+                    else -> Result.success("O servidor diz: '" + acc.status + "'" + (conns?.let { " · $it" } ?: ""))
+                }
+            }
+        }
+    }
+
     /** Confere usuário e senha no servidor Xtream. Devolve a base normalizada e a conta. */
     private suspend fun validateXtreamAccount(
         server: String,
@@ -653,7 +759,7 @@ class LiveTvRepository @Inject constructor(
         val now = System.currentTimeMillis()
         // O Assign EPG entra na assinatura: trocar a associação força o
         // download do guia novo junto com o resto.
-        val sig = (urls.sorted().joinToString("|") + channels.size + "|$daysAhead|$hoursBack|" + platformPrefs.liveEpgAssign.hashCode())
+        val sig = (urls.joinToString("|") + channels.size + "|$daysAhead|$hoursBack|" + platformPrefs.liveEpgAssign.hashCode())
         if (!force && epgDb.meta("sig") == sig && now - (epgDb.meta("at")?.toLongOrNull() ?: 0L) < epgIntervalMs()) {
             _state.update { it.copy(epg = epgDb.all(now, hoursBack, daysAhead)) }
             lastEpgAt = System.currentTimeMillis()
@@ -690,6 +796,19 @@ class LiveTvRepository @Inject constructor(
             }
         }
         val merged = HashMap<String, List<LiveProgram>>()
+        // FIDAL 5 (lote v1.54.0): os feeds baixam na ORDEM DE PRIORIDADE
+        // (salva pelo usuário; sem ordem salva, a ordem de chegada) e a
+        // junção é "primeira que cobre vence" — quando duas fontes listam o
+        // mesmo canal, vale a que está mais acima na lista.
+        val orderedUrls = EpgFeeds.ordered(urls, platformPrefs.liveEpgFeedOrder)
+        platformPrefs.liveEpgFeedOrder = EpgFeeds.remembered(urls, platformPrefs.liveEpgFeedOrder)
+        // Logos do feed (`<channel><icon>`): coletados num mapa VAZIO na
+        // ordem dos feeds — o primeiro da ordem que trouxer o logo do canal
+        // vence (correção do review do lote 6: semear com os persistidos
+        // fazia o logo ANTIGO vencer o feed de maior prioridade). Ao
+        // persistir, o fresco sobrepõe o antigo; o persistido fica só para
+        // o canal que nenhum feed cobriu nesta rodada.
+        val feedLogosNovos = LinkedHashMap<String, String>()
         fun downloadParse(u: String): Map<String, List<LiveProgram>>? = runCatching {
             client.newCall(Request.Builder().url(u).header("User-Agent", "AOTV").build()).execute().use { r ->
                 if (!r.isSuccessful) return@use null
@@ -698,12 +817,19 @@ class LiveTvRepository @Inject constructor(
                 val gz = raw.read() == 0x1f && raw.read() == 0x8b
                 raw.reset()
                 val input = if (gz || u.substringBefore('?').endsWith(".gz", true)) GZIPInputStream(raw) else raw
-                XmltvParser.parse(input, wanted, names, now, hoursBack, daysAhead, regions)
+                XmltvParser.parse(input, wanted, names, now, hoursBack, daysAhead, regions, feedLogosNovos)
             }
         }.getOrNull()
-        for (u in urls) {
+        for (u in orderedUrls) {
             val parsed = downloadParse(u) ?: continue
-            for ((k, v) in parsed) if ((merged[k]?.size ?: 0) < v.size) merged[k] = v
+            for ((k, v) in parsed) if (merged[k] == null && v.isNotEmpty()) merged[k] = v
+        }
+        val logosFinais = LinkedHashMap<String, String>(feedLogos())
+        feedLogosNovos.forEach { (k, v) -> logosFinais[k] = v }
+        if (logosFinais != feedLogos()) {
+            epgFeedLogos = logosFinais
+            epgFeedLogosLoaded = true
+            epgDb.putMeta("epg_logos", org.json.JSONObject(logosFinais).toString())
         }
         // Frente 1 (item 1.1): fontes M3U sem url-tvg (ex.: lista Ramys) —
         // deriva o xmltv.php do painel das URLs de stream e tenta os
@@ -798,7 +924,11 @@ class LiveTvRepository @Inject constructor(
             }
             val accepted = bestParsed
             if (accepted != null && bestCoverage > 0f && !bestUrl.isNullOrBlank()) {
-                accepted.forEach { (k, v) -> if ((merged[k]?.size ?: 0) < v.size) merged[k] = v }
+                // O papel do painel derivado é PREENCHER LACUNAS, não competir
+                // por prioridade (correção do review do lote 6: com "mais
+                // programas vencem" o painel de 7 dias sobrescrevia canais já
+                // cobertos pelo feed de maior prioridade).
+                accepted.forEach { (k, v) -> if (merged[k] == null) merged[k] = v }
                 prefs.edit().putString(cacheKey, bestUrl).apply()
             }
         }
@@ -901,12 +1031,17 @@ class LiveTvRepository @Inject constructor(
         // nem o manual. O nome usado é o exibido (com renome, se houver).
         val effectiveName = name ?: c.name
         val fallbackLogo = if (logo == null && c.logo.isBlank()) ChannelLogos.urlFor(effectiveName) else null
-        if (name == null && group == null && number == null && logo == null && fallbackLogo == null) return c
+        // FIDAL 5 (lote v1.54.0): "Usar os logotipos de canais deste guia" —
+        // quando ligado, o logo do FEED XMLTV vence o da lista ("em vez dos
+        // fornecidos pela sua lista de reprodução"). Desligado, lista manda.
+        val doFeed = platformPrefs.liveEpgUseFeedLogos
+        val feedLogo = if (doFeed) feedLogos()[effectiveEpgId(c).lowercase()] else null
+        if (name == null && group == null && number == null && logo == null && fallbackLogo == null && feedLogo == null) return c
         return c.copy(
             name = name ?: c.name,
             group = group ?: c.group,
             number = number ?: c.number,
-            logo = logo ?: c.logo.ifBlank { fallbackLogo.orEmpty() },
+            logo = feedLogo ?: logo ?: c.logo.ifBlank { fallbackLogo.orEmpty() },
         )
     }
 
@@ -1021,7 +1156,33 @@ class LiveTvRepository @Inject constructor(
      */
     suspend fun refreshEpgIfStale() = lock.withLock {
         withContext(Dispatchers.IO) {
-            if (System.currentTimeMillis() - lastEpgAt < epgIntervalMs()) return@withContext
+            // FIDAL 7 (lote v1.54.0): modos da atualização automática —
+            // desligada/manual não atualizam sozinhas (só o botão "Atualizar
+            // agora", que passa force e não passa por aqui); "na
+            // inicialização" roda 1× por processo; "quando desatualizado"
+            // atualiza no intervalo OU quando o fim da programação conhecida
+            // chega a menos de 2 h de agora.
+            // Força o download quando o modo pede refresh MESMO com a
+            // assinatura igual (o gate interno do refreshEpg pela hora da
+            // última rodada pularia — "na inicialização" tem que baixar).
+            var forcarModo = false
+            when (epgRefreshModeFrom(platformPrefs.liveRefreshEpgMode)) {
+                EpgRefreshMode.OFF, EpgRefreshMode.MANUAL -> return@withContext
+                EpgRefreshMode.STARTUP -> {
+                    if (epgStartupRefreshDone) return@withContext
+                    epgStartupRefreshDone = true
+                    forcarModo = true
+                }
+                EpgRefreshMode.STALE -> {
+                    val fimConhecido = runCatching { epgDb.maxStop() }.getOrDefault(0L)
+                    val acabando = fimConhecido in 1..(System.currentTimeMillis() + 2 * 3_600_000L)
+                    if (acabando) {
+                        forcarModo = true
+                    } else if (System.currentTimeMillis() - lastEpgAt < epgIntervalMs()) return@withContext
+                }
+                EpgRefreshMode.INTERVAL -> {}
+            }
+            if (!forcarModo && System.currentTimeMillis() - lastEpgAt < epgIntervalMs()) return@withContext
             val sources = _state.value.sources.filter { it.enabled }
             if (sources.isEmpty()) return@withContext
             val all = sources.flatMap { readChannels(it.id)?.first.orEmpty() }
@@ -1030,7 +1191,7 @@ class LiveTvRepository @Inject constructor(
                 readChannels(s.id)?.second?.let { urls += it }
                 if (s.epgUrl.startsWith("http", true)) urls += s.epgUrl
             }
-            refreshEpg(all, urls.toList(), false)
+            refreshEpg(all, urls.toList(), forcarModo)
         }
     }
 
@@ -1093,6 +1254,7 @@ class LiveTvRepository @Inject constructor(
                 o.getString("id"), o.optString("name"), runCatching { LiveSourceType.valueOf(o.optString("type")) }.getOrDefault(LiveSourceType.M3U),
                 o.optString("url"), o.optString("server"), o.optString("user"), o.optString("pass"), o.optString("epg"), o.optBoolean("on", true),
                 o.optBoolean("file", false),
+                o.optString("ua"), o.optString("ref"), o.optInt("tune", 0), o.optInt("coff", 0),
             )
         }
     }.getOrDefault(emptyList())
@@ -1104,6 +1266,7 @@ class LiveTvRepository @Inject constructor(
                 JSONObject().put("id", it.id).put("name", it.name).put("type", it.type.name).put("url", it.url)
                     .put("server", it.server).put("user", it.user).put("pass", it.pass).put("epg", it.epgUrl).put("on", it.enabled)
                     .put("file", it.isFileUri)
+                    .put("ua", it.userAgent).put("ref", it.referer).put("tune", it.tuneTimeoutSecs).put("coff", it.catchupOffsetMin)
             )
         }
         prefs.edit().putString("sources", a.toString()).apply()

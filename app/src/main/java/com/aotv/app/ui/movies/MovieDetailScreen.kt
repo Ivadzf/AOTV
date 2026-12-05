@@ -1908,6 +1908,8 @@ fun MovieDetailScreen(
                     )
                 },
                 isDownloadable = { viewModel.isDownloadable(it) },
+                // A4 (v1.54.0): selo "Não toca neste aparelho" no cartão.
+                devicePlayable = { viewModel.isPlayable(it) },
                 // Lote 1 pós-v1.45.0 (v1.46.0 — Frente B, item 4): a folha
                 // foi aberta por "Baixar episódio" — o download sai da
                 // fonte TOCADA aqui. .mp4 segue o caminho antigo
@@ -1973,6 +1975,8 @@ fun MovieDetailScreen(
                     playStremio(s)
                 },
                 isDownloadable = { viewModel.isDownloadable(it) },
+                // A4 (v1.54.0): selo "Não toca neste aparelho" no cartão.
+                devicePlayable = { viewModel.isPlayable(it) },
                 onDownloadStremio = { s -> dl(s.url)?.invoke() },
                 kodiAddons = state.kodiVideoAddons,
                 onOpenKodiAddon = { addonId ->
@@ -2378,6 +2382,8 @@ private fun EpisodeServersSheet(
     ranked: List<com.aotv.app.data.remote.RankedSource> = emptyList(),
     diagnosis: String = "",
     lastPick: com.aotv.app.data.local.LastSourcePick? = null,
+    /** A4 (v1.54.0): selo "Não toca neste aparelho" no cartão da fonte. */
+    devicePlayable: (String) -> Boolean = { true },
     // Lote 3 item 4: com o blur ligado, o card fica translúcido (vidro fosco)
     // e o conteúdo da página atrás aparece desfocado; desligado, opaco como antes.
     blurred: Boolean = false,
@@ -2471,6 +2477,7 @@ private fun EpisodeServersSheet(
                 ranked = ranked,
                 diagnosis = diagnosis,
                 lastPick = lastPick,
+                devicePlayable = devicePlayable,
             )
             val cols = if (com.aotv.app.ui.common.isWideLayout()) 2 else 1
 
@@ -2615,6 +2622,9 @@ private class SourceListData(
     val fact: (com.aotv.app.data.remote.StremioStream) -> com.aotv.app.data.remote.SourceFacts,
     val playable: (ReleaseGroup) -> com.aotv.app.data.remote.StremioStream,
     val addonOf: (ReleaseGroup) -> String,
+    /** A4 (v1.54.0): o aparelho toca a fonte com este rótulo? Default true
+     *  (sem dado medido, nada é marcado). Alimenta o selo no cartão. */
+    val devicePlayable: (String) -> Boolean = { true },
     /** Score do ranking por URL (Lote 17): o mesmo do player. Vazio = sem ranking. */
     val rankedByUrl: Map<String, com.aotv.app.data.remote.RankedSource> = emptyMap(),
     /** Filtro de idioma acima da lista (Lote 17 item 5): "" | "dub" | "leg" | "original". */
@@ -2680,6 +2690,8 @@ private fun rememberSourceListData(
     diagnosis: String = "",
     /** Última fonte à mão neste título (Lote 17 item 6). */
     lastPick: com.aotv.app.data.local.LastSourcePick? = null,
+    /** A4 (v1.54.0): selo "Não toca neste aparelho" no cartão da fonte. */
+    devicePlayable: (String) -> Boolean = { true },
 ): SourceListData {
     var filter by rememberSaveable { mutableStateOf("all") }
     var showWrong by rememberSaveable { mutableStateOf(false) }
@@ -2753,6 +2765,7 @@ private fun rememberSourceListData(
         rankedByUrl = rankedByUrl,
         langFilter = langFilter, onLangFilterChange = { langFilter = it },
         diagnosis = diagnosis, lastPick = lastPick,
+        devicePlayable = devicePlayable,
     )
 }
 
@@ -2921,6 +2934,10 @@ private fun SourceCardRow(
             val note = when {
                 f.wrongTitle -> "Parece ser outro filme com nome parecido"
                 f.dead -> "Não respondeu no teste agora"
+                // A4 (v1.54.0): com o filtro "só o que toca" DESLIGADO, a fonte
+                // que falha no teste granular (perfil 4K/10-bit do decoder)
+                // volta à lista marcada — o usuário vê por que ela não vale.
+                !data.devicePlayable(f.label) -> "Não toca neste aparelho"
                 isLastPick -> "Última fonte neste título"
                 else -> null
             }
@@ -3126,15 +3143,17 @@ internal fun SourceList(
     diagnosis: String = "",
     /** Última fonte à mão neste título (Lote 17 item 6). */
     lastPick: com.aotv.app.data.local.LastSourcePick? = null,
+    /** A4 (v1.54.0): selo "Não toca neste aparelho" no cartão da fonte. */
+    devicePlayable: (String) -> Boolean = { true },
 ) {
     if (television) {
-        com.aotv.app.ui.tv.TvScaled { SourceList(streams, facts, mediaTitle, onPlay, onDownload, cols, debridTag, television = false, kodiAddons = kodiAddons, onOpenKodiAddon = onOpenKodiAddon, streamPrefs = streamPrefs, onReloadSources = onReloadSources, loading = loading, ranked = ranked, diagnosis = diagnosis, lastPick = lastPick) }
+        com.aotv.app.ui.tv.TvScaled { SourceList(streams, facts, mediaTitle, onPlay, onDownload, cols, debridTag, television = false, kodiAddons = kodiAddons, onOpenKodiAddon = onOpenKodiAddon, streamPrefs = streamPrefs, onReloadSources = onReloadSources, loading = loading, ranked = ranked, diagnosis = diagnosis, lastPick = lastPick, devicePlayable = devicePlayable) }
         return
     }
     val searchOn by streamPrefs.search.collectAsStateWithLifecycle()
     val pinned by streamPrefs.pinned.collectAsStateWithLifecycle()
     val cardPrefs = rememberStreamCardPrefs(streamPrefs)
-    val data = rememberSourceListData(streams, facts, pinned, loading = loading, onReloadSources = onReloadSources, ranked = ranked, diagnosis = diagnosis, lastPick = lastPick)
+    val data = rememberSourceListData(streams, facts, pinned, loading = loading, onReloadSources = onReloadSources, ranked = ranked, diagnosis = diagnosis, lastPick = lastPick, devicePlayable = devicePlayable)
     // Sem fonte nenhuma e sem busca em curso: diagnóstico honesto + Tentar
     // novamente + QR com o diagnóstico (Lote 17 item 7). Antes, a tela ficava
     // vazia em silêncio — sem dizer por que nem o que fazer.

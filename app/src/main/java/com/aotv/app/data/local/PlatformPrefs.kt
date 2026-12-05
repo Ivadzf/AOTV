@@ -229,6 +229,16 @@ internal val SCOPED_KEYS = listOf(
     "live_refresh_lists_hours", "live_refresh_epg_hours",
     "live_show_logos", "live_show_names", "live_show_numbers", "live_clean_group_names",
     "live_backup_channel", "live_in_continue", "live_remember_audio", "live_catchup_hls",
+    // OwnTV 9/10 (lote v1.54.0): timeshift local e prévia na lista, por perfil.
+    "live_timeshift_min", "live_list_preview",
+    // FIDAL 5/6/7/8 (lote v1.54.0): prioridade/logos do guia, modo de
+    // atualização do EPG, memória de navegação por seção e dispensas de
+    // sugestão de Assign EPG — tudo por perfil.
+    "live_refresh_epg_mode", "live_epg_use_feed_logos", "live_epg_suggest_dismissed",
+    "browsing_last_category",
+    "browse_last_guide_cat", "browse_last_guide_chan",
+    "browse_last_ondemand_movies_cat", "browse_last_ondemand_series_cat",
+    "browse_last_ondemand_movies_idx", "browse_last_ondemand_series_idx",
     "live_audio_v1", "live_group_favorites_v1",
     // Lote 12 (v1.22.0) — Live TV parte 2 (Frente 1): Multiview, gerenciar
     // canais (ocultar, ordem, renomear, grupo, número), Assign EPG + time
@@ -833,6 +843,74 @@ class PlatformPrefs @Inject constructor(
         get() = _liveRefreshEpgHours.value
         set(value) { val v = value.coerceIn(1, 168); prefs.edit().putInt(sk("live_refresh_epg_hours"), v).apply(); _liveRefreshEpgHours.value = v }
 
+    // FIDAL 7 (lote v1.54.0): modo da atualização automática do guia —
+    // 0 intervalo (padrão), 1 desligada, 2 na inicialização, 3 quando
+    // desatualizado, 4 manual. As horas continuam valendo p/ 0 e 3.
+    private val _liveRefreshEpgMode = MutableStateFlow(prefs.getInt(sk("live_refresh_epg_mode"), 0))
+    val liveRefreshEpgModeFlow: StateFlow<Int> = _liveRefreshEpgMode.asStateFlow()
+    var liveRefreshEpgMode: Int
+        get() = _liveRefreshEpgMode.value
+        set(value) { val v = value.coerceIn(0, 4); prefs.edit().putInt(sk("live_refresh_epg_mode"), v).apply(); _liveRefreshEpgMode.value = v }
+
+    // FIDAL 5 (lote v1.54.0): "Usar os logotipos de canais deste guia" —
+    // quando ligado, o `<icon>` do `<channel>` do feed XMLTV vence o logo
+    // da lista. Desligado (padrão), a lista continua mandando.
+    private val _liveEpgUseFeedLogos = MutableStateFlow(prefs.getBoolean(sk("live_epg_use_feed_logos"), false))
+    val liveEpgUseFeedLogosFlow: StateFlow<Boolean> = _liveEpgUseFeedLogos.asStateFlow()
+    var liveEpgUseFeedLogos: Boolean
+        get() = _liveEpgUseFeedLogos.value
+        set(value) { prefs.edit().putBoolean(sk("live_epg_use_feed_logos"), value).apply(); _liveEpgUseFeedLogos.value = value }
+
+    // FIDAL 5 (lote v1.54.0): ordem de PRIORIDADE das fontes do guia
+    // (subir/descer). GLOBAL de propósito: os feeds vêm das fontes ao vivo
+    // (que são globais) — a ordem acompanha elas, não o perfil.
+    var liveEpgFeedOrder: List<String>
+        get() = runCatching {
+            val a = org.json.JSONArray(prefs.getString("live_epg_feed_order_v1", "[]") ?: "[]")
+            (0 until a.length()).map { a.getString(it) }
+        }.getOrDefault(emptyList())
+        set(value) {
+            val a = org.json.JSONArray()
+            value.forEach { a.put(it) }
+            prefs.edit().putString("live_epg_feed_order_v1", a.toString()).apply()
+        }
+
+    /** Sugestões de Assign EPG dispensadas ("canal|guia"), por perfil (FIDAL 5). */
+    var liveEpgSuggestDismissed: Set<String>
+        get() = runCatching {
+            val a = org.json.JSONArray(prefs.getString(sk("live_epg_suggest_dismissed"), "[]") ?: "[]")
+            (0 until a.length()).map { a.getString(it) }.toSet()
+        }.getOrDefault(emptySet())
+        set(value) {
+            val a = org.json.JSONArray()
+            value.sorted().forEach { a.put(it) }
+            prefs.edit().putString(sk("live_epg_suggest_dismissed"), a.toString()).apply()
+        }
+
+    /** Toggle "Lembrar última categoria" (FIDAL 8; padrão ligado, como no OwnTV). */
+    var browsingLastCategory: Boolean
+        get() = prefs.getBoolean(sk("browsing_last_category"), true)
+        set(value) { prefs.edit().putBoolean(sk("browsing_last_category"), value).apply() }
+
+    // ── Memória de navegação por seção (FIDAL 8, lote v1.54.0) ──
+    // Chaves simples (sem JSON — org.json não existe nos testes e o volume é
+    // pequeno). Sem StateFlow: são lidas UMA vez na abertura da seção e
+    // escritas ao sair/trocar — não há observador.
+    var browseLastGuideCat: String
+        get() = prefs.getString(sk("browse_last_guide_cat"), "") ?: ""
+        set(value) { prefs.edit().putString(sk("browse_last_guide_cat"), value).apply() }
+    var browseLastGuideChan: String
+        get() = prefs.getString(sk("browse_last_guide_chan"), "") ?: ""
+        set(value) { prefs.edit().putString(sk("browse_last_guide_chan"), value).apply() }
+    fun browseLastOnDemandCat(tab: String): String =
+        prefs.getString(sk("browse_last_ondemand_${tab}_cat"), "") ?: ""
+    fun setBrowseLastOnDemandCat(tab: String, value: String) =
+        prefs.edit().putString(sk("browse_last_ondemand_${tab}_cat"), value).apply()
+    fun browseLastOnDemandIdx(tab: String): Int =
+        prefs.getInt(sk("browse_last_ondemand_${tab}_idx"), 0)
+    fun setBrowseLastOnDemandIdx(tab: String, value: Int) =
+        prefs.edit().putInt(sk("browse_last_ondemand_${tab}_idx"), value.coerceAtLeast(0)).apply()
+
     private val _liveShowLogos = MutableStateFlow(prefs.getBoolean(sk("live_show_logos"), true))
     /** Logo do canal visível nas fileiras da aba Ao vivo. */
     val liveShowLogosFlow: StateFlow<Boolean> = _liveShowLogos.asStateFlow()
@@ -860,6 +938,28 @@ class PlatformPrefs @Inject constructor(
     var liveCleanGroupNames: Boolean
         get() = _liveCleanGroupNames.value
         set(value) { prefs.edit().putBoolean(sk("live_clean_group_names"), value).apply(); _liveCleanGroupNames.value = value }
+
+    private val _liveTimeshiftMin = MutableStateFlow(prefs.getInt(sk("live_timeshift_min"), 0))
+    /**
+     * OwnTV 9 (lote v1.54.0) — TIMESIFT LOCAL p/ canais SEM catch-up: quantos
+     * minutos do stream ficam salvos no aparelho enquanto você assiste
+     * (0 = desligado, padrão — o stream é baixado 2× enquanto grava).
+     */
+    val liveTimeshiftMinFlow: StateFlow<Int> = _liveTimeshiftMin.asStateFlow()
+    var liveTimeshiftMin: Int
+        get() = _liveTimeshiftMin.value
+        set(value) { prefs.edit().putInt(sk("live_timeshift_min"), value.coerceIn(0, 60)).apply(); _liveTimeshiftMin.value = value.coerceIn(0, 60) }
+
+    private val _liveListPreview = MutableStateFlow(prefs.getBoolean(sk("live_list_preview"), false))
+    /**
+     * OwnTV 10 (lote v1.54.0) — PRÉVIA AO VIVO NA LISTA: o canal em foco
+     * (TV) ou com toque longo (celular) toca mudo num painel pequeno.
+     * Desligada por padrão (consome dados como um canal tocando).
+     */
+    val liveListPreviewFlow: StateFlow<Boolean> = _liveListPreview.asStateFlow()
+    var liveListPreview: Boolean
+        get() = _liveListPreview.value
+        set(value) { prefs.edit().putBoolean(sk("live_list_preview"), value).apply(); _liveListPreview.value = value }
 
     private val _liveBackupChannel = MutableStateFlow(prefs.getBoolean(sk("live_backup_channel"), true))
     /** Canal reserva ligado: se o canal falhar, tenta outro com o mesmo nome de outra fonte (1 vez). */
@@ -2662,12 +2762,40 @@ class PlatformPrefs @Inject constructor(
     var usenetPass: String
         get() = secGetGlobal("usenet_pass")
         set(value) { secPutGlobal("usenet_pass", value.trim()) }
+    // U2 (JOTV 1.0.31 item 6, lote v1.54.0): PROVEDOR DE RESERVA — artigo que
+    // faltou, veio com CRC errado ou truncado no provedor principal é pedido
+    // a este segundo provedor antes de a fonte falhar. Opcional (em branco =
+    // sem reserva, comportamento de antes). Mesmo tratamento do principal:
+    // usuário/senha cifrados no cofre (SECRET_GLOBAL_KEYS do AotvBackup),
+    // host/porta/SSL globais.
+    var usenetBackupHost: String
+        get() = prefs.getString("usenet_host_backup", "")?.trim().orEmpty()
+        set(value) { prefs.edit().putString("usenet_host_backup", value.trim()).apply() }
+    var usenetBackupPort: Int
+        get() = prefs.getInt("usenet_port_backup", 563)
+        set(value) { prefs.edit().putInt("usenet_port_backup", value.coerceIn(1, 65535)).apply() }
+    var usenetBackupSsl: Boolean
+        get() = prefs.getBoolean("usenet_ssl_backup", true)
+        set(value) { prefs.edit().putBoolean("usenet_ssl_backup", value).apply() }
+    var usenetBackupUser: String
+        get() = secGetGlobal("usenet_user_backup")
+        set(value) { secPutGlobal("usenet_user_backup", value.trim()) }
+    var usenetBackupPass: String
+        get() = secGetGlobal("usenet_pass_backup")
+        set(value) { secPutGlobal("usenet_pass_backup", value.trim()) }
     var newznabBase: String
         get() = prefs.getString("newznab_base", "")?.trim().orEmpty()
         set(value) { prefs.edit().putString("newznab_base", value.trim().trimEnd('/')).apply() }
     var newznabApiKey: String
         get() = secGetGlobal("newznab_apikey")
         set(value) { secPutGlobal("newznab_apikey", value.trim()) }
+    // U1 (JOTV 1.0.31, lote v1.54.0): VÁRIOS indexadores Newznab — a lista
+    // serializada (uma linha por indexador; campos URL-encodados separados
+    // por |) vai no COFRE, com a mesma proteção da chave singular antiga.
+    // Sintaxe/ migração em [UsenetIndexers.load]/[UsenetIndexers.save].
+    var usenetIndexersJson: String
+        get() = secGetGlobal("usenet_indexers_v1")
+        set(value) { secPutGlobal("usenet_indexers_v1", value) }
     /** User agent do cliente NNTP/Newznab — editável, como o JOTV 1.0.28 pede. */
     var usenetUserAgent: String
         get() = prefs.getString("usenet_ua", "")?.trim().takeUnless { it.isNullOrBlank() }
@@ -4597,6 +4725,8 @@ class PlatformPrefs @Inject constructor(
         _liveGuideHoursBack.value = prefs.getInt(sk("live_guide_hours_back"), 1).coerceIn(0, 24)
         _liveRefreshListsHours.value = prefs.getInt(sk("live_refresh_lists_hours"), 24).coerceIn(1, 168)
         _liveRefreshEpgHours.value = prefs.getInt(sk("live_refresh_epg_hours"), 12).coerceIn(1, 168)
+        _liveRefreshEpgMode.value = prefs.getInt(sk("live_refresh_epg_mode"), 0).coerceIn(0, 4)
+        _liveEpgUseFeedLogos.value = prefs.getBoolean(sk("live_epg_use_feed_logos"), false)
         _liveShowLogos.value = prefs.getBoolean(sk("live_show_logos"), true)
         _liveShowNames.value = prefs.getBoolean(sk("live_show_names"), true)
         _liveShowNumbers.value = prefs.getBoolean(sk("live_show_numbers"), false)
@@ -4605,6 +4735,9 @@ class PlatformPrefs @Inject constructor(
         _liveInContinue.value = prefs.getBoolean(sk("live_in_continue"), true)
         _liveRememberAudio.value = prefs.getBoolean(sk("live_remember_audio"), true)
         _liveCatchupHls.value = prefs.getBoolean(sk("live_catchup_hls"), false)
+        // OwnTV 9/10 (lote v1.54.0): timeshift local (0 = desligado, 0-60) e prévia.
+        _liveTimeshiftMin.value = prefs.getInt(sk("live_timeshift_min"), 0).coerceIn(0, 60)
+        _liveListPreview.value = prefs.getBoolean(sk("live_list_preview"), false)
         // Lote 9 — Hub da Live TV (v1.19.0): grupos favoritos, por perfil.
         _liveGroupFavorites.value = readStringList("live_group_favorites_v1")
         // Lote 11 (v1.21.0): grupos trancados com o PIN dos pais, por perfil.

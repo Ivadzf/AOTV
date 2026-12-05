@@ -286,6 +286,8 @@ private fun TvDetailScreenBody(
                                     // v1.9.0 (Lote 1) — botão Recarregar na TV: igual ao do celular.
                                     onReloadSources = { viewModel.reloadMovieSources() },
                                     loading = state.stremioLoading,
+                                    // A4 (v1.54.0): selo "Não toca neste aparelho".
+                                    devicePlayable = { viewModel.isPlayable(it) },
                                 )
                             }
                             when {
@@ -405,6 +407,8 @@ private fun TvDetailScreenBody(
                     // v1.9.0 (Lote 1) — botão Recarregar no painel de fontes do episódio na TV.
                     onReloadSources = { viewModel.reloadEpisodeSources() },
                     loading = state.episodeStremioLoading,
+                    // A4 (v1.54.0): selo "Não toca neste aparelho".
+                    devicePlayable = { viewModel.isPlayable(it) },
                 )
                 when {
                     state.episodeStremioLoading -> TvSpinner("Buscando fontes")

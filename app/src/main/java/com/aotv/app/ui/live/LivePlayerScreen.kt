@@ -78,6 +78,13 @@ import com.aotv.app.ui.movies.RecordProgramDialog
 import com.aotv.app.ui.movies.buildColorEffects
 import com.aotv.app.ui.theme.*
 import kotlinx.coroutines.delay
+import androidx.media3.exoplayer.source.ConcatenatingMediaSource
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.datasource.FileDataSource
+import android.net.Uri
+import java.io.File
+import com.aotv.app.data.live.LiveTimeshiftRecorder
+import com.aotv.app.data.live.TimeshiftRing
 
 /**
  * Frente 4 pós-teste (item 2.2, v1.52.0): destaque de foco do D-pad nos botões do
@@ -125,8 +132,12 @@ fun LivePlayerScreen(
     val st by viewModel.state.collectAsStateWithLifecycle()
     var currentId by remember { mutableStateOf(channelId) }
     val channel = st.channels.firstOrNull { it.id == currentId }
+    // OwnTV 3 (lote v1.54.0): a fonte do canal carrega os AJUSTES POR FONTE
+    // (User-Agent/Referer/Desistir após/correção do catch-up).
+    val source = st.sources.firstOrNull { it.id == channel?.sourceId }
     // O listener do player é criado uma vez: lê o canal por aqui, sempre atual.
     val latestChannelState = rememberUpdatedState(channel)
+    val latestSourceState = rememberUpdatedState(source)
     // A lista lateral segue o mesmo grupo do canal aberto (favoritos entram juntos).
     val siblings = remember(st.channels, channel?.group) { st.channels.filter { it.group == channel?.group }.ifEmpty { st.channels } }
     var overlay by remember { mutableStateOf(true) }
@@ -134,6 +145,8 @@ fun LivePlayerScreen(
     // v1.45.0 (item 3): guia EPG do canal sob o preview.
     var showEpg by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
+    // OwnTV 4 (lote v1.54.0): a fonte já deu o 1º quadro nesta tentativa?
+    var tuneReady by remember { mutableStateOf(false) }
     var buffering by remember { mutableStateOf(true) }
     var retries by remember { mutableIntStateOf(0) }
     // Lote v1.47.2 item 4: alternativa de stream do addon em uso (0 = URL principal;
@@ -166,6 +179,53 @@ fun LivePlayerScreen(
     var showCatchupUnavailable by remember { mutableStateOf(false) }
     var forceLive by remember { mutableStateOf(false) }
     val inCatchup = isCatchup && !forceLive
+
+    // OwnTV 9 (lote v1.54.0): TIMESIFT LOCAL — canais SEM catch-up do provedor
+    // são salvos neste aparelho enquanto o usuário assiste, e os botões
+    // "−1 min"/"−5 min" tocam os pedaços gravados (ver LiveTimeshift).
+    // Desligado por padrão (pref 0): enquanto grava, o stream é baixado 2×.
+    val tsMin by recordPrefs.liveTimeshiftMinFlow.collectAsStateWithLifecycle()
+    val semCatchup = (channel?.catchupDays ?: 0) == 0
+    var tsChunks by remember { mutableStateOf<List<TimeshiftRing.Chunk>>(emptyList()) }
+    var tsMode by remember { mutableStateOf(false) }
+    var tsAtrasoMin by remember { mutableIntStateOf(0) }
+    // Teto de bytes do anel: ~45 MB por minuto de canal (≈6 Mbps médio).
+    // Recriado quando a pref muda — o anel novo começa vazio.
+    val tsRing = remember(tsMin) { TimeshiftRing(if (tsMin > 0) tsMin * 45L * 1_000_000L else 1_000_000L) }
+    val tsRecorder = remember(tsMin) {
+        LiveTimeshiftRecorder(
+            com.aotv.app.data.remote.AppDns.mediaClient,
+            File(context.filesDir, "live_timeshift"),
+            tsRing,
+        )
+    }
+    // Ciclo de vida do gravador: liga com o canal (sem catch-up, pref ligada,
+    // stream http) e desliga/apaga ao sair ou trocar de canal — o dispose
+    // limpa o anel e apaga a pasta, então a troca de canal recomeça do zero.
+    LaunchedEffect(channel?.id, tsMin, inCatchup) {
+        val c = channel ?: return@LaunchedEffect
+        if (inCatchup || tsMin <= 0 || c.catchupDays != 0 || !c.url.startsWith("http")) {
+            tsRecorder.stop()
+            return@LaunchedEffect
+        }
+        try {
+            // Mesmos headers do play(): UA/Referer da FONTE entram quando o
+            // canal não trouxe os próprios (fonte que exige UA próprio daria
+            // 403 no gravador e nenhum pedaço entraria no anel).
+            val srcTs = latestSourceState.value
+            val tsHeaders = com.aotv.app.data.live.LiveSourceTuning.headersFor(
+                c.headers, srcTs?.userAgent ?: "", srcTs?.referer ?: "",
+            )
+            tsRecorder.start(c.url, tsHeaders)
+            while (true) {
+                tsChunks = tsRecorder.ring.chunks
+                delay(2_000)
+            }
+        } finally {
+            tsRecorder.dispose()
+            tsChunks = emptyList()
+        }
+    }
     var positionMs by remember { mutableLongStateOf(0L) }
     // Lote 16 (v1.26.0): filtro de cor na TV ao vivo — o MESMO
     // ColorFilterState/buildColorEffects do player de filmes, com as
@@ -331,17 +391,29 @@ fun LivePlayerScreen(
 
     // Lido dentro do listener (criado 1x): ENDED só é erro na live, não no catch-up.
     val latestInCatchup by rememberUpdatedState(inCatchup)
+    // OwnTV 9 (lote v1.54.0): lido no listener — ENDED em MODO TIMESHIFT é
+    // o fim do buffer gravado (ConcatenatingMediaSource fixa), não morte da
+    // fonte: volta ao vivo em vez de disparar o failover. A ação é o
+    // `play()` do canal — declarado MAIS ABAIXO, então chega por aqui por
+    // este holder (preenchido logo depois da declaração do play()).
+    val latestTsMode by rememberUpdatedState(tsMode)
+    var voltarAoVivoAcao: (() -> Unit)? by remember { mutableStateOf(null) }
     DisposableEffect(player) {
         val l = object : Player.Listener {
             override fun onPlaybackStateChanged(state: Int) {
                 buffering = state == Player.STATE_BUFFERING
-                if (state == Player.STATE_READY) { failed = false; retries = 0; applySavedAudioIfNeeded() }
+                if (state == Player.STATE_READY) { failed = false; retries = 0; tuneReady = true; applySavedAudioIfNeeded() }
                 // Lote v1.47.2 item 3: ENDED na live não é fim de verdade — a
                 // fonte cortou a vazão e o buffer esvaziou (o teste mostrou a
                 // imagem voltando sozinha em ~1 min). Trata como erro p/ entrar
                 // na retomada em vez de preto sem explicação. No catch-up,
                 // ENDED é o fim real do programa.
-                if (state == Player.STATE_ENDED && !latestInCatchup) {
+                if (state == Player.STATE_ENDED && latestTsMode) {
+                    // OwnTV 9 (lote v1.54.0): os pedaços gravados acabaram — volta
+                    // ao vivo em vez de falhar (o failover trocaria de fonte/canal
+                    // por um "erro" que é só o fim do buffer do timeshift).
+                    voltarAoVivoAcao?.invoke()
+                } else if (state == Player.STATE_ENDED && !latestInCatchup) {
                     failed = true
                     failDetail = "A transmissão terminou na fonte (queda de vazão do stream ao vivo)"
                 }
@@ -356,8 +428,28 @@ fun LivePlayerScreen(
         onDispose { player.removeListener(l) }
     }
 
+    // OwnTV 4 (lote v1.54.0): "Desistir após, POR FONTE" — se o 1º quadro
+    // não chegar no prazo configurado na fonte, falha com motivo claro
+    // (o retry tenta o stream alternativo/canal reserva). 0 = usa o
+    // padrão do app (sem prazo próprio). A chave reinicia o relógio a
+    // cada tentativa (troca de canal, alternativa ou reserva).
+    LaunchedEffect(currentId, altTried, backupId) {
+        val src = latestSourceState.value
+        val prazo = com.aotv.app.data.live.LiveSourceTuning.tuneTimeoutMs(src?.tuneTimeoutSecs ?: 0)
+        if (prazo != null) {
+            delay(prazo)
+            if (!tuneReady && !failed && !latestInCatchup) {
+                failed = true
+                failDetail = "Desistiu após ${src?.tuneTimeoutSecs ?: 0}s: a fonte não deu o primeiro quadro no prazo (ajuste \"Desistir após\" desta fonte)"
+            }
+        }
+    }
+
     fun play(c: LiveChannel) {
         failed = false
+        // OwnTV 9 (lote v1.54.0): qualquer reprodução nova volta ao AO VIVO (sai do timeshift).
+        tsMode = false
+        tuneReady = false
         failDetail = null
         buffering = true
         audioAppliedFor = null
@@ -365,10 +457,20 @@ fun LivePlayerScreen(
         // o próximo stream que o addon trouxe, com os cabeçalhos dele (os da
         // lista + proxyHeaders do addon).
         val liveUrl = if (altTried in 1..c.altUrls.size) c.altUrls[altTried - 1] else c.url
-        val liveHeaders = if (altTried in 1..c.altUrls.size) c.altHeaders.getOrNull(altTried - 1) ?: c.headers else c.headers
+        var liveHeaders = if (altTried in 1..c.altUrls.size) c.altHeaders.getOrNull(altTried - 1) ?: c.headers else c.headers
+        // OwnTV 3 (lote v1.54.0): UA/Referer da FONTE entram só quando o canal
+        // não trouxe os próprios — o header da lista sempre vence.
+        val src = st.sources.firstOrNull { it.id == c.sourceId }
+        liveHeaders = com.aotv.app.data.live.LiveSourceTuning.headersFor(
+            liveHeaders, src?.userAgent ?: "", src?.referer ?: "",
+        )
         // Catch-up: resolve a URL da gravação; sem ela, toca o ao vivo e avisa.
+        // OwnTV 3: correção do relógio por fonte — início e fim deslocam juntos.
         val targetUrl = if (inCatchup) {
-            val resolved = viewModel.getCatchupUrl(c, catchupStart, catchupStop)
+            val (cs, ce) = com.aotv.app.data.live.LiveSourceTuning.catchupShifted(
+                catchupStart, catchupStop, src?.catchupOffsetMin ?: 0,
+            )
+            val resolved = viewModel.getCatchupUrl(c, cs, ce)
             if (resolved == null) {
                 showCatchupUnavailable = true
                 liveUrl
@@ -398,6 +500,35 @@ fun LivePlayerScreen(
         val (currentProgram, _) = viewModel.nowNext(c.id, System.currentTimeMillis())
         viewModel.recordLiveContinue(c, currentProgram)
         viewModel.watched(c.id)
+    }
+
+    // OwnTV 9 (lote v1.54.0): a ação de "voltar ao vivo" do listener — o
+    // play() zera tsMode, então voltar é reproduzir o canal de novo.
+    voltarAoVivoAcao = { channel?.let { play(it) } }
+
+    // OwnTV 9 (lote v1.54.0): voltar N minutos no timeshift — monta a
+    // sequência de pedaços LOCAIS a partir do instante alvo (TsExtractor
+    // pela extensão .ts, mesmo pressuposto do RecordingService: segmentos
+    // com o mesmo codec, sem remux) e toca a partir dali.
+    fun voltarTimeshift(mins: Int) {
+        if (!tsRecorder.running || tsMin <= 0) return
+        val alvo = System.currentTimeMillis() - mins * 60_000L
+        val idx = tsRecorder.ring.indexFor(alvo)
+        if (idx < 0) return
+        // Anel VIVO (não o snapshot `tsChunks`, que fica até 2 s defasado —
+        // um aparo nesse intervalo incluiria um arquivo já apagado do disco).
+        val pedacos = tsRecorder.ring.chunks.drop(idx)
+        if (pedacos.isEmpty()) return
+        val fontes = pedacos.map { ch ->
+            ProgressiveMediaSource.Factory(FileDataSource.Factory()).createMediaSource(
+                MediaItem.Builder().setUri(Uri.fromFile(ch.file)).setMimeType("video/mp2t").build(),
+            )
+        }
+        player.setMediaSource(ConcatenatingMediaSource(*fontes.toTypedArray()))
+        player.prepare()
+        player.playWhenReady = true
+        tsMode = true
+        tsAtrasoMin = ((System.currentTimeMillis() - pedacos.first().startMs) / 60_000L).toInt().coerceAtLeast(1)
     }
 
     // ── Lote 12 — Frente 2: gravar o programa atual ─────────────────────
@@ -670,7 +801,7 @@ fun LivePlayerScreen(
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
-                                if (inCatchup) "CATCH-UP" else "AO VIVO", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold,
+                                if (inCatchup) "CATCH-UP" else if (tsMode) "TIMESHIFT · atraso ~${tsAtrasoMin}min" else "AO VIVO", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold,
                                 modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(AccentSecondary).padding(horizontal = 7.dp, vertical = 2.dp),
                             )
                             Text(n?.title ?: "Sem guia para este canal", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -686,6 +817,27 @@ fun LivePlayerScreen(
                             onSeek = { player.seekTo(it) },
                             onBackToLive = { forceLive = true; channel?.let { play(it) } },
                         )
+                        // OwnTV 9 (lote v1.54.0): controles do timeshift local — só
+                        // fora do catch-up, em canal sem catch-up, com a pref ligada
+                        // e com pedaços já gravados (senão nem aparecem).
+                        if (!inCatchup && semCatchup && tsMin > 0 && tsChunks.isNotEmpty()) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                if (tsMode) {
+                                    TextButton(onClick = { channel?.let { play(it) } }, modifier = Modifier.liveControlFocus { overlayNav = it }) {
+                                        Text("Voltar ao vivo", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                                TextButton(onClick = { voltarTimeshift(1) }, modifier = Modifier.liveControlFocus { overlayNav = it }) {
+                                    Text("−1 min", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                }
+                                TextButton(onClick = { voltarTimeshift(5) }, modifier = Modifier.liveControlFocus { overlayNav = it }) {
+                                    Text("−5 min", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
                     }
                     IconButton(onClick = { step(-1) }, modifier = Modifier.size(48.dp).liveControlFocus { overlayNav = it }) { Icon(Icons.Default.KeyboardArrowUp, "Canal anterior", tint = Color.White) }
                     IconButton(onClick = { step(1) }, modifier = Modifier.size(48.dp).liveControlFocus { overlayNav = it }) { Icon(Icons.Default.KeyboardArrowDown, "Próximo canal", tint = Color.White) }
