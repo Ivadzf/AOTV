@@ -145,3 +145,93 @@ class DebridApisTest {
         assertEquals(0L, isoMs(""))
     }
 }
+
+/**
+ * CinemaOS 6 (lote v1.54.0) — nuvem do debrid: a conta vira biblioteca
+ * tocável (Premiumize folder/list e TorBox mylist/requestdl, via rede falsa).
+ */
+class DebridCloudApiTest {
+    private fun api(http: DebridHttp) = Pair(PremiumizeApi(http), TorBoxApi(http))
+
+    @Test
+    fun `premiumize lista a raiz com pastas e arquivos com link`() {
+        val (pm, _) = api(FakeHttp(mutableListOf(
+            "folder/list" to { res(
+                """{"status":"success","content":[
+                    {"id":"f1","name":"Filmes","type":"folder","size":0},
+                    {"id":"a9","name":"Filme.2024.mkv","type":"file","size":7340032000,"link":"https://pm.example/dl/a9"}]}"""
+            ) },
+        )))
+        val files = pm.cloudFolder("chave", "")
+        assertEquals(2, files.size)
+        val pasta = files[0]
+        assertTrue(pasta.isFolder)
+        assertEquals("Filmes", pasta.name)
+        assertEquals("pm:f1", pasta.key)
+        assertTrue(pasta.link.isBlank())
+        val arq = files[1]
+        assertTrue(!arq.isFolder)
+        assertEquals("https://pm.example/dl/a9", arq.link)
+        assertEquals(7340032000L, arq.sizeBytes)
+    }
+
+    @Test
+    fun `premiumize com erro não inventa lista`() {
+        val (pm, _) = api(FakeHttp(mutableListOf(
+            "folder/list" to { res("""{"status":"error","message":"auth"}""", 401) },
+        )))
+        assertTrue(pm.cloudFolder("chave", "").isEmpty())
+    }
+
+    @Test
+    fun `torbox lista só torrent pronto, arquivo único direto e pasta quando vários`() {
+        val (_, tb) = api(FakeHttp(mutableListOf(
+            "torrents/mylist" to { res(
+                """{"success":true,"data":[
+                    {"id":77,"name":"Filme.2024","size":7340032000,"download_state":"completed",
+                     "files":[{"id":3,"name":"Filme.2024.mkv","size":7340032000}]},
+                    {"id":78,"name":"Pack.2024","size":2000,"download_state":"completed",
+                     "files":[{"id":1,"name":"a.mkv","size":1000},{"id":2,"name":"b.mkv","size":1000}]},
+                    {"id":79,"name":"Baixando.ainda","size":5,"download_state":"downloading",
+                     "files":[{"id":1,"name":"x.mkv","size":5}]}]}"""
+            ) },
+        )))
+        val files = tb.cloudList("tok")
+        assertEquals(2, files.size)
+        // Torrent com 1 arquivo de vídeo: entrada DIRETA (sem pasta no meio).
+        val arq = files[0]
+        assertTrue(!arq.isFolder)
+        assertEquals("tbf:77:3", arq.key)
+        assertEquals("77", arq.torrentId)
+        assertEquals("3", arq.fileId)
+        assertEquals("Filme.2024.mkv", arq.name)
+        // Pack com 2: vira pasta navegável.
+        val pasta = files[1]
+        assertTrue(pasta.isFolder)
+        assertEquals("tb:78", pasta.key)
+        // Torrent baixando não entra — arquivo pela metade engana.
+        assertTrue(files.none { it.name == "Baixando.ainda" })
+    }
+
+    @Test
+    fun `torbox abre a pasta e devolve os arquivos dela`() {
+        val (_, tb) = api(FakeHttp(mutableListOf(
+            "mylist?id=78" to { res(
+                """{"success":true,"data":{"id":78,"name":"Pack.2024","download_state":"completed",
+                    "files":[{"id":1,"name":"a.mkv","size":1000},{"id":2,"name":"b.mkv","size":1000}]}}"""
+            ) },
+        )))
+        val files = tb.cloudTorrent("tok", "78")
+        assertEquals(2, files.size)
+        assertEquals("tbf:78:1", files[0].key)
+        assertEquals(1000L, files[0].sizeBytes)
+    }
+
+    @Test
+    fun `torbox pede o link do arquivo na hora de tocar`() {
+        val (_, tb) = api(FakeHttp(mutableListOf(
+            "requestdl" to { res("""{"success":true,"data":"https://dl.torbox.example/f/3"}""") },
+        )))
+        assertEquals("https://dl.torbox.example/f/3", tb.cloudLink("tok", "77", "3"))
+    }
+}

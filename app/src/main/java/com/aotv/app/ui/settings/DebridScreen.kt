@@ -9,12 +9,17 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.QrCode2
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.*
@@ -34,14 +39,27 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.aotv.app.data.debrid.CloudFile
+import com.aotv.app.data.debrid.CloudKeys
 import com.aotv.app.data.debrid.DebridAccount
+import com.aotv.app.data.debrid.DebridNameTemplate
 import com.aotv.app.data.debrid.DebridProvider
 import com.aotv.app.ui.common.topInsetsPadding
 import com.aotv.app.ui.theme.*
 
-/** Debrid. Conecta Real-Debrid, TorBox, Premiumize ou AllDebrid para os torrents tocarem por link direto. */
+/**
+ * Debrid. Conecta Real-Debrid, TorBox, Premiumize ou AllDebrid para os torrents
+ * tocarem por link direto.
+ *
+ * [onPlay] (CinemaOS 6, lote v1.54.0): tocar um arquivo da NUVEM da conta — o
+ * MoviesNavigation plumba com o player de VOD.
+ */
 @Composable
-fun DebridScreen(onBack: () -> Unit, viewModel: DebridViewModel = hiltViewModel()) {
+fun DebridScreen(
+    onBack: () -> Unit,
+    onPlay: (url: String, title: String) -> Unit = { _, _ -> },
+    viewModel: DebridViewModel = hiltViewModel(),
+) {
     val st by viewModel.ui.collectAsStateWithLifecycle()
     val pad = com.aotv.app.ui.common.pagePadding()
     val context = LocalContext.current
@@ -137,6 +155,125 @@ fun DebridScreen(onBack: () -> Unit, viewModel: DebridViewModel = hiltViewModel(
                             )
                         }
                     }
+                    // ── Nuvem do debrid (CinemaOS 6, lote v1.54.0) ──────────
+                    // A conta vira biblioteca: pastas e arquivos que o serviço
+                    // já tem, tocáveis ali mesmo. Honesto com o porte: só
+                    // TorBox e Premiumize têm nuvem listável aqui; RD/AD
+                    // recebem a recusa explicada (nunca uma lista vazia).
+                    if (st.active != null) {
+                        item { com.aotv.app.ui.common.SettingsSection("Nuvem") }
+                        if (!st.cloudSupported) {
+                            item {
+                                Column(
+                                    Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(BackgroundCard2).padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Icon(Icons.Default.Cloud, null, tint = TextTertiary, modifier = Modifier.size(20.dp))
+                                        Text("Nuvem da conta", color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                    Text(
+                                        "A nuvem do debrid hoje lista só TorBox e Premiumize — o porte do CinemaOS cobre esses dois. Conecte uma dessas contas para ver os arquivos daqui.",
+                                        color = TextTertiary, fontSize = 13.sp, lineHeight = 18.sp,
+                                    )
+                                }
+                            }
+                        } else {
+                            // Caminho de pastas (raiz → … → pasta aberta) + recarregar.
+                            item {
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        if (st.cloudPath.isEmpty()) "Arquivos da conta"
+                                        else st.cloudPath.joinToString(" › ") { it.second },
+                                        color = TextSecondary, fontSize = 13.sp,
+                                        maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (st.cloudPath.isNotEmpty()) {
+                                        com.aotv.app.ui.common.GlassCircleButton(
+                                            icon = Icons.Default.ArrowUpward,
+                                            onClick = viewModel::cloudUp,
+                                            size = 38.dp,
+                                            iconTint = TextSecondary,
+                                            contentDescription = "Subir uma pasta na nuvem",
+                                            busy = false,
+                                        )
+                                    }
+                                    com.aotv.app.ui.common.GlassCircleButton(
+                                        icon = Icons.Default.Refresh,
+                                        onClick = viewModel::refreshCloud,
+                                        size = 38.dp,
+                                        iconTint = TextSecondary,
+                                        contentDescription = "Recarregar a nuvem",
+                                        busy = st.cloudLoading,
+                                    )
+                                }
+                            }
+                            st.cloudError?.let { e -> item { Notice(e, ok = false, onClose = viewModel::clearCloudError) } }
+                            if (st.cloudFiles.isEmpty() && !st.cloudLoading) {
+                                item {
+                                    Text(
+                                        if (st.cloudKey.isBlank())
+                                            "Nada na nuvem da conta ainda. Use \"Enviar torrent para baixar\" — o que o serviço baixar aparece aqui."
+                                        else "Pasta vazia.",
+                                        color = TextTertiary, fontSize = 13.sp,
+                                    )
+                                }
+                            }
+                            items(st.cloudFiles, key = { it.key }) { f ->
+                                CloudRow(f) {
+                                    if (f.isFolder) viewModel.openCloudFolder(f.key, f.name)
+                                    else viewModel.playCloudFile(f, onPlay)
+                                }
+                            }
+                        }
+                    }
+
+                    // ── Modelo do nome da fonte (CinemaOS 14, lote v1.54.0) ──
+                    if (st.active != null) {
+                        item { com.aotv.app.ui.common.SettingsSection("Nome da fonte") }
+                        item {
+                            var tplOpen by remember { mutableStateOf(false) }
+                            Column(
+                                Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(BackgroundCard2).padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Text("Modelo do nome da fonte", color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                                    TextButton(onClick = { tplOpen = !tplOpen }) {
+                                        Text(if (tplOpen) "Fechar" else "Editar", color = Accent, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                                Text(
+                                    if (st.nameTemplate.isBlank())
+                                        "As fontes de torrent mostram o nome de sempre. Com um modelo, o nome sai dos dados da própria fonte."
+                                    else st.nameTemplate,
+                                    color = if (st.nameTemplate.isBlank()) TextTertiary else TextSecondary,
+                                    fontSize = 13.sp, lineHeight = 18.sp,
+                                )
+                                if (tplOpen) {
+                                    OutlinedTextField(
+                                        value = st.nameTemplate,
+                                        onValueChange = viewModel::setNameTemplate,
+                                        singleLine = true,
+                                        label = { Text("Modelo com {placeholders}") },
+                                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done, autoCorrectEnabled = false),
+                                        modifier = Modifier.fillMaxWidth(),
+                                        colors = OutlinedTextFieldDefaults.colors(
+                                            focusedBorderColor = Accent, unfocusedBorderColor = Border,
+                                            focusedTextColor = TextPrimary, unfocusedTextColor = TextPrimary, cursorColor = Accent,
+                                        ),
+                                    )
+                                    Text(DebridNameTemplate.AJUDA, color = TextTertiary, fontSize = 12.sp, lineHeight = 16.sp)
+                                }
+                            }
+                        }
+                    }
+
                     // Enviar torrent para baixar (Lote 10, v1.20.0): quando o serviço
                     // não tem o arquivo pronto, o magnet vai para a fila de download
                     // da conta — depois ele toca por link direto.
@@ -325,6 +462,32 @@ private fun Notice(text: String, ok: Boolean, onClose: () -> Unit) {
         Text(text, color = TextPrimary, fontSize = 14.sp, modifier = Modifier.weight(1f).padding(vertical = 12.dp))
         TextButton(onClick = onClose) { Text("Ok", color = TextSecondary) }
     }
+}
+
+/**
+ * Linha da nuvem (CinemaOS 6, lote v1.54.0): pasta abre, arquivo toca. O
+ * tamanho aparece quando o serviço informou — nunca inventado.
+ */
+@Composable
+private fun CloudRow(f: CloudFile, onClick: () -> Unit) {
+    com.aotv.app.ui.common.SettingsRow(
+        icon = if (f.isFolder) Icons.Default.Folder else Icons.Default.PlayCircle,
+        iconTint = if (f.isFolder) Accent else Ok,
+        title = f.name,
+        sub = when {
+            f.isFolder -> "Pasta"
+            f.sizeBytes > 0 -> humanBytes(f.sizeBytes) + (if (f.link.isBlank()) " · link na hora de tocar" else "")
+            else -> if (f.link.isBlank()) "Link na hora de tocar" else ""
+        },
+        onClick = onClick,
+    )
+}
+
+private fun humanBytes(b: Long): String {
+    if (b <= 0) return ""
+    val gb = b / (1024.0 * 1024 * 1024)
+    return if (gb >= 1) String.format(java.util.Locale.US, "%.2f GB", gb).replace('.', ',')
+    else "${b / (1024 * 1024)} MB"
 }
 
 private fun premiumLeftDays(a: DebridAccount): Int =

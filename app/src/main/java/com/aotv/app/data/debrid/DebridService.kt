@@ -239,6 +239,59 @@ class DebridService @Inject constructor(
         }
     }
 
+    // ── Nuvem do debrid (CinemaOS 6, lote v1.54.0) ──────────────────────────
+
+    /**
+     * Lista a nuvem da conta ativa: [key] vazio = raiz; pasta = chave de
+     * [CloudKeys]. Honestidade do porte (e do CinemaOS): só TorBox e
+     * Premiumize têm nuvem listável aqui — o Real-Debrid e o AllDebrid ficam
+     * fora com recusa explicada, nunca uma lista vazia que pareça conta
+     * limpa. Sem conta ativa (desligado ou sem conta), falha igual.
+     */
+    suspend fun cloudFiles(key: String = ""): Result<List<CloudFile>> = withContext(Dispatchers.IO) {
+        val a = active() ?: return@withContext Result.failure(
+            IllegalStateException("Nenhuma conta de debrid conectada (ou debrid desligado)")
+        )
+        runCatching {
+            when (a.provider) {
+                DebridProvider.PREMIUMIZE -> if (key.isBlank()) pm.cloudFolder(a.token, "")
+                else CloudKeys.folderId(key)?.let { pm.cloudFolder(a.token, it) } ?: emptyList()
+                DebridProvider.TORBOX -> when {
+                    key.isBlank() -> tb.cloudList(a.token)
+                    key.startsWith("tb:") -> CloudKeys.folderId(key)?.let { tb.cloudTorrent(a.token, it) } ?: emptyList()
+                    else -> emptyList() // chave de arquivo não é pasta
+                }
+                // RD/AD: fora do porte da nuvem (ver KDoc) — recusa com motivo.
+                DebridProvider.REAL_DEBRID, DebridProvider.ALL_DEBRID ->
+                    throw IllegalStateException("A nuvem do debrid hoje lista só TorBox e Premiumize — conecte uma dessas contas")
+            }
+        }
+    }
+
+    /**
+     * Link tocável de um arquivo da nuvem: Premiumize já devolve o link na
+     * listagem (usa direto); TorBox pede o `requestdl` agora. Falha com
+     * motivo quando o serviço não libera.
+     */
+    suspend fun cloudPlayLink(file: CloudFile): Result<String> = withContext(Dispatchers.IO) {
+        val a = active()
+            ?: return@withContext Result.failure(IllegalStateException("Nenhuma conta de debrid conectada"))
+        if (a.provider != file.provider) {
+            return@withContext Result.failure(IllegalStateException("A conta em uso mudou — abra a nuvem de novo"))
+        }
+        runCatching {
+            when (a.provider) {
+                DebridProvider.PREMIUMIZE -> file.link.takeIf { it.startsWith("http") }
+                    ?: throw IllegalStateException("Premiumize não trouxe o link deste arquivo — abra a pasta de novo")
+                DebridProvider.TORBOX -> tb.cloudLink(a.token, file.torrentId, file.fileId)
+                    ?: throw IllegalStateException("TorBox não liberou o link deste arquivo agora")
+                // RD/AD nunca geram CloudFile (fora da nuvem) — defensivo.
+                DebridProvider.REAL_DEBRID, DebridProvider.ALL_DEBRID ->
+                    throw IllegalStateException("A nuvem do debrid hoje lista só TorBox e Premiumize")
+            }
+        }
+    }
+
     /**
      * Manda um torrent que o serviço NÃO tem pronto para baixar na conta (Lote 10,
      * v1.20.0). O download fica no site do serviço — o app só confirma que entrou

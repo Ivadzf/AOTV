@@ -1045,8 +1045,15 @@ fun MoviesNavigation(
             }
 
             // Debrid (Real-Debrid, TorBox, Premiumize e AllDebrid). Torrent vira link direto.
+            // CinemaOS 6 (lote v1.54.0): a nuvem da conta é tocável — arquivo da
+            // nuvem abre no player de VOD (mesmo caminho dos servidores de mídia).
             composable(MoviesRoute.Debrid.route) {
-                tvScale(isTV) { com.aotv.app.ui.settings.DebridScreen(onBack = { navController.popBackStack() }) }
+                tvScale(isTV) {
+                    com.aotv.app.ui.settings.DebridScreen(
+                        onBack = { navController.popBackStack() },
+                        onPlay = { url, title -> navigateToPlayer(url, title) },
+                    )
+                }
             }
 
             // Lote 25 (v1.35.0) — Frente B: "Report a problem" + saúde dos addons.

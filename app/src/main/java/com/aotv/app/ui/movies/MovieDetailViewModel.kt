@@ -417,6 +417,12 @@ class MovieDetailViewModel @Inject constructor(
         val debridCached: Map<String, Boolean> = emptyMap(),
         /** Sigla do debrid em uso ("RD", "TB", "PM"). */
         val debridTag: String = "",
+        /**
+         * CinemaOS 14 (lote v1.54.0): modelo do nome da fonte debrid
+         * ({placeholders}). Vazio = o nome de sempre — a folha não reescreve
+         * nada (a pref é GLOBAL do aparelho).
+         */
+        val debridNameTemplate: String = "",
     ) {
         /** Fontes com o resultado do teste. [runtime] 0 desliga a checagem de outro filme. */
         fun factsOf(streams: List<com.aotv.app.data.remote.StremioStream>, runtime: Int) = streams.map {
@@ -566,6 +572,15 @@ class MovieDetailViewModel @Inject constructor(
             }
             try {
                 _uiState.update { it.copy(isLoading = true, sourcesLoading = true, error = null) }
+                // CinemaOS 14 (lote v1.54.0): modelo do nome da fonte debrid + a
+                // sigla do serviço em uso, lidos no começo do load — o modelo é
+                // pref GLOBAL; mudou nas Configurações, a folha nova já usa.
+                _uiState.update {
+                    it.copy(
+                        debridNameTemplate = runCatching { prefs.debridNameTemplate }.getOrDefault(""),
+                        debridTag = debrid.active()?.provider?.short ?: it.debridTag,
+                    )
+                }
             val apiKey = prefs.tmdbApiKey
             // Item de catálogo de addon sem par no TMDB (chegou com o id IMDb): resolve aqui,
             // agora que pode haver chave. Sem chave, o filme toca pelo id IMDb; a série fica

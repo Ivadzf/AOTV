@@ -2,6 +2,8 @@ package com.aotv.app.ui.settings
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.aotv.app.data.debrid.CloudFile
+import com.aotv.app.data.debrid.CloudKeys
 import com.aotv.app.data.debrid.DebridAccount
 import com.aotv.app.data.debrid.DebridProvider
 import com.aotv.app.data.debrid.DebridSend
@@ -24,6 +26,8 @@ import javax.inject.Inject
 @HiltViewModel
 class DebridViewModel @Inject constructor(
     private val debrid: DebridService,
+    // CinemaOS 14 (lote v1.54.0): modelo do nome da fonte debrid (pref global).
+    private val prefs: com.aotv.app.data.local.PlatformPrefs,
 ) : ViewModel() {
 
     data class Ui(
@@ -34,7 +38,20 @@ class DebridViewModel @Inject constructor(
         val error: String? = null,
         val device: DeviceCode? = null,
         val message: String? = null,
+        // Nuvem do debrid (CinemaOS 6, lote v1.54.0): pasta aberta (vazio =
+        // raiz), o que ela tem, carregando e recusa honesta. O caminho guarda
+        // (chave, nome) de cada pasta — subir reabre a chave anterior.
+        val cloudKey: String = "",
+        val cloudPath: List<Pair<String, String>> = emptyList(),
+        val cloudFiles: List<CloudFile> = emptyList(),
+        val cloudLoading: Boolean = false,
+        val cloudError: String? = null,
+        // CinemaOS 14 (lote v1.54.0): modelo do nome da fonte debrid.
+        val nameTemplate: String = "",
     ) {
+        /** true quando a conta em uso tem nuvem listável (TorBox/Premiumize). */
+        val cloudSupported: Boolean
+            get() = active?.let { it.provider == DebridProvider.TORBOX || it.provider == DebridProvider.PREMIUMIZE } == true
         val active: DebridAccount? get() =
             if (!settings.enabled) null else accounts.firstOrNull { it.provider.id == settings.preferred } ?: accounts.firstOrNull()
     }
@@ -44,6 +61,17 @@ class DebridViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.Eagerly, Ui())
 
     private var polling: Job? = null
+
+    init {
+        local.update { it.copy(nameTemplate = runCatching { prefs.debridNameTemplate }.getOrDefault("")) }
+        // Conta trocando (conectou, desconectou, preferiu outra): a nuvem
+        // antiga é da conta anterior — volta à raiz e recarrega.
+        viewModelScope.launch {
+            debrid.accounts.collect {
+                if (local.value.cloudKey.isNotBlank() || local.value.cloudFiles.isNotEmpty()) openCloudFolder("")
+            }
+        }
+    }
 
     fun connectKey(p: DebridProvider, key: String) {
         if (local.value.busy != null) return
@@ -116,6 +144,76 @@ class DebridViewModel @Inject constructor(
                 is DebridSend.Failed -> local.update { it.copy(error = r.message) }
             }
         }
+    }
+
+    // ── Nuvem do debrid (CinemaOS 6, lote v1.54.0) ──────────────────────
+
+    /** Abre uma pasta da nuvem (chave vazia = raiz). [nome] entra no caminho de cima. */
+    fun openCloudFolder(key: String, nome: String = "") {
+        viewModelScope.launch {
+            local.update { it.copy(cloudLoading = true, cloudError = null) }
+            debrid.cloudFiles(key).fold(
+                onSuccess = { files ->
+                    local.update { cur ->
+                        // Entrou numa pasta (não é recarga da mesma): (chave, nome) empilha.
+                        val caminho = when {
+                            key == cur.cloudKey -> cur.cloudPath
+                            key.isBlank() -> emptyList()
+                            else -> cur.cloudPath + (key to nome)
+                        }
+                        cur.copy(
+                            cloudKey = key, cloudFiles = files, cloudPath = caminho,
+                            cloudLoading = false, cloudError = null,
+                        )
+                    }
+                },
+                onFailure = { e ->
+                    local.update {
+                        it.copy(
+                            cloudLoading = false, cloudError = e.message ?: "A nuvem não respondeu agora",
+                            cloudFiles = emptyList(),
+                            // Raiz que falhou limpa o caminho; pasta que falhou mantém o caminho
+                            // (o usuário sobe um nível em vez de recomeçar da raiz).
+                            cloudKey = if (key.isBlank()) "" else it.cloudKey,
+                        )
+                    }
+                },
+            )
+        }
+    }
+
+    /** Sobe um nível no caminho da nuvem (raiz quando não há de onde subir). */
+    fun cloudUp() {
+        val st = local.value
+        if (st.cloudPath.size <= 1) openCloudFolder("")
+        else openCloudFolder(st.cloudPath[st.cloudPath.size - 2].first)
+    }
+
+    /** Toca um arquivo da nuvem: resolve o link (TorBox pede agora) e devolve por callback. */
+    fun playCloudFile(file: CloudFile, onPlay: (String, String) -> Unit) {
+        viewModelScope.launch {
+            local.update { it.copy(cloudLoading = true, cloudError = null) }
+            debrid.cloudPlayLink(file).fold(
+                onSuccess = { url ->
+                    local.update { it.copy(cloudLoading = false) }
+                    onPlay(url, file.name)
+                },
+                onFailure = { e -> local.update { it.copy(cloudLoading = false, cloudError = e.message ?: "Não deu para abrir o arquivo") } },
+            )
+        }
+    }
+
+    /** Recarrega a pasta aberta (o TorBox lista de novo — torrent novo aparece). */
+    fun refreshCloud() = openCloudFolder(local.value.cloudKey)
+
+    fun clearCloudError() = local.update { it.copy(cloudError = null) }
+
+    // ── CinemaOS 14 (lote v1.54.0): modelo do nome da fonte debrid ──────
+
+    /** Salva o modelo do nome (pref global do aparelho; vazio = nome de sempre). */
+    fun setNameTemplate(t: String) {
+        runCatching { prefs.debridNameTemplate = t }
+        local.update { it.copy(nameTemplate = t) }
     }
 
     fun clearMessage() = local.update { it.copy(error = null, message = null) }

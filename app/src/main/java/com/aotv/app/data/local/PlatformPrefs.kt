@@ -3504,6 +3504,17 @@ class PlatformPrefs @Inject constructor(
         get() = _vodCacheManualBytes.value
         set(value) { prefs.edit().putLong("pref_vod_cache_manual_bytes", value).apply(); _vodCacheManualBytes.value = value }
 
+    // ── CinemaOS 14 (lote v1.54.0): modelo do nome da fonte debrid — GLOBAL
+    // (é do APARELHO, não do perfil). Modelo com {placeholders} que a folha
+    // de fontes usa para montar o nome exibido das fontes de torrent (que o
+    // debrid resolve). Vazio (padrão) = o nome de sempre, sem reescrever
+    // nada. Lido do DISCO a cada acesso (mesmo padrão de mpvCreateProven):
+    // é editado na tela de Debrid e consumido nos ViewModels — sem fluxo
+    // preso a uma instância só.
+    var debridNameTemplate: String
+        get() = prefs.getString("pref_debrid_name_template", "").orEmpty()
+        set(value) { prefs.edit().putString("pref_debrid_name_template", value).apply() }
+
     // Decoder de vídeo: "hw" (só hardware) ou "hw_fallback" (tenta outro
     // decoder de plataforma se o de hardware falhar ao iniciar). NÃO há
     // modo SW: exigiria a extensão FFmpeg do Media3, não incluída
