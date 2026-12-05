@@ -1123,20 +1123,11 @@ private fun PlayerSourceEffects(s: PlayerSession) = with(s) {
         }
         if (u.startsWith("salva://")) {
             // CinemaOS 10 (lote v1.54.0): legenda salva junto com o download
-            // (o .srt ficou na pasta de downloads do app) — lê do disco e
-            // decodifica pelo MESMO caminho da legenda importada (ZIP,
-            // charsets legados e parse SRT/VTT/ASS já resolvidos lá).
-            val bytes = withContext(Dispatchers.IO) {
-                runCatching {
-                    val path = java.net.URLDecoder.decode(u.removePrefix("salva://"), "UTF-8")
-                    if (path.startsWith("content://")) {
-                        context.contentResolver.openInputStream(android.net.Uri.parse(path))?.use { it.readBytes() }
-                    } else {
-                        android.net.Uri.parse(path).path?.let { java.io.File(it) }?.takeIf { it.isFile }?.readBytes()
-                    }
-                }.getOrNull()
-            }
-            externalCues = if (bytes != null) episodeVm.importedSubtitleCues(bytes, "Legenda salva") else emptyList()
+            // (o .srt ficou na pasta de downloads do app) — o carregador
+            // único ([legendaSalvaCues]) lê do disco e decodifica pelo MESMO
+            // caminho da legenda importada (ZIP, charsets legados e parse
+            // SRT/VTT/ASS já resolvidos lá).
+            externalCues = legendaSalvaCues(u)
             if (externalCues.isEmpty() && selectedSubUrl == u) toastMsg = "Não deu para carregar a legenda salva"
             return@LaunchedEffect
         }
@@ -1148,7 +1139,11 @@ private fun PlayerSourceEffects(s: PlayerSession) = with(s) {
     LaunchedEffect(secondarySubUrl) {
         secondaryCues = emptyList()
         val u = secondarySubUrl ?: return@LaunchedEffect
-        secondaryCues = episodeVm.subtitleCues(u)
+        // CinemaOS 10 (correção do review do lote 8): a legenda salva pode
+        // chegar aqui como 2ª (legenda desligada, ou 1ª embutida) — usa o
+        // carregador único em vez de baixar por HTTP (que falhava com o
+        // esquema `salva://`).
+        secondaryCues = if (u.startsWith("salva://")) legendaSalvaCues(u) else episodeVm.subtitleCues(u)
         if (secondaryCues.isEmpty() && secondarySubUrl == u) toastMsg = "Não deu para carregar a 2ª legenda"
     }
     // Legenda externa é desenhada pelo próprio player (ver externalCues), então trocar de
@@ -3104,6 +3099,32 @@ class PlayerSession(
     /** `true` p/ arquivo local (`file://` ou `content://`); resto = stream de addon. */
     fun isLocalUrl(url: String?): Boolean =
         url != null && (url.startsWith("file://") || url.startsWith("content://"))
+
+    /**
+     * CinemaOS 10 (lote v1.54.0, correção do review do lote 8): carregador
+     * ÚNICO da legenda salva do download (URL fantasma `salva://`) — usado
+     * pelo efeito da 1ª legenda, pelo efeito da 2ª e pelo "Recarregar
+     * legendas" da TV. Antes só o efeito da 1ª interceptava o esquema; os
+     * outros dois chamavam `subtitleCues` direto, que baixa por HTTP e
+     * falhava com toast de erro mesmo com a legenda carregada e
+     * funcionando. Decodifica a URL, lê o arquivo do disco e decodifica
+     * pelo MESMO caminho da legenda importada (ZIP, charsets legados, parse
+     * SRT/VTT/ASS). Vazio = falhou (o chamador avisa).
+     */
+    suspend fun legendaSalvaCues(urlFantasma: String): List<SubCue> {
+        if (!urlFantasma.startsWith("salva://")) return emptyList()
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                val path = java.net.URLDecoder.decode(urlFantasma.removePrefix("salva://"), "UTF-8")
+                val bytes = if (path.startsWith("content://")) {
+                    context.contentResolver.openInputStream(android.net.Uri.parse(path))?.use { it.readBytes() }
+                } else {
+                    android.net.Uri.parse(path).path?.let { java.io.File(it) }?.takeIf { it.isFile }?.readBytes()
+                }
+                bytes?.let { episodeVm.importedSubtitleCues(it, "Legenda salva") } ?: emptyList()
+            }.getOrDefault(emptyList())
+        }
+    }
     // Abre LIMPO (sem controles) — mostra logo + animação de carregamento; controles só ao mexer.
     var controlsVisible by run { mutableStateOf(false) }
     // Velocidade de reprodução (chip "1x") — presets 0,5x a 2x (PLAYBACK_SPEEDS),
@@ -6429,7 +6450,12 @@ class PlayerSession(
                 sub = "Baixa de novo a legenda selecionada", keepOpen = true) {
                 scope.launch {
                     val u = selectedSubUrl ?: return@launch
-                    val cues = episodeVm.subtitleCues(u)
+                    // CinemaOS 10 (correção do review do lote 8): a legenda
+                    // salva do download não se "recarrega" da rede — relê
+                    // do disco pelo carregador único (antes, o `salva://`
+                    // ia pro OkHttp e falhava com erro, mesmo com a legenda
+                    // carregada e funcionando).
+                    val cues = if (u.startsWith("salva://")) legendaSalvaCues(u) else episodeVm.subtitleCues(u)
                     if (cues.isNotEmpty()) externalCues = cues
                     else toastMsg = "Não deu para recarregar essa legenda"
                 }

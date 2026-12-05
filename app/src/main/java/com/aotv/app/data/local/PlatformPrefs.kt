@@ -3471,7 +3471,15 @@ class PlatformPrefs @Inject constructor(
     /** O `mpv.create()` já sobreviveu neste aparelho (prova do Fix A). */
     val mpvCreateProvenFlow: StateFlow<Boolean> = _mpvCreateProven.asStateFlow()
     var mpvCreateProven: Boolean
-        get() = _mpvCreateProven.value
+        // Correção do review do lote 8: o getter lê do DISCO a cada acesso —
+        // a flag é escrita por OUTRA instância (o PlatformPrefs descartável
+        // do MpvPlayer), e o fluxo do singleton nasce uma vez só na
+        // construção; ler do fluxo deixava o call site preso em `false` até
+        // o processo morrer (o destrave só valeria depois de reiniciar o
+        // app). Mesmo padrão das prefs "lidas do disco a cada acesso, sem
+        // fluxo" que o arquivo já usa (subtitleOn etc.). O fluxo continua
+        // sendo atualizado no set, p/ quem observar.
+        get() = prefs.getBoolean("pref_mpv_create_proven_v1", false)
         set(value) { prefs.edit().putBoolean("pref_mpv_create_proven_v1", value).apply(); _mpvCreateProven.value = value }
 
     // ── CinemaOS 9 (lote v1.54.0): cache de VOD em disco — GLOBAL (é do

@@ -97,6 +97,12 @@ fun isAnimeContent(genres: List<String>): Boolean =
  *
  * [mpvProven] tem default `false` p/ os testes e p/ qualquer chamador que
  * não leu a flag — o caminho inseguro é o padrão, nunca o contrário.
+ *
+ * PRECEDÊNCIA (pendência registrada no teste da rodada 8): com a prova, o
+ * ANIME vence o HDR/Dolby Vision — `isAnime && mpvProven` é avaliado antes
+ * de `isHdrDolby`, então anime + HDR → Libmpv (é o caso que mais ganha com
+ * o mpv; a regra do anime decide). Sem a prova, anime + HDR → ExoPlayer
+ * (o anime cai no mesmo destino do HDR).
  */
 fun resolveAutoPlaybackEngine(isAnime: Boolean, isHdrDolby: Boolean, mpvProven: Boolean = false): PlayerEngineMode = when {
     // Anime → Libmpv SÓ com o mpv provado neste aparelho; sem prova, o

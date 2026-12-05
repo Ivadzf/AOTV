@@ -359,15 +359,18 @@ class DownloadRepository @Inject constructor(
         // Garantia: apaga o arquivo local manualmente (algumas versões do Android não
         // removem o arquivo em getExternalFilesDir via dm.remove). Arquivo já movido
         // p/ a pasta SAF é content:// — apaga pelo ContentResolver, não por File.
+        // CinemaOS 10 (correção do review do lote 8): apaga TAMBÉM o .srt
+        // salvo junto — sem isto a legenda fica órfã na pasta de downloads.
         runCatching {
-            val uriStr = entity.localUri
-            if (uriStr.isNotBlank()) {
-                if (uriStr.startsWith("content://")) {
-                    context.contentResolver.delete(Uri.parse(uriStr), null, null)
-                } else {
-                    Uri.parse(uriStr).path?.let { java.io.File(it).delete() }
+            listOf(entity.localUri, entity.subtitleLocalUri)
+                .filter { it.isNotBlank() }
+                .forEach { uriStr ->
+                    if (uriStr.startsWith("content://")) {
+                        context.contentResolver.delete(Uri.parse(uriStr), null, null)
+                    } else {
+                        Uri.parse(uriStr).path?.let { java.io.File(it).delete() }
+                    }
                 }
-            }
         }
         dao.delete(entity)
     }
