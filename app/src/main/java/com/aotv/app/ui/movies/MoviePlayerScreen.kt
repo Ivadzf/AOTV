@@ -5249,19 +5249,37 @@ class PlayerSession(
         }
         autoSyncJob = scope.launch {
             autoSyncState = AutoSyncState.MEASURING
-            toastMsg = "Medindo a sincronização — deixe o vídeo tocar"
-            val wasEmbeddedOn = subtitleOn
-            val wasSubPicked = subPicked
-            subPicked = true
-            val group = textGroups.sortedBy { SubLangs.rank(it.getTrackFormat(0).language, subLang) }.firstOrNull()
-            if (group != null) enableTextGroup(group)
-            subtitleOn = true
-            val embedded = sampleEmbeddedCues(exoPlayer)
-            if (!wasEmbeddedOn) {
-                disableText()
-                subtitleOn = false
+            // JOTV 1.0.32 item 5 (lote v1.54.0): atalho INSTANTÂNEO — num
+            // ARQUIVO LOCAL MKV as falas embutidas saem do próprio arquivo
+            // (Tracks → Clusters, MatroskaSubtitles), sem os 90 s de
+            // amostragem e sem ligar a faixa embutida na tela. O casamento
+            // por texto, a mediana e o retiming seguem os MESMOS da base
+            // (PlayerAutoSync, v1.19.0). Rede/content:// caem na amostragem.
+            val urlVideo = streamUrl
+            val instantaneas = if (urlVideo != null && urlVideo.startsWith("file://") &&
+                MatroskaChapters.isMkvUrl(urlVideo)
+            ) {
+                runCatching { MatroskaSubtitles.cuesDeArquivo(urlVideo) }.getOrDefault(emptyList())
+            } else emptyList()
+            val embedded = if (instantaneas.isNotEmpty()) {
+                toastMsg = "Medindo pela legenda embutida do arquivo (instantâneo)"
+                instantaneas
+            } else {
+                toastMsg = "Medindo a sincronização — deixe o vídeo tocar"
+                val wasEmbeddedOn = subtitleOn
+                val wasSubPicked = subPicked
+                subPicked = true
+                val group = textGroups.sortedBy { SubLangs.rank(it.getTrackFormat(0).language, subLang) }.firstOrNull()
+                if (group != null) enableTextGroup(group)
+                subtitleOn = true
+                val amostradas = sampleEmbeddedCues(exoPlayer)
+                if (!wasEmbeddedOn) {
+                    disableText()
+                    subtitleOn = false
+                }
+                subPicked = wasSubPicked
+                amostradas
             }
-            subPicked = wasSubPicked
             val est = estimateSubDelay(embedded, externalCues)
             // CinemaOS 16 (lote v1.54.0) — 2º estágio: quando o atraso FIXO
             // não serve (não mediu, ou mede mas o resíduo é grande), tenta o

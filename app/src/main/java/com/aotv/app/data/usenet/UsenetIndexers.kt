@@ -172,12 +172,21 @@ object UsenetIndexers {
     // ── URL da fonte com o indexador de origem e as cópias ───────────────
 
     /**
-     * `nntp://nzb/<id>?t=<título>&s=<bytes>&b=<base>&c=<cópias>` — o `b`
+     * `nntp://nzb/<id>?t=<título>&s=<bytes>&b=<base>&c=<cópias>&l=<link>` — o `b`
      * diz DE QUAL indexador o id saiu (a chave vem das prefs, nunca da
-     * URL) e o `c` carrega as cópias ("base|id", encoded, separadas por
-     * ";") na ordem de reserva.
+     * URL), o `c` carrega as cópias ("base|id", encoded, separadas por
+     * ";") na ordem de reserva e o `l` (JOTV 1.0.31 item 8, lote v1.54.0)
+     * carrega o link do release no RSS — 1º degrau alternativo da cadeia
+     * de download do NZB. URLs antigas sem `l` continuam funcionando.
      */
-    fun sourceUrl(id: String, title: String, size: Long, base: String, copies: List<Pair<String, String>>): String {
+    fun sourceUrl(
+        id: String,
+        title: String,
+        size: Long,
+        base: String,
+        copies: List<Pair<String, String>>,
+        link: String = "",
+    ): String {
         val sb = StringBuilder("nntp://nzb/").append(id)
             .append("?t=").append(URLEncoder.encode(title.ifBlank { "Release Usenet" }, "UTF-8"))
         if (size > 0) sb.append("&s=").append(size)
@@ -185,6 +194,7 @@ object UsenetIndexers {
         if (copies.isNotEmpty()) {
             sb.append("&c=").append(copies.joinToString(";") { (b, i) -> URLEncoder.encode("$b|$i", "UTF-8") })
         }
+        if (link.isNotBlank()) sb.append("&l=").append(URLEncoder.encode(link, "UTF-8"))
         return sb.toString()
     }
 
@@ -220,6 +230,9 @@ object UsenetIndexers {
      * de temporada (marcador SxxEyy).
      */
     fun tituloFromUrl(url: String): String = queryParam(url, "t").orEmpty()
+
+    /** JOTV item 8 (lote v1.54.0): o link do release no RSS (`l=` da URL). */
+    fun linkFromUrl(url: String): String = queryParam(url, "l").orEmpty()
 
     // ── Troca de cópia ────────────────────────────────────────────────────
 

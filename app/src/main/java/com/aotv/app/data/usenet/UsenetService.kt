@@ -85,6 +85,11 @@ object UsenetService {
                 size = r.size,
                 base = ix.base,
                 copies = m.copies.map { UsenetIndexers.normalizeBase(it.indexer.base) to it.release.id },
+                // JOTV 1.0.31 item 8 (lote v1.54.0): o link do release vai na
+                // URL p/ a cadeia de download do NZB (link → anexo) quando o
+                // pedido pela API abrir página de login/limite. Só o PRINCIPAL
+                // leva link — as cópias de reserva baixam pelo id mesmo.
+                link = r.nzbLink,
             ),
             addon = "Usenet",
             qualityRank = qualityRankOf(r.title),

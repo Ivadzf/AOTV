@@ -194,6 +194,10 @@ class UsenetStreamer(private var cfg: Usenet.Config) {
         val tituloPedido: String,
         val homeBase: String?,
         copies: List<Pair<String, String>>,
+        // JOTV 1.0.31 item 8 (lote v1.54.0): o link do release no RSS (`l=`
+        // da URL) — 1º degrau alternativo da cadeia de download do NZB
+        // (quando o pedido pela API abre página de login/limite).
+        val releaseLink: String = "",
     ) {
         @Volatile var nzb: Nzb? = null
         @Volatile var lastError: String? = null
@@ -230,7 +234,7 @@ class UsenetStreamer(private var cfg: Usenet.Config) {
                 var ultimoErro: Exception? = null
                 for ((base, id) in tentativas) {
                     try {
-                        val parsed = resolverNzbDe(base, id)
+                        val parsed = resolverNzbDe(base, id, releaseLink)
                         synchronized(this@Job) {
                             copiasRestantes = copiasRestantes.filter { (b, i) -> !(b == base && i == id) }
                         }
@@ -245,11 +249,14 @@ class UsenetStreamer(private var cfg: Usenet.Config) {
         }
 
         /** Baixa e valida o NZB do release [id] no indexador [base]. */
-        private fun resolverNzbDe(base: String, id: String): Nzb {
+        private fun resolverNzbDe(base: String, id: String, link: String): Nzb {
             val key = UsenetIndexers.apiKeyFor(cfg.indexers, cfg.newznabBase, cfg.newznabKey, base)
             if (key.isBlank()) throw IOException("Indexador sem chave de API cadastrada: ${UsenetIndexers.hostOf(base)}")
             val api = NewznabClient(base, key, cfg.userAgent)
-            val raw = api.fetchNzb(id)
+            // JOTV item 8 (lote v1.54.0): a cadeia do NZB (API → link → anexo)
+            // fica no NewznabClient; as CÓPIAS de reserva não levam link
+            // (só o principal o carrega na URL) e baixam pelo id mesmo.
+            val raw = api.fetchNzb(id, link)
             val parsed = NzbParser.parse(StringReader(raw))
             if (parsed.files.isEmpty()) throw IOException("NZB do release não tem artigos")
             NzbParser.rarReason(parsed)?.let { throw IOException(it) }
@@ -366,7 +373,8 @@ class UsenetStreamer(private var cfg: Usenet.Config) {
                     p
                 }
                 val parsed = try {
-                    resolverNzbDe(proxima.first, proxima.second)
+                    // Cópia de reserva baixa pelo id (não leva link na URL — ver resolverNzbDe).
+                    resolverNzbDe(proxima.first, proxima.second, "")
                 } catch (e: Exception) {
                     continue
                 }
@@ -508,6 +516,7 @@ class UsenetStreamer(private var cfg: Usenet.Config) {
                 UsenetIndexers.tituloFromUrl(nntpUrl),
                 UsenetIndexers.baseFromUrl(nntpUrl),
                 UsenetIndexers.copiesFromUrl(nntpUrl),
+                UsenetIndexers.linkFromUrl(nntpUrl),
             )
         }
         ensureServer()

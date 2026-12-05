@@ -196,4 +196,26 @@ class UsenetIndexersTest {
         assertEquals("kl", UsenetIndexers.apiKeyFor(emptyList(), "https://legado.example", "kl", "https://legado.example"))
         assertEquals("", UsenetIndexers.apiKeyFor(lista, "", "", "https://desconhecido.example"))
     }
+
+    // ── JOTV item 8 (lote v1.54.0): o link do release na URL da fonte ──
+
+    @Test
+    fun linkDoReleaseVaiNaUrlDaFonteECvoltaInteiro() {
+        val url = UsenetIndexers.sourceUrl(
+            id = "abc123", title = "S01E01 1080p", size = 100L, base = "https://idx.example",
+            copies = emptyList(),
+            link = "https://idx.example/dl/Filme.nzb?i=1&r=K&x=1",
+        )
+        assertTrue(url.contains("&l="))
+        assertEquals("https://idx.example/dl/Filme.nzb?i=1&r=K&x=1", UsenetIndexers.linkFromUrl(url))
+        // O id/título continuam intactos com o parâmetro novo na URL.
+        assertEquals("abc123", UsenetIndexers.idFromUrl(url))
+        assertEquals("S01E01 1080p", UsenetIndexers.tituloFromUrl(url))
+    }
+
+    @Test
+    fun urlAntigaSemLinkLeLinkVazio() {
+        val url = UsenetIndexers.sourceUrl("abc", "T", 1L, "https://idx.example", emptyList())
+        assertEquals("", UsenetIndexers.linkFromUrl(url))
+    }
 }

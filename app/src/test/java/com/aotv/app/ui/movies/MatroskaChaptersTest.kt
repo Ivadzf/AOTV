@@ -35,8 +35,11 @@ class MatroskaChaptersTest {
         while (v >= (1L shl (7 * len)) - 1) len++
         val marker = 0x80L shr (len - 1)
         val out = ByteArray(len)
-        out[0] = ((marker or (v shr (7 * (len - 1)))) and 0xFF).toByte()
-        for (i in 1 until len) out[i] = ((v shr (7 * (len - 1 - i))) and 0xFF).toByte()
+        // O valor cabe em 7·len bits, mas o 1º byte só tem 7−len bits de
+        // valor (um bit é o marcador) — os bytes seguintes são cheios.
+        var resto = v
+        for (i in len - 1 downTo 1) { out[i] = (resto and 0xFF).toByte(); resto = resto shr 8 }
+        out[0] = ((marker or resto) and 0xFF).toByte()
         return out
     }
 
