@@ -58,6 +58,12 @@ fun LiveSourcesScreen(
     var server by remember { mutableStateOf("") }
     var user by remember { mutableStateOf("") }
     var pass by remember { mutableStateOf("") }
+    // FIDALGO (lote v1.54.0): Portal Stalker — identidade do aparelho.
+    var stalkerMac by remember { mutableStateOf("") }
+    var stalkerSerial by remember { mutableStateOf("") }
+    var stalkerDev by remember { mutableStateOf("") }
+    var stalkerDev2 by remember { mutableStateOf("") }
+    var stalkerSig by remember { mutableStateOf("") }
     var confirmRemove by remember { mutableStateOf<String?>(null) }
     // Edição (v1.17.0): fonte sendo editada; null = formulário de adição.
     var editingSource by remember { mutableStateOf<LiveSource?>(null) }
@@ -84,9 +90,16 @@ fun LiveSourcesScreen(
         name = s.name
         url = if (s.type == LiveSourceType.M3U) s.url else ""
         epg = s.epgUrl
-        server = if (s.type == LiveSourceType.XTREAM) s.server else ""
+        server = if (s.type == LiveSourceType.XTREAM || s.type == LiveSourceType.STALKER) s.server else ""
         user = if (s.type == LiveSourceType.XTREAM) s.user else ""
         pass = if (s.type == LiveSourceType.XTREAM) s.pass else ""
+        // FIDALGO (lote v1.54.0): identidade Stalker pré-preenchida — o MAC
+        // gerado no cadastro volta no campo (o usuário vê o aparelho).
+        stalkerMac = s.stalkerMac
+        stalkerSerial = s.stalkerSerial
+        stalkerDev = s.stalkerDeviceId
+        stalkerDev2 = s.stalkerDeviceId2
+        stalkerSig = s.stalkerSignature
         editUa = s.userAgent
         editRef = s.referer
         editTune = if (s.tuneTimeoutSecs > 0) s.tuneTimeoutSecs.toString() else ""
@@ -95,10 +108,17 @@ fun LiveSourcesScreen(
     fun cancelEdit() {
         editingSource = null
         name = ""; url = ""; epg = ""; server = ""; user = ""; pass = ""
+        stalkerMac = ""; stalkerSerial = ""; stalkerDev = ""; stalkerDev2 = ""; stalkerSig = ""
         editUa = ""; editRef = ""; editTune = ""; editCoff = ""
     }
     // Deu certo, limpa o formulário e fecha o teclado.
-    LaunchedEffect(ui.message) { if (ui.message != null) { name = ""; url = ""; epg = ""; server = ""; user = ""; pass = ""; editingSource = null; focus.clearFocus() } }
+    LaunchedEffect(ui.message) {
+        if (ui.message != null) {
+            name = ""; url = ""; epg = ""; server = ""; user = ""; pass = ""
+            stalkerMac = ""; stalkerSerial = ""; stalkerDev = ""; stalkerDev2 = ""; stalkerSig = ""
+            editingSource = null; focus.clearFocus()
+        }
+    }
     val fieldColors = OutlinedTextFieldDefaults.colors(
         focusedBorderColor = Accent, unfocusedBorderColor = Border,
         focusedTextColor = TextPrimary, unfocusedTextColor = TextPrimary, cursorColor = Accent,
@@ -177,8 +197,16 @@ fun LiveSourcesScreen(
                                 // essas linhas aqui (o nº de canais vem da lista
                                 // já carregada, não da conta).
                                 val parts = listOfNotNull(
-                                    if (s.type == LiveSourceType.M3U) "Lista M3U" else "Xtream",
+                                    when (s.type) {
+                                        LiveSourceType.M3U -> "Lista M3U"
+                                        LiveSourceType.XTREAM -> "Xtream"
+                                        LiveSourceType.STALKER -> "Portal Stalker"
+                                    },
                                     if (s.enabled) "$count canais" else "Desligada",
+                                    // FIDALGO (lote v1.54.0): o MAC é a identidade
+                                    // do "aparelho" perante o portal — mostra o que
+                                    // está em uso (gerado ou informado).
+                                    if (s.type == LiveSourceType.STALKER && s.stalkerMac.isNotBlank()) "MAC ${s.stalkerMac}" else null,
                                 ) + (acc?.let { a ->
                                     listOfNotNull(
                                         a.status.takeIf { it.isNotBlank() },
@@ -292,11 +320,16 @@ fun LiveSourcesScreen(
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             com.aotv.app.ui.common.FilterChipPill("Lista M3U", kind == LiveSourceType.M3U, { kind = LiveSourceType.M3U })
                             com.aotv.app.ui.common.FilterChipPill("Conta Xtream", kind == LiveSourceType.XTREAM, { kind = LiveSourceType.XTREAM })
+                            com.aotv.app.ui.common.FilterChipPill("Portal Stalker", kind == LiveSourceType.STALKER, { kind = LiveSourceType.STALKER })
                         }
                     } else {
                         // Tipo travado na edição: só nome, endereço/credenciais e guia mudam.
                         Text(
-                            if (editing.type == LiveSourceType.M3U) "Lista M3U — o tipo não muda" else "Conta Xtream — o tipo não muda",
+                            when (editing.type) {
+                                LiveSourceType.M3U -> "Lista M3U — o tipo não muda"
+                                LiveSourceType.XTREAM -> "Conta Xtream — o tipo não muda"
+                                LiveSourceType.STALKER -> "Portal Stalker — o tipo não muda"
+                            },
                             color = TextSecondary, fontSize = 13.sp,
                         )
                     }
@@ -325,6 +358,41 @@ fun LiveSourcesScreen(
                                 busy = ui.busy == "m3u", busyLabel = "Salvando…",
                                 enabled = (ui.busy == null || ui.busy == "m3u") && (url.startsWith("http", true) || url.startsWith("content://")),
                                 compact = true,
+                            )
+                        }
+                    } else if (kind == LiveSourceType.STALKER) {
+                        // FIDALGO (lote v1.54.0): Portal Stalker — a identidade do
+                        // aparelho vai no cookie dos pedidos (handshake, canais e
+                        // link). MAC em branco = o app gera um da faixa MAG e SALVA.
+                        OutlinedTextField(
+                            server, { server = it.trim() }, singleLine = true, label = { Text("Portal") }, placeholder = { Text("http://portal.exemplo.com/c") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false), modifier = Modifier.fillMaxWidth(), colors = fieldColors,
+                        )
+                        OutlinedTextField(
+                            stalkerMac, { stalkerMac = it.trim() }, singleLine = true, label = { Text("MAC (opcional — vazio gera um da faixa MAG)") },
+                            placeholder = { Text("00:1A:79:00:00:00") }, modifier = Modifier.fillMaxWidth(), colors = fieldColors,
+                        )
+                        Text(
+                            "Identidade extra que alguns portais exigem (tudo opcional):",
+                            color = TextTertiary, fontSize = 12.sp,
+                        )
+                        OutlinedTextField(stalkerSerial, { stalkerSerial = it.trim() }, singleLine = true, label = { Text("Serial (sn)") }, keyboardOptions = KeyboardOptions(autoCorrectEnabled = false), modifier = Modifier.fillMaxWidth(), colors = fieldColors)
+                        OutlinedTextField(stalkerDev, { stalkerDev = it.trim() }, singleLine = true, label = { Text("Device ID") }, keyboardOptions = KeyboardOptions(autoCorrectEnabled = false), modifier = Modifier.fillMaxWidth(), colors = fieldColors)
+                        OutlinedTextField(stalkerDev2, { stalkerDev2 = it.trim() }, singleLine = true, label = { Text("Device ID 2") }, keyboardOptions = KeyboardOptions(autoCorrectEnabled = false), modifier = Modifier.fillMaxWidth(), colors = fieldColors)
+                        OutlinedTextField(stalkerSig, { stalkerSig = it.trim() }, singleLine = true, label = { Text("Assinatura (signature)") }, keyboardOptions = KeyboardOptions(autoCorrectEnabled = false), modifier = Modifier.fillMaxWidth(), colors = fieldColors)
+                        OutlinedTextField(
+                            epg, { epg = it.trim() }, singleLine = true, label = { Text("Guia XMLTV (opcional — o EPG curto do portal não entra)") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false), modifier = Modifier.fillMaxWidth(), colors = fieldColors,
+                        )
+                        if (editing == null) {
+                            AotvButton(
+                                "Conectar portal", { viewModel.addStalker(name, server, stalkerMac, stalkerSerial, stalkerDev, stalkerDev2, stalkerSig, epg) }, tone = ButtonTone.PRIMARY,
+                                busy = ui.busy == "stalker", busyLabel = "Falando com o portal…", enabled = (ui.busy == null || ui.busy == "stalker") && server.isNotBlank(), compact = true,
+                            )
+                        } else {
+                            AotvButton(
+                                "Salvar alterações", { viewModel.updateStalker(editing.id, name, server, stalkerMac, stalkerSerial, stalkerDev, stalkerDev2, stalkerSig, epg) }, tone = ButtonTone.PRIMARY,
+                                busy = ui.busy == "stalker", busyLabel = "Salvando…", enabled = (ui.busy == null || ui.busy == "stalker") && server.isNotBlank(), compact = true,
                             )
                         }
                     } else {

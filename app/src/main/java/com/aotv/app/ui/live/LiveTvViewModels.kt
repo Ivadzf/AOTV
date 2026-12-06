@@ -369,6 +369,32 @@ class LiveTvViewModel @Inject constructor(
             }
         }
     }
+    /**
+     * FIDALGO (lote v1.54.0): o canal é de Portal Stalker? O `cmd` cru do
+     * portal não toca — o toque resolve o link direto antes de abrir o player
+     * (mesma ideia do canal de addon, [playAddonChannel]).
+     */
+    fun isStalkerChannel(channel: LiveChannel): Boolean =
+        repo.state.value.sources.firstOrNull { it.id == channel.sourceId }?.type == LiveSourceType.STALKER
+
+    /**
+     * Resolve o link direto do canal Stalker (handshake → create_link, no
+     * repo — o canal resolvido fica só em memória) e chama [onReady] com o
+     * id p/ o player achar. Falhou: chama [onError] com o motivo real e NÃO
+     * navega — o player não teria o que tocar.
+     */
+    fun playStalkerChannel(channelId: String, onReady: (String) -> Unit, onError: (String) -> Unit) {
+        viewModelScope.launch {
+            val channel = repo.channel(channelId)
+            if (channel == null) { onError("Canal não encontrado na lista"); return@launch }
+            val r = repo.resolveStalkerChannel(channel)
+            r.fold(
+                onSuccess = { onReady(channelId) },
+                onFailure = { e -> onError(e.message ?: "Não deu para abrir o canal no portal") },
+            )
+        }
+    }
+
     /** Guia instantâneo (Lote 12, v1.22.0): atualiza o EPG em 2º plano quando passou o intervalo — a grade já abriu com o salvo. */
     fun refreshEpgIfStale() { viewModelScope.launch { repo.refreshEpgIfStale() } }
     fun setFilter(f: String) { filter.value = f }
@@ -658,6 +684,33 @@ class LiveSourcesViewModel @Inject constructor(private val repo: LiveTvRepositor
             val r = repo.addXtream(name, server, user, pass)
             val s = r.getOrElse { e -> _ui.update { it.copy(busy = null, error = e.message) }; return@launch }
             repo.refresh(true)
+            val n = repo.state.value.channels.count { it.sourceId == s.id }
+            _ui.update { it.copy(busy = null, message = "$n canais de ${s.name}") }
+        }
+    }
+
+    /** FIDALGO (lote v1.54.0): cadastra Portal Stalker (confere o handshake antes de salvar). */
+    fun addStalker(name: String, portal: String, mac: String, serial: String, deviceId: String, deviceId2: String, signature: String, epg: String) {
+        if (_ui.value.busy != null) return
+        _ui.update { it.copy(busy = "stalker", error = null, message = null) }
+        viewModelScope.launch {
+            val s = repo.addStalker(name, portal, mac, serial, deviceId, deviceId2, signature, epg).getOrElse { e ->
+                _ui.update { it.copy(busy = null, error = e.message) }; return@launch
+            }
+            repo.refresh(true)
+            val n = repo.state.value.channels.count { it.sourceId == s.id }
+            _ui.update { it.copy(busy = null, message = "$n canais de ${s.name}") }
+        }
+    }
+
+    /** FIDALGO (lote v1.54.0): edita Portal Stalker (revalida; portal novo recarrega os canais). */
+    fun updateStalker(id: String, name: String, portal: String, mac: String, serial: String, deviceId: String, deviceId2: String, signature: String, epg: String) {
+        if (_ui.value.busy != null) return
+        _ui.update { it.copy(busy = "stalker", error = null, message = null) }
+        viewModelScope.launch {
+            val s = repo.updateStalker(id, name, portal, mac, serial, deviceId, deviceId2, signature, epg).getOrElse { e ->
+                _ui.update { it.copy(busy = null, error = e.message) }; return@launch
+            }
             val n = repo.state.value.channels.count { it.sourceId == s.id }
             _ui.update { it.copy(busy = null, message = "$n canais de ${s.name}") }
         }

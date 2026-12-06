@@ -486,6 +486,17 @@ class LiveTvRepository @Inject constructor(
      */
     suspend fun testSource(id: String): Result<String> = withContext(Dispatchers.IO) {
         val src = getSource(id) ?: return@withContext Result.failure(Exception("Fonte não encontrada"))
+        // FIDALGO (lote v1.54.0): portal Stalker — o veredito é o HANDSHAKE
+        // (o portal aceitou o MAC/identidade) + a contagem de canais.
+        if (src.type == LiveSourceType.STALKER) {
+            return@withContext try {
+                val canais = StalkerPortal.channels(client, stalkerCreds(src))
+                if (canais.isEmpty()) Result.failure(Exception("O portal aceitou o MAC, mas não trouxe canais"))
+                else Result.success("Conexão correta — o portal aceitou o MAC e entregou ${canais.size} canais")
+            } catch (e: Exception) {
+                Result.failure(Exception(e.message ?: "O portal recusou a conexão"))
+            }
+        }
         when {
             src.type == LiveSourceType.M3U && src.isFileUri ->
                 Result.success("Fonte local por arquivo — nada a testar pela rede")
@@ -566,6 +577,129 @@ class LiveTvRepository @Inject constructor(
         writeSources(_state.value.sources + src)
         _state.update { it.copy(accounts = it.accounts + (src.id to acc)) }
         Result.success(src)
+    }
+
+    // ── Portal Stalker (FIDALGO, lote v1.54.0) ──────────────────────────────────────────────────────────────────────
+
+    /** Identidade Stalker de uma fonte (portal + MAC + serial/device IDs/assinatura). */
+    private fun stalkerCreds(s: LiveSource): StalkerCredentials = StalkerCredentials(
+        portal = s.server,
+        mac = s.stalkerMac,
+        serial = s.stalkerSerial,
+        deviceId = s.stalkerDeviceId,
+        deviceId2 = s.stalkerDeviceId2,
+        signature = s.stalkerSignature,
+    )
+
+    /**
+     * Confere o portal ANTES de guardar (mesmo padrão do addXtream): handshake
+     * + lista de canais. O MAC em branco é gerado aqui (faixa MAG 00:1A:79) e
+     * FICA SALVO na fonte — estável entre atualizações, como um aparelho.
+     */
+    suspend fun addStalker(
+        name: String,
+        portal: String,
+        mac: String,
+        serial: String,
+        deviceId: String,
+        deviceId2: String,
+        signature: String,
+        epgUrl: String = "",
+    ): Result<LiveSource> = withContext(Dispatchers.IO) {
+        try {
+            val base = StalkerPortal.normalizePortal(portal)
+                ?: return@withContext Result.failure(IllegalArgumentException("Endereço do portal inválido"))
+            val macLimpo = mac.trim()
+            when {
+                macLimpo.isEmpty() -> Unit // gera abaixo e salva
+                !StalkerPortal.macValida(macLimpo) ->
+                    return@withContext Result.failure(IllegalArgumentException("MAC inválido — use o formato 00:1A:79:00:00:00"))
+            }
+            val macFinal = macLimpo.ifBlank { StalkerPortal.newMac() }
+            val creds = StalkerCredentials(base, macFinal, serial.trim(), deviceId.trim(), deviceId2.trim(), signature.trim())
+            val canais = StalkerPortal.channels(client, creds)
+            if (canais.isEmpty()) {
+                return@withContext Result.failure(IllegalStateException("O portal aceitou o MAC, mas não trouxe canais"))
+            }
+            val src = LiveSource(
+                newId(), name.trim().ifBlank { hostOf(base) }, LiveSourceType.STALKER,
+                server = base, epgUrl = epgUrl.trim(),
+                stalkerMac = macFinal, stalkerSerial = serial.trim(),
+                stalkerDeviceId = deviceId.trim(), stalkerDeviceId2 = deviceId2.trim(),
+                stalkerSignature = signature.trim(),
+            )
+            writeSources(_state.value.sources + src)
+            Result.success(src)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /** Edita um portal Stalker (revalida o handshake; trocar o portal zera o cache de canais). */
+    suspend fun updateStalker(
+        id: String,
+        name: String,
+        portal: String,
+        mac: String,
+        serial: String,
+        deviceId: String,
+        deviceId2: String,
+        signature: String,
+        epgUrl: String = "",
+    ): Result<LiveSource> = withContext(Dispatchers.IO) {
+        try {
+            val atual = getSource(id) ?: return@withContext Result.failure(IllegalArgumentException("Fonte não encontrada"))
+            val base = StalkerPortal.normalizePortal(portal)
+                ?: return@withContext Result.failure(IllegalArgumentException("Endereço do portal inválido"))
+            val macLimpo = mac.trim()
+            when {
+                macLimpo.isEmpty() && atual.stalkerMac.isBlank() -> Unit // gera abaixo
+                macLimpo.isNotEmpty() && !StalkerPortal.macValida(macLimpo) ->
+                    return@withContext Result.failure(IllegalArgumentException("MAC inválido — use o formato 00:1A:79:00:00:00"))
+            }
+            val macFinal = macLimpo.ifBlank { atual.stalkerMac.ifBlank { StalkerPortal.newMac() } }
+            val creds = StalkerCredentials(base, macFinal, serial.trim(), deviceId.trim(), deviceId2.trim(), signature.trim())
+            val canais = StalkerPortal.channels(client, creds)
+            if (canais.isEmpty()) {
+                return@withContext Result.failure(IllegalStateException("O portal aceitou o MAC, mas não trouxe canais"))
+            }
+            val updated = atual.copy(
+                name = name.trim().ifBlank { atual.name },
+                server = base,
+                epgUrl = epgUrl.trim(),
+                stalkerMac = macFinal,
+                stalkerSerial = serial.trim(),
+                stalkerDeviceId = deviceId.trim(),
+                stalkerDeviceId2 = deviceId2.trim(),
+                stalkerSignature = signature.trim(),
+            )
+            if (atual.server != base) deleteChannelsBySource(id)
+            writeSources(_state.value.sources.map { if (it.id == id) updated else it })
+            Result.success(updated)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Resolve o link DIRETO de um canal Stalker na hora de tocar (handshake →
+     * create_link) e registra o canal resolvido (só em memória, mesmo padrão
+     * do canal de addon — o player acha pelo id em [channel]). O `cmd` cru do
+     * portal não toca.
+     */
+    suspend fun resolveStalkerChannel(channel: LiveChannel): Result<LiveChannel> = withContext(Dispatchers.IO) {
+        try {
+            val src = getSource(channel.sourceId) ?: throw IllegalStateException("Fonte do canal não encontrada")
+            if (src.type != LiveSourceType.STALKER) throw IllegalStateException("O canal não é de Portal Stalker")
+            val creds = stalkerCreds(src)
+            val token = StalkerPortal.handshake(client, creds)
+            val link = StalkerPortal.createLink(client, creds, token, channel.url)
+            val resolved = channel.copy(url = link)
+            synchronized(stalkerResolved) { stalkerResolved[channel.id] = resolved }
+            Result.success(resolved)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
     }
 
     fun setEnabled(id: String, on: Boolean) {
@@ -681,6 +815,26 @@ class LiveTvRepository @Inject constructor(
             val groups = getText("$base&action=get_live_categories")?.let(XtreamParser::categories).orEmpty()
             getText("$base&action=get_live_streams")?.let { XtreamParser.live(it, s, groups, ext) }?.takeIf { it.isNotEmpty() }
                 ?.let { it to listOf("${s.server}/xmltv.php?username=${enc(s.user)}&password=${enc(s.pass)}") }
+        }
+        // FIDALGO (lote v1.54.0): canais do portal com o `cmd` cru no url —
+        // o link DIRETO sai do create_link na hora de tocar
+        // ([resolveStalkerChannel]). Sem guia do portal (get_short_epg fica
+        // de fora): o XMLTV extra da fonte (s.epgUrl) é o caminho do guia.
+        LiveSourceType.STALKER -> {
+            val canais = StalkerPortal.channelsBlocking(client, stalkerCreds(s))
+            canais.takeIf { it.isNotEmpty() }?.let { lista ->
+                lista.map { ch ->
+                    LiveChannel(
+                        id = "${s.id}:${ch.id}",
+                        sourceId = s.id,
+                        name = ch.name,
+                        url = ch.cmd,
+                        logo = ch.logo,
+                        group = ch.genre,
+                        number = ch.number,
+                    )
+                } to listOfNotNull(s.epgUrl.takeIf { it.startsWith("http", true) })
+            }
         }
     }
 
@@ -1005,11 +1159,21 @@ class LiveTvRepository @Inject constructor(
 
     /**
      * Canal pelo id — o de addon resolvido vem primeiro (só em memória, ver
-     * [registerAddonChannel]); sem ele, o da lista M3U/Xtream.
+     * [registerAddonChannel]), depois o de Stalker resolvido no toque (só em
+     * memória, ver [resolveStalkerChannel]); sem ele, o da lista M3U/Xtream.
      */
     fun channel(id: String): LiveChannel? =
         synchronized(addonChannels) { addonChannels[id] }
+            ?: synchronized(stalkerResolved) { stalkerResolved[id] }
             ?: _state.value.channels.firstOrNull { it.id == id }
+
+    /**
+     * Canais Stalker com o link direto resolvido no toque (FIDALGO, lote
+     * v1.54.0) — só em memória, SEPARADO do mapa de addons p/ o canal não
+     * aparecer DUPLICADO na lista lateral do player (o Stalker já está em
+     * state.channels; o addon de TV não está).
+     */
+    private val stalkerResolved = LinkedHashMap<String, LiveChannel>()
 
     // ── Lote 12 (v1.22.0) — Gerenciar canais + Assign EPG + time shift ──
     // As personalizações do usuário (por perfil, em PlatformPrefs) valem em
@@ -1255,6 +1419,7 @@ class LiveTvRepository @Inject constructor(
                 o.optString("url"), o.optString("server"), o.optString("user"), o.optString("pass"), o.optString("epg"), o.optBoolean("on", true),
                 o.optBoolean("file", false),
                 o.optString("ua"), o.optString("ref"), o.optInt("tune", 0), o.optInt("coff", 0),
+                o.optString("smac"), o.optString("ssn"), o.optString("sdev"), o.optString("sdev2"), o.optString("ssig"),
             )
         }
     }.getOrDefault(emptyList())
@@ -1267,6 +1432,8 @@ class LiveTvRepository @Inject constructor(
                     .put("server", it.server).put("user", it.user).put("pass", it.pass).put("epg", it.epgUrl).put("on", it.enabled)
                     .put("file", it.isFileUri)
                     .put("ua", it.userAgent).put("ref", it.referer).put("tune", it.tuneTimeoutSecs).put("coff", it.catchupOffsetMin)
+                    .put("smac", it.stalkerMac).put("ssn", it.stalkerSerial).put("sdev", it.stalkerDeviceId)
+                    .put("sdev2", it.stalkerDeviceId2).put("ssig", it.stalkerSignature)
             )
         }
         prefs.edit().putString("sources", a.toString()).apply()

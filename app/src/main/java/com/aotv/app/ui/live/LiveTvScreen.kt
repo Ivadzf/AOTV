@@ -184,6 +184,17 @@ fun LiveTvScreen(
             // (/stream/tv/{id}.json) antes de abrir o player; sem stream, o
             // erro real aparece na tela e não navega.
             viewModel.playAddonChannel(channel.id) { onPlay(it) }
+        } else if (viewModel.isStalkerChannel(channel)) {
+            // Canal de Portal Stalker (FIDALGO, lote v1.54.0): o `cmd` cru do
+            // portal não toca — resolve o link direto (handshake → create_link)
+            // antes de abrir o player; sem link, o erro real é o Toast e não navega.
+            viewModel.playStalkerChannel(
+                channel.id,
+                onReady = { onPlay(it) },
+                onError = { msg ->
+                    android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_LONG).show()
+                },
+            )
         } else {
             onPlay(channel.id)
         }
