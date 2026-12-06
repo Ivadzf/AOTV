@@ -234,7 +234,12 @@ class UsenetStreamer(private var cfg: Usenet.Config) {
                 var ultimoErro: Exception? = null
                 for ((base, id) in tentativas) {
                     try {
-                        val parsed = resolverNzbDe(base, id, releaseLink)
+                        // O link do release vale SÓ para a tentativa do
+                        // PRINCIPAL — as cópias de reserva baixam pelo id,
+                        // como antes (o link é da origem; para as cópias ele
+                        // nem apontaria para o indexador certo).
+                        val linkPara = if (base == origem && id == releaseId) releaseLink else ""
+                        val parsed = resolverNzbDe(base, id, linkPara)
                         synchronized(this@Job) {
                             copiasRestantes = copiasRestantes.filter { (b, i) -> !(b == base && i == id) }
                         }

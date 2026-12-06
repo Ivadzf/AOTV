@@ -3560,22 +3560,33 @@ class PlayerSession(
         }
         if (audioAutoSyncJob?.isActive == true) return // já ouvindo
         audioAutoSyncRunning = true
-        // JOTV 1.0.33 (lote 11): o som do vídeo SÓ é analisado enquanto o
-        // ajuste sozinho compara os dois áudios — a faixa de áudio do vídeo
-        // volta durante a escuta (o tap precisa do PCM) e sai de novo no fim.
-        val escutaT0 = System.currentTimeMillis()
-        extSync?.audioDoVideoLigado(true)
+        // JOTV 1.0.33 (lote 11) + item 5 (lote 12): o som do vídeo SÓ é
+        // analisado enquanto o ajuste sozinho COMPARA os dois áudios — a
+        // faixa de áudio do vídeo reabilita quando a ESCUTA começa (o tap
+        // precisa do PCM) e sai de novo no fim. O atalho pelas falas
+        // embutidas (JOTV 1.0.32 item 5) nem escuta — ele lê os arquivos —
+        // então a faixa não reabilita nele.
+        var escutaT0 = 0L
         audioAutoSyncJob = launchAudioAutoSync(
             scope, mainAudioEnvelope, extEnv,
             currentDelaySec = { audioDelay },
             applyDelay = { d -> audioDelay = d },
+            // As URLs habilitam o atalho pelas falas embutidas — só
+            // qualifica quando os DOIS são arquivo local MKV; fora disso a
+            // escuta segue igual (e o onEscuta reabilita a faixa).
+            videoUrl = streamUrl,
+            extUrl = extUrl,
+            onEscuta = {
+                escutaT0 = System.currentTimeMillis()
+                extSync?.audioDoVideoLigado(true)
+            },
             onStatus = { msg -> audioAutoSyncStatus = msg; if (!auto) toastMsg = msg },
-            onFinish = { est ->
+            onFinish = { resultado ->
                 audioAutoSyncRunning = false
                 audioAutoSyncStatus = ""
                 extSync?.audioDoVideoLigado(false)
-                when {
-                    est == null -> {
+                when (val r = resultado) {
+                    null -> {
                         // A faixa do vídeo estava REABILITADA e mesmo assim
                         // nenhum PCM chegou na escuta: o aparelho não decodifica
                         // os dois áudios juntos (um Dolby por vez, passthrough) —
@@ -3584,8 +3595,19 @@ class PlayerSession(
                         toastMsg = if (videoSomCalou) AVISO_DOIS_AUDIOS
                         else "Não deu para acertar a sincronia sozinho. Se a voz não bater, use Ajustar sincronia."
                     }
-                    abs(est.lagSec) <= 0.15 -> toastMsg = "A sincronia do som já está certa (medida sozinha com ${est.overlapSec.toInt()} s de escuta)."
-                    else -> toastMsg = "Sincronia do som acertada sozinha (${audioDelayLabel(est.newDelaySec)} medido em ${est.overlapSec.toInt()} s)."
+                    // JOTV 1.0.32 item 5: a medida veio das falas embutidas
+                    // dos dois arquivos MKV locais (mesmo casamento da base
+                    // de legenda) — sem "s de escuta" nem correlação.
+                    is AudioAutoSyncOutcome.PelasFalas -> when {
+                        abs(r.medianOffsetMs) < AUTOSYNC_MIN_OFFSET_MS ->
+                            toastMsg = "A sincronia do som já está certa (medida sozinha pelas falas embutidas dos dois arquivos)."
+                        else ->
+                            toastMsg = "Sincronia do som acertada sozinha (${audioDelayLabel(r.newDelaySec)} medido pelas falas embutidas dos dois arquivos — ${r.matchedCues} falas casadas)."
+                    }
+                    is AudioAutoSyncOutcome.PelosPicos -> when {
+                        abs(r.est.lagSec) <= 0.15 -> toastMsg = "A sincronia do som já está certa (medida sozinha com ${r.est.overlapSec.toInt()} s de escuta)."
+                        else -> toastMsg = "Sincronia do som acertada sozinha (${audioDelayLabel(r.est.newDelaySec)} medido em ${r.est.overlapSec.toInt()} s)."
+                    }
                 }
             },
         )
