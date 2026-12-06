@@ -209,6 +209,19 @@ class MovieDetailViewModel @Inject constructor(
      * sorteio; aqui o #1 do detalhe é o #1 do player.
      */
     private val supportedCodecs by lazy { com.aotv.app.data.remote.deviceSupportedCodecs() }
+    // v1.54.0 (ref. CinemaOS DeviceVideoCaps): capacidades granulares por codec
+    // (perfil/nível, 4K, 10-bit) — o nome do codec não diz se o HEVC do aparelho
+    // chega a 4K ou Main10 (caso Prism: HEVC 4K HDR recusado no configure()).
+    // R4 do review (v1.54.0): o MediaCodecList não muda em runtime — medir
+    // 1× por processo (memo) em vez de 1× por tela de detalhe aberta.
+    private val videoCaps by lazy { com.aotv.app.data.remote.DeviceCapsMemo.current }
+
+    /** A4 (v1.54.0, review — correção 4): o aparelho toca a fonte com este
+     *  rótulo? Nome do codec + perfil medido (4K/10-bit). Com o filtro
+     *  "só o que toca" desligado, alimenta o selo "Não toca neste
+     *  aparelho" no cartão da fonte (mesmo caminho no celular e na TV). */
+    fun isPlayable(label: String): Boolean =
+        com.aotv.app.data.remote.isPlayableOnDevice(label, supportedCodecs, videoCaps)
 
     /** Última fonte à mão neste título, quando a pref "lembrar" está ligada. */
     fun lastPickForTitle(): com.aotv.app.data.local.LastSourcePick? {
@@ -229,6 +242,7 @@ class MovieDetailViewModel @Inject constructor(
             langFilter = prefs.sourceLangFilter,
             hideUnplayable = prefs.sourceHideUnplayable,
             supportedCodecs = supportedCodecs,
+            videoCaps = videoCaps,
             lastPick = lastPickForTitle(),
             originalFirst = prefs.sourceOriginalFirst,
             runtimeMin = _uiState.value.runtimeMin,
@@ -403,6 +417,12 @@ class MovieDetailViewModel @Inject constructor(
         val debridCached: Map<String, Boolean> = emptyMap(),
         /** Sigla do debrid em uso ("RD", "TB", "PM"). */
         val debridTag: String = "",
+        /**
+         * CinemaOS 14 (lote v1.54.0): modelo do nome da fonte debrid
+         * ({placeholders}). Vazio = o nome de sempre — a folha não reescreve
+         * nada (a pref é GLOBAL do aparelho).
+         */
+        val debridNameTemplate: String = "",
     ) {
         /** Fontes com o resultado do teste. [runtime] 0 desliga a checagem de outro filme. */
         fun factsOf(streams: List<com.aotv.app.data.remote.StremioStream>, runtime: Int) = streams.map {
@@ -552,6 +572,15 @@ class MovieDetailViewModel @Inject constructor(
             }
             try {
                 _uiState.update { it.copy(isLoading = true, sourcesLoading = true, error = null) }
+                // CinemaOS 14 (lote v1.54.0): modelo do nome da fonte debrid + a
+                // sigla do serviço em uso, lidos no começo do load — o modelo é
+                // pref GLOBAL; mudou nas Configurações, a folha nova já usa.
+                _uiState.update {
+                    it.copy(
+                        debridNameTemplate = runCatching { prefs.debridNameTemplate }.getOrDefault(""),
+                        debridTag = debrid.active()?.provider?.short ?: it.debridTag,
+                    )
+                }
             val apiKey = prefs.tmdbApiKey
             // Item de catálogo de addon sem par no TMDB (chegou com o id IMDb): resolve aqui,
             // agora que pode haver chave. Sem chave, o filme toca pelo id IMDb; a série fica

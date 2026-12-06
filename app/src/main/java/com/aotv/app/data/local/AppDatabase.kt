@@ -14,7 +14,7 @@ import com.aotv.app.data.local.entity.*
         WatchedEpisodeEntity::class,
         DownloadEntity::class,
     ],
-    version = 7,
+    version = 8,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -28,6 +28,17 @@ abstract class AppDatabase : RoomDatabase() {
         val MIGRATION_6_7 = object : Migration(6, 7) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE movie_history ADD COLUMN lastAddon TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
+        /**
+         * Versão 8 (CinemaOS 10, lote v1.54.0): a legenda salva junto com o
+         * download — 4 colunas novas em `downloads`, todas TEXT NOT NULL
+         * DEFAULT '' (downloads antigos ficam como estão: sem legenda).
+         */
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                MIGRATION_7_8_SQL.forEach { db.execSQL(it) }
             }
         }
         /**
@@ -72,4 +83,16 @@ internal val MIGRATION_5_6_SQL: List<String> = listOf(
     "INSERT INTO `watched_episodes_new` (`profileId`, `seriesTmdbId`, `season`, `episode`, `watchedAt`) SELECT 'main', `seriesTmdbId`, `season`, `episode`, `watchedAt` FROM `watched_episodes`",
     "DROP TABLE `watched_episodes`",
     "ALTER TABLE `watched_episodes_new` RENAME TO `watched_episodes`",
+)
+
+/**
+ * SQL da migração 7 para 8 (CinemaOS 10, lote v1.54.0), separado p/ o teste
+ * rodar o mesmo texto num SQLite de verdade (mesmo padrão da 5→6): 4
+ * colunas da legenda do download, todas TEXT NOT NULL DEFAULT ''.
+ */
+internal val MIGRATION_7_8_SQL: List<String> = listOf(
+    "ALTER TABLE `downloads` ADD COLUMN `subtitleUrl` TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE `downloads` ADD COLUMN `subtitleLang` TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE `downloads` ADD COLUMN `subtitleLabel` TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE `downloads` ADD COLUMN `subtitleLocalUri` TEXT NOT NULL DEFAULT ''",
 )

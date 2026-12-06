@@ -434,6 +434,10 @@ class SettingsViewModel @Inject constructor(
     val appUpdateBackgroundEnabled: StateFlow<Boolean> = platformPrefs.appUpdateBackgroundEnabledFlow
     fun setAppUpdateBackgroundEnabled(v: Boolean) { platformPrefs.appUpdateBackgroundEnabled = v }
 
+    /** Canal de atualização (CinemaOS 5, lote 10): "stable" (padrão) ou "beta" (aceita pré-lançamento). */
+    val appUpdateChannel: StateFlow<String> = platformPrefs.appUpdateChannelFlow
+    fun setAppUpdateChannel(v: String) { platformPrefs.appUpdateChannel = v }
+
     /** Tag da versão cujo APK já foi baixado e conferido em 2º plano ("" = nada pronto). */
     val updateReadyTag: StateFlow<String> = platformPrefs.appUpdateReadyTagFlow
     /** O APK pronto teve o SHA-256 conferido (false = só o tamanho). */
@@ -600,6 +604,28 @@ class SettingsViewModel @Inject constructor(
 
     val liveRefreshEpgHours: StateFlow<Int> = platformPrefs.liveRefreshEpgHoursFlow
     fun setLiveRefreshEpgHours(v: Int) { platformPrefs.liveRefreshEpgHours = v }
+
+    // FIDAL 5/7 (lote v1.54.0): modo da atualização do guia, logos do feed
+    // e prioridade das fontes de EPG (subir/descer).
+    val liveRefreshEpgMode: StateFlow<Int> = platformPrefs.liveRefreshEpgModeFlow
+    fun setLiveRefreshEpgMode(v: Int) { platformPrefs.liveRefreshEpgMode = v }
+
+    val liveEpgUseFeedLogos: StateFlow<Boolean> = platformPrefs.liveEpgUseFeedLogosFlow
+    fun setLiveEpgUseFeedLogos(v: Boolean) { platformPrefs.liveEpgUseFeedLogos = v }
+
+    /** Feeds de guia conhecidos, na ordem de prioridade salva. */
+    val liveEpgFeedOrder: List<String> get() = platformPrefs.liveEpgFeedOrder
+
+    /** Move o feed na prioridade (delta -1 sobe, +1 desce). */
+    fun moveEpgFeed(url: String, delta: Int) {
+        val cur = platformPrefs.liveEpgFeedOrder.toMutableList()
+        val i = cur.indexOf(url)
+        if (i < 0) return
+        val j = (i + delta).coerceIn(0, cur.size - 1)
+        if (i == j) return
+        cur.removeAt(i).also { cur.add(j, it) }
+        platformPrefs.liveEpgFeedOrder = cur
+    }
 
     val liveShowLogos: StateFlow<Boolean> = platformPrefs.liveShowLogosFlow
     fun setLiveShowLogos(v: Boolean) { platformPrefs.liveShowLogos = v }

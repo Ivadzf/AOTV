@@ -369,6 +369,32 @@ class LiveTvViewModel @Inject constructor(
             }
         }
     }
+    /**
+     * FIDALGO (lote v1.54.0): o canal é de Portal Stalker? O `cmd` cru do
+     * portal não toca — o toque resolve o link direto antes de abrir o player
+     * (mesma ideia do canal de addon, [playAddonChannel]).
+     */
+    fun isStalkerChannel(channel: LiveChannel): Boolean =
+        repo.state.value.sources.firstOrNull { it.id == channel.sourceId }?.type == LiveSourceType.STALKER
+
+    /**
+     * Resolve o link direto do canal Stalker (handshake → create_link, no
+     * repo — o canal resolvido fica só em memória) e chama [onReady] com o
+     * id p/ o player achar. Falhou: chama [onError] com o motivo real e NÃO
+     * navega — o player não teria o que tocar.
+     */
+    fun playStalkerChannel(channelId: String, onReady: (String) -> Unit, onError: (String) -> Unit) {
+        viewModelScope.launch {
+            val channel = repo.channel(channelId)
+            if (channel == null) { onError("Canal não encontrado na lista"); return@launch }
+            val r = repo.resolveStalkerChannel(channel)
+            r.fold(
+                onSuccess = { onReady(channelId) },
+                onFailure = { e -> onError(e.message ?: "Não deu para abrir o canal no portal") },
+            )
+        }
+    }
+
     /** Guia instantâneo (Lote 12, v1.22.0): atualiza o EPG em 2º plano quando passou o intervalo — a grade já abriu com o salvo. */
     fun refreshEpgIfStale() { viewModelScope.launch { repo.refreshEpgIfStale() } }
     fun setFilter(f: String) { filter.value = f }
@@ -663,6 +689,33 @@ class LiveSourcesViewModel @Inject constructor(private val repo: LiveTvRepositor
         }
     }
 
+    /** FIDALGO (lote v1.54.0): cadastra Portal Stalker (confere o handshake antes de salvar). */
+    fun addStalker(name: String, portal: String, mac: String, serial: String, deviceId: String, deviceId2: String, signature: String, epg: String) {
+        if (_ui.value.busy != null) return
+        _ui.update { it.copy(busy = "stalker", error = null, message = null) }
+        viewModelScope.launch {
+            val s = repo.addStalker(name, portal, mac, serial, deviceId, deviceId2, signature, epg).getOrElse { e ->
+                _ui.update { it.copy(busy = null, error = e.message) }; return@launch
+            }
+            repo.refresh(true)
+            val n = repo.state.value.channels.count { it.sourceId == s.id }
+            _ui.update { it.copy(busy = null, message = "$n canais de ${s.name}") }
+        }
+    }
+
+    /** FIDALGO (lote v1.54.0): edita Portal Stalker (revalida; portal novo recarrega os canais). */
+    fun updateStalker(id: String, name: String, portal: String, mac: String, serial: String, deviceId: String, deviceId2: String, signature: String, epg: String) {
+        if (_ui.value.busy != null) return
+        _ui.update { it.copy(busy = "stalker", error = null, message = null) }
+        viewModelScope.launch {
+            val s = repo.updateStalker(id, name, portal, mac, serial, deviceId, deviceId2, signature, epg).getOrElse { e ->
+                _ui.update { it.copy(busy = null, error = e.message) }; return@launch
+            }
+            val n = repo.state.value.channels.count { it.sourceId == s.id }
+            _ui.update { it.copy(busy = null, message = "$n canais de ${s.name}") }
+        }
+    }
+
     /** Atualiza os dados da conta Xtream (status, vencimento, telas em uso). */
     fun refreshAccount(id: String) {
         if (_ui.value.busy != null) return
@@ -675,6 +728,32 @@ class LiveSourcesViewModel @Inject constructor(private val repo: LiveTvRepositor
                 " · vence em ${java.text.SimpleDateFormat("dd/MM/yyyy", java.util.Locale("pt", "BR")).format(java.util.Date(acc.expiresAt))}"
             } else ""
             _ui.update { it.copy(busy = null, message = "Conta atualizada: ${acc.status}$whenText") }
+        }
+    }
+
+    /** OwnTV 4 (lote v1.54.0): testa a fonte (acesso/assinatura/conexões) com veredito. */
+    fun testSource(id: String) {
+        if (_ui.value.busy != null) return
+        _ui.update { it.copy(busy = "test", error = null, message = null) }
+        viewModelScope.launch {
+            val verdict = repo.testSource(id).getOrElse { e ->
+                _ui.update { it.copy(busy = null, error = e.message) }
+                return@launch
+            }
+            _ui.update { it.copy(busy = null, message = verdict) }
+        }
+    }
+
+    /** OwnTV 3 (lote v1.54.0): salva os ajustes por fonte (UA/Referer/Desistir após/Catch-up). */
+    fun updateTuning(id: String, userAgent: String, referer: String, tuneTimeoutSecs: Int, catchupOffsetMin: Int) {
+        if (_ui.value.busy != null) return
+        _ui.update { it.copy(busy = "tuning", error = null, message = null) }
+        viewModelScope.launch {
+            val updated = repo.updateTuning(id, userAgent, referer, tuneTimeoutSecs, catchupOffsetMin).getOrElse { e ->
+                _ui.update { it.copy(busy = null, error = e.message) }
+                return@launch
+            }
+            _ui.update { it.copy(busy = null, message = "Ajustes de ${updated.name} salvos") }
         }
     }
 
@@ -773,6 +852,27 @@ class LiveChannelManagerViewModel @Inject constructor(
             .filter { needle.isBlank() || it.second > 0 }
             .sortedWith(compareByDescending<Pair<Triple<String, String, String>, Int>> { it.second }.thenBy { it.first.third })
             .map { it.first }
+    }
+
+    /**
+     * FIDAL 5 (lote v1.54.0): a MELHOR escolha de guia para o canal (sem
+     * busca), com o score — base da sugestão aceitar/dispensar do diálogo de
+     * Assign EPG ([com.aotv.app.data.live.EpgMatch] decide o limiar).
+     */
+    fun bestEpgChoice(targetName: String): Pair<Triple<String, String, String>, Int>? {
+        val q = epgClean(targetName)
+        if (q.isEmpty()) return null
+        return epgChoices()
+            .map { it to epgScore(q, it.second, "") }
+            .maxByOrNull { it.second }
+    }
+
+    fun isEpgSuggestionDismissed(channelId: String, epgId: String): Boolean =
+        com.aotv.app.data.live.EpgMatch.dismissKey(channelId, epgId) in prefs.liveEpgSuggestDismissed
+
+    fun dismissEpgSuggestion(channelId: String, epgId: String) {
+        prefs.liveEpgSuggestDismissed =
+            prefs.liveEpgSuggestDismissed + com.aotv.app.data.live.EpgMatch.dismissKey(channelId, epgId)
     }
 
     private fun epgScore(qClean: String, choiceName: String, needle: String): Int {

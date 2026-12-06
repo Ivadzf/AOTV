@@ -36,7 +36,70 @@ import kotlin.math.sqrt
  * Tolerância ao corte no começo da dublada: o corte é um offset fixo — entra
  * no próprio d que o passo 4 mede. Onde os dois áudios se sobrepõem (trilha),
  * a correlação continua achando o L correto.
+ *
+ * ATALHO pelas falas embutidas (JOTV 1.0.32 item 5, lote v1.54.0 — correção
+ * do review): quando o VÍDEO e o SOM de outra fonte são ambos ARQUIVO LOCAL
+ * MKV (`file://`), o palpite sai INSTANTÂNEO das falas embutidas dos DOIS
+ * arquivos ([MatroskaSubtitles.cuesDeArquivo]) casadas por texto normalizado
+ * — o MESMO casamento da base de legenda ([estimateSubDelay], com as MESMAS
+ * travas de certeza). A correlação de picos de som continua como o caminho
+ * de sempre: roda quando o atalho não qualifica (arquivos fora de disco
+ * local, sem legenda embutida, falas de idiomas diferentes que não casam,
+ * poucas falas ou mediana fora da faixa).
  */
+
+/**
+ * Resultado do "Ajustar sozinho" do som: DE ONDE veio a medida e o que achou.
+ * A tela usa isso p/ o toast dizer a fonte da medida (a via das falas não tem
+ * "s de escuta" nem correlação — inventar esses números seria mentir).
+ */
+sealed interface AudioAutoSyncOutcome {
+    /**
+     * JOTV 1.0.32 item 5 — mediu pelas FALAS EMBUTIDAS dos dois arquivos MKV
+     * locais (mesmo casamento por texto da base de legenda).
+     */
+    data class PelasFalas(
+        /** Falas casadas por texto entre os dois arquivos. */
+        val matchedCues: Int,
+        /** Mediana do desvio `fala do som − fala do vídeo`, em ms. */
+        val medianOffsetMs: Long,
+        /** Delay NOVO a aplicar no som (a mediana já vem como precisa). */
+        val newDelaySec: Double,
+    ) : AudioAutoSyncOutcome
+
+    /** Mediu pela correlação dos picos de som (o caminho de sempre). */
+    data class PelosPicos(val est: AutoAudioSyncEstimate) : AudioAutoSyncOutcome
+}
+
+/**
+ * JOTV 1.0.32 item 5 (lote v1.54.0, correção do review) — palpite do atraso
+ * do SOM pelas falas embutidas: quando [videoUrl] e [extUrl] são ambos
+ * ARQUIVO LOCAL MKV (`file://`), lê as falas embutidas dos DOIS
+ * ([MatroskaSubtitles.cuesDeArquivo]) e casa por texto normalizado via
+ * [estimateSubDelay] — que já traz as MESMAS travas de certeza da correlação
+ * (≥ [AUTOSYNC_MIN_MATCHES] falas casadas e mediana dentro de ±10 s
+ * [AUTOSYNC_MAX_OFFSET_MS]).
+ *
+ * O sinal: a mediana é `fala do som − fala do vídeo` — a linha que soa
+ * `median` ms DEPOIS da do vídeo precisa do som ADIANTADO nesse tanto, que é
+ * exatamente o ajuste negativo que [estimateSubDelay] já devolve (mesma
+ * conta da legenda externa). O desvio medido é ABSOLUTO (são as timelines
+ * dos dois arquivos) e SUBSTITUI o ajuste manual, como na legenda.
+ *
+ * Null = não qualifica — não são file://, não são MKV, algum não tem legenda
+ * embutida legível, falas não casam (idiomas diferentes — dublagem raramente
+ * tem SDH no idioma do original), poucas falas ou mediana fora da faixa. Aí a
+ * correlação de picos de som segue como o caminho de sempre (fallback).
+ */
+suspend fun palpitePelasFalas(videoUrl: String?, extUrl: String?): AutoSyncEstimate? {
+    if (videoUrl == null || extUrl == null) return null
+    if (!videoUrl.startsWith("file://") || !extUrl.startsWith("file://")) return null
+    if (!MatroskaChapters.isMkvUrl(videoUrl) || !MatroskaChapters.isMkvUrl(extUrl)) return null
+    val doVideo = runCatching { MatroskaSubtitles.cuesDeArquivo(videoUrl) }.getOrDefault(emptyList())
+    val doSom = runCatching { MatroskaSubtitles.cuesDeArquivo(extUrl) }.getOrDefault(emptyList())
+    if (doVideo.isEmpty() || doSom.isEmpty()) return null
+    return estimateSubDelay(doVideo, doSom)
+}
 
 /** Faixa de lag que a correlação varre (±60 s, degrau de 100 ms = 10 Hz). */
 private const val LAG_RANGE_SEC = 60.0
@@ -245,6 +308,13 @@ object AudioAutoSync {
  */
 private const val MAX_LISTEN_MS = 120_000L
 
+/**
+ * Ouve os dois áudios e acerta o atraso sozinho. Com [videoUrl] e [extUrl]
+ * fornecidos, tenta PRIMEIRO o atalho pelas falas embutidas
+ * ([palpitePelasFalas] — JOTV 1.0.32 item 5): qualificou, aplica e termina
+ * sem escutar nada; não qualificou, cai na correlação de picos de som, que
+ * é o caminho de sempre (fallback).
+ */
 fun launchAudioAutoSync(
     scope: kotlinx.coroutines.CoroutineScope,
     main: AudioEnvelopeTrack,
@@ -252,18 +322,48 @@ fun launchAudioAutoSync(
     currentDelaySec: () -> Double,
     applyDelay: (Double) -> Unit,
     onStatus: (String) -> Unit,
-    onFinish: (AutoAudioSyncEstimate?) -> Unit,
+    onFinish: (AudioAutoSyncOutcome?) -> Unit,
+    videoUrl: String? = null,
+    extUrl: String? = null,
+    // Lote v1.54.0 (correção do review): dispara QUANDO a escuta começa —
+    // a tela reabilita a faixa de áudio do vídeo aí (o tap precisa do PCM);
+    // o atalho pelas falas nem escuta, então nunca o dispara.
+    onEscuta: () -> Unit = {},
+    // Ganchos de teste: a produção usa os valores de sempre
+    // ([MAX_LISTEN_MS] e [CHECK_EVERY_MS]); os testes do fallback passam
+    // janelas curtas p/ não esperar 2 min de escuta de verdade.
+    maxListenMs: Long = MAX_LISTEN_MS,
+    checkEveryMs: Long = CHECK_EVERY_MS,
 ): Job = scope.launch {
+    // JOTV 1.0.32 item 5 (lote v1.54.0, correção do review) — o palpite pelas
+    // falas embutidas dos dois MKVs locais vem ANTES da escuta. A leitura dos
+    // arquivos é IO de disco — fora da Main.
+    if (videoUrl != null && extUrl != null) {
+        onStatus("Medindo pelas falas embutidas dos dois arquivos…")
+        val palpite = withContext(Dispatchers.IO) { palpitePelasFalas(videoUrl, extUrl) }
+        if (palpite != null) {
+            applyDelay(palpite.adjustmentSec)
+            onFinish(
+                AudioAutoSyncOutcome.PelasFalas(
+                    matchedCues = palpite.matchedCues,
+                    medianOffsetMs = palpite.medianOffsetMs,
+                    newDelaySec = palpite.adjustmentSec,
+                ),
+            )
+            return@launch
+        }
+    }
+    onEscuta()
     onStatus("Ouvindo os dois áudios…")
     val t0 = System.currentTimeMillis()
-    while (System.currentTimeMillis() - t0 < MAX_LISTEN_MS) {
-        delay(CHECK_EVERY_MS)
+    while (System.currentTimeMillis() - t0 < maxListenMs) {
+        delay(checkEveryMs)
         // A correlação é matemática pesada (até ~1200 lags × buckets) —
         // fora da Main.
         val est = withContext(Dispatchers.Default) { AudioAutoSync.estimate(main, ext, currentDelaySec()) }
         if (est != null) {
             applyDelay(est.newDelaySec)
-            onFinish(est)
+            onFinish(AudioAutoSyncOutcome.PelosPicos(est))
             return@launch
         }
     }

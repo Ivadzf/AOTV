@@ -78,6 +78,8 @@ data class AppRelease(
     val sha256: String = "",
     val changelog: String = "",
     val abi: String = "",
+    /** CinemaOS 5 (lote 10): pré-lançamento da release — o canal estável pula. */
+    val prerelease: Boolean = false,
 )
 
 /** APK baixado e conferido. [hashVerified] = o SHA-256 do feed foi conferido (false = só o tamanho). */
@@ -173,6 +175,7 @@ fun pickApkAsset(json: JSONObject, supportedAbis: Array<String> = Build.SUPPORTE
             sha256 = parseSha256FromBody(body, abi),
             changelog = body,
             abi = abi,
+            prerelease = json.optBoolean("prerelease", false),
         )
         if (abi.isNotEmpty() && abi == wantedAbi) return release
         if (abi.isEmpty() && universal == null) universal = release
@@ -232,6 +235,48 @@ fun assetAbi(fileName: String): String {
         else -> ""
     }
 }
+
+/**
+ * Canal de atualização do aparelho (CinemaOS item 5, lote 10 v1.54.0):
+ * STABLE segue como sempre — a release mais recente oficial, que é o que
+ * `releases/latest` e o feed `updates.json` devolvem. BETA olha a LISTA de
+ * releases e aceita também pré-lançamento (`prerelease: true`).
+ */
+object UpdateChannels {
+    const val STABLE = "stable"
+    const val BETA = "beta"
+
+    /** Normaliza o valor da pref: qualquer coisa que não seja "beta" é estável (padrão seguro). */
+    fun normalize(raw: String): String = if (raw.trim().lowercase() == BETA) BETA else STABLE
+
+    /** O canal aceita pré-lançamento? Só o beta. */
+    fun aceitaPrerelease(canal: String): Boolean = normalize(canal) == BETA
+}
+
+/**
+ * Extrai as releases da LISTA `GET /repos/…/releases` (caminho do canal
+ * beta): só entram releases com asset .apk oficial ([pickApkAsset] não-nulo),
+ * na ordem do JSON (mais nova primeiro, ordem do GitHub). Corpo inválido ou
+ * vazio = lista vazia — o chamador trata como "nada elegível", nunca inventa.
+ */
+fun parseReleasesList(body: String, supportedAbis: Array<String> = Build.SUPPORTED_ABIS): List<AppRelease> {
+    if (body.isBlank()) return emptyList()
+    val arr = runCatching { org.json.JSONArray(body) }.getOrNull() ?: return emptyList()
+    val out = ArrayList<AppRelease>(arr.length())
+    for (i in 0 until arr.length()) {
+        val obj = arr.optJSONObject(i) ?: continue
+        pickApkAsset(obj, supportedAbis)?.let { out.add(it) }
+    }
+    return out
+}
+
+/**
+ * A release do canal: a primeira da lista (mais nova) que o canal aceita —
+ * beta aceita pré-lançamento, estável pula `prerelease = true`. null =
+ * nenhuma release elegível ([UpdateCheckResult.NoReleases] no chamador).
+ */
+fun pickChannelRelease(releases: List<AppRelease>, beta: Boolean): AppRelease? =
+    releases.firstOrNull { beta || !it.prerelease }
 
 /**
  * A ABI do aparelho p/ baixar: a primeira de [supportedAbis] que o feed
@@ -313,6 +358,8 @@ class AppUpdateService @Inject constructor(
     companion object {
         const val REPO = "Ivadzf/AOTV"
         const val LATEST_RELEASE_URL = "https://api.github.com/repos/$REPO/releases/latest"
+        /** Canal beta (CinemaOS 5, lote 10): a LISTA de releases, mais nova primeiro, inclui pré-lançamento. */
+        const val RELEASES_LIST_URL = "https://api.github.com/repos/$REPO/releases?per_page=30"
         /** Feed do Lote 18 (v1.28.0): versão + changelog + sha256/size por ABI. Arquivo na raiz do repo. */
         const val UPDATE_FEED_URL = "https://raw.githubusercontent.com/Ivadzf/AOTV/main/updates.json"
         const val FILE_PROVIDER_AUTHORITY = "com.aotv.app.fileprovider"
@@ -362,6 +409,13 @@ class AppUpdateService @Inject constructor(
     suspend fun checkLatest(): UpdateCheckResult = withContext(Dispatchers.IO) {
         val installed = parseVersionTag(installedVersionName)
             ?: return@withContext UpdateCheckResult.Error("Versão instalada inválida: $installedVersionName")
+        // Canal beta (CinemaOS 5, lote 10): o feed `updates.json` só descreve
+        // o latest ESTÁVEL, então o beta vai direto p/ a lista de releases
+        // (mais nova primeiro, incluindo pré-lançamento). A URL do asset
+        // continua presa à release oficial do repo ([isApkAssetUrl]).
+        if (UpdateChannels.aceitaPrerelease(prefs.appUpdateChannel)) {
+            return@withContext checkChannelBeta(installed)
+        }
         fetchFeedRelease()?.let { feedRelease ->
             val feedVersion = parseVersionTag(feedRelease.tag)
             if (feedVersion != null && compareVersions(feedVersion, installed) >= 0) {
@@ -404,6 +458,42 @@ class AppUpdateService @Inject constructor(
             else UpdateCheckResult.UpToDate(release.tag)
         }
     }
+
+    /**
+     * Checagem do canal BETA (CinemaOS 5, lote 10): lista de releases do
+     * repo, mais nova primeiro, aceitando pré-lançamento. Mesmos cuidados
+     * do caminho estável — 404/sem elegível = NoReleases (nunca "está
+     * atualizado" inventado), erro de rede volta em Error, changelog é
+     * guardado p/ o "What's new" e a marca de última checagem é gravada.
+     */
+    private suspend fun checkChannelBeta(installed: Triple<Int, Int, Int>): UpdateCheckResult =
+        withContext(Dispatchers.IO) {
+            val req = Request.Builder()
+                .url(RELEASES_LIST_URL)
+                .header("Accept", "application/vnd.github+json")
+                .header("User-Agent", "AOTV/${BuildConfig.VERSION_NAME} (Android)")
+                .build()
+            val resp = runCatching { http.newCall(req).execute() }.getOrElse { e ->
+                return@withContext UpdateCheckResult.Error(e.message ?: e.javaClass.simpleName)
+            }
+            resp.use {
+                if (it.code == 404) return@withContext UpdateCheckResult.NoReleases
+                if (!it.isSuccessful) {
+                    return@withContext UpdateCheckResult.Error("GitHub respondeu HTTP ${it.code}")
+                }
+                val body = it.body?.string().orEmpty()
+                if (body.isBlank()) return@withContext UpdateCheckResult.Error("Resposta vazia do GitHub")
+                prefs.appUpdateLastCheck = System.currentTimeMillis()
+                prefs.appUpdateLastCheckVersion = installedVersionName
+                val release = pickChannelRelease(parseReleasesList(body), beta = true)
+                    ?: return@withContext UpdateCheckResult.NoReleases
+                val latest = parseVersionTag(release.tag)
+                    ?: return@withContext UpdateCheckResult.Error("Tag da release inválida: ${release.tag}")
+                saveChangelog(release)
+                if (compareVersions(latest, installed) > 0) UpdateCheckResult.Available(release)
+                else UpdateCheckResult.UpToDate(release.tag)
+            }
+        }
 
     /**
      * Lê o feed `updates.json`. null = feed ausente, sem rede, inválido

@@ -33,6 +33,10 @@ interface DownloadDao {
     @Query("UPDATE downloads SET downloadId = :downloadId, status = :status WHERE id = :id")
     suspend fun updateDownload(id: String, downloadId: Long, status: String)
 
+    /** Registra a legenda salva junto com o download (CinemaOS 10, lote v1.54.0). */
+    @Query("UPDATE downloads SET subtitleUrl = :url, subtitleLang = :lang, subtitleLabel = :label, subtitleLocalUri = :localUri WHERE id = :id")
+    suspend fun updateSubtitle(id: String, url: String, lang: String, label: String, localUri: String)
+
     @Delete
     suspend fun delete(entity: DownloadEntity)
 }

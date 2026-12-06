@@ -17,4 +17,12 @@ data class DownloadEntity(
     val downloadId: Long = 0,           // id do DownloadManager
     val status: String = "downloading", // downloading | done | failed | queued ("queued" = na fila aguardando Wi-Fi, Lote 5)
     val createdAt: Long = 0,
+    // ── CinemaOS 10 (lote v1.54.0) — legenda salva junto com o vídeo ──
+    // Quando o download conclui, o app busca a melhor legenda do título
+    // (OpenSubtitles/addon, idioma do perfil) e guarda o arquivo .srt ao
+    // lado do vídeo; o player offline lê daqui (sem rede).
+    val subtitleUrl: String = "",       // URL de origem da legenda (dedupe/auditoria)
+    val subtitleLang: String = "",      // código do idioma ("pob", "eng"…)
+    val subtitleLabel: String = "",     // rótulo p/ o painel de legendas
+    val subtitleLocalUri: String = "",  // file:// do .srt salvo; vazio = sem legenda
 )

@@ -120,6 +120,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -143,6 +144,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -161,6 +163,7 @@ import com.aotv.app.data.recordings.ScheduledRecording
 import com.aotv.app.data.remote.AppUpdateService
 import com.aotv.app.data.local.PlatformMode
 import com.aotv.app.data.local.SubLangs
+import com.aotv.app.ui.movies.AutoSkipTypes
 import com.aotv.app.ui.movies.MpvScripts
 import com.aotv.app.ui.movies.PlayerPrefsViewModel
 import com.aotv.app.ui.movies.SUB_BG_OPACITIES
@@ -1996,16 +1999,45 @@ private fun StreamsPage(
         var usenetUser by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(usenetPrefs.usenetUser) }
         var usenetPass by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(usenetPrefs.usenetPass) }
         var usenetPassVisible by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
-        var newznabBase by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(usenetPrefs.newznabBase) }
-        var newznabKey by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(usenetPrefs.newznabApiKey) }
-        var newznabKeyVisible by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
         var usenetUa by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(usenetPrefs.usenetUserAgent) }
-        val usenetReady = usenetHost.isNotBlank() && (usenetPort.toIntOrNull() ?: 0) > 0 &&
-            newznabBase.isNotBlank() && newznabKey.isNotBlank()
+        // U2 (JOTV 1.0.31 item 6, lote v1.54.0): provedor de reserva para artigos estragados.
+        var usenetBackupHost by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(usenetPrefs.usenetBackupHost) }
+        var usenetBackupPort by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(usenetPrefs.usenetBackupPort.toString()) }
+        var usenetBackupSsl by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(usenetPrefs.usenetBackupSsl) }
+        var usenetBackupUser by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(usenetPrefs.usenetBackupUser) }
+        var usenetBackupPass by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(usenetPrefs.usenetBackupPass) }
+        var usenetBackupPassVisible by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+        // ── U1 (JOTV 1.0.31, lote v1.54.0) — VÁRIOS indexadores Newznab ──
+        // A mesma versão em vários indexadores vira um resultado só; o NZB
+        // sai do de prioridade mais alta (1 a 5; no empate, o que respondeu
+        // mais rápido) e, se a cópia falhar ou perder artigos, o app passa
+        // para a cópia do outro indexador. Cada indexador tem Testar,
+        // Caminho da API, Prioridade, Ligar/Desligar e Remover (as opções
+        // do JOTV). O cadastro singular antigo migra para o 1º da lista.
+        val usenetEscopo = androidx.compose.runtime.rememberCoroutineScope()
+        val usenetIndexers = androidx.compose.runtime.remember {
+            androidx.compose.runtime.mutableStateListOf<com.aotv.app.data.usenet.UsenetIndexer>()
+        }
+        val usenetTestes = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateMapOf<String, String>() }
+        val usenetChaveVisivel = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateMapOf<String, Boolean>() }
+        var novaIndexerBase by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf("") }
+        var novaIndexerKey by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf("") }
+        var novaIndexerKeyVisible by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+        androidx.compose.runtime.LaunchedEffect(Unit) {
+            val carregada = withContext(Dispatchers.IO) { com.aotv.app.data.usenet.UsenetIndexers.load(usenetPrefs) }
+            usenetIndexers.clear()
+            usenetIndexers.addAll(carregada)
+        }
+        // Cada mudança salva na hora (a lista inteira vai no cofre, é leve).
+        val salvarIndexers: () -> Unit = {
+            usenetEscopo.launch(Dispatchers.IO) { com.aotv.app.data.usenet.UsenetIndexers.save(usenetPrefs, usenetIndexers.toList()) }
+        }
+        val indexersOk = usenetIndexers.any { it.enabled && it.ok }
+        val usenetReady = usenetHost.isNotBlank() && (usenetPort.toIntOrNull() ?: 0) > 0 && indexersOk
 
         SettingsSection("Usenet (NNTP + Newznab)")
         Text(
-            "Provedor Usenet e indexador Newznab são SEUS — nada vem embutido. Com os dois cadastrados, releases da Usenet aparecem na folha de fontes como fonte nntp (só arquivo único; RAR comprimido ou com senha não toca, como no JOTV).",
+            "Provedor Usenet e indexador Newznab são SEUS — nada vem embutido. Com os dois cadastrados, releases da Usenet aparecem na folha de fontes como fonte nntp (só arquivo único: partes .001/.002 juntam e pacote de temporada abre o episódio pedido; RAR comprimido ou com senha não toca, como no JOTV).",
             fontSize = 14.sp, color = TextSecondary, lineHeight = 20.sp,
         )
         Spacer(Modifier.height(8.dp))
@@ -2031,13 +2063,109 @@ private fun StreamsPage(
             }
         }
         Spacer(Modifier.height(8.dp))
+        // U2 (JOTV 1.0.31 item 6, lote v1.54.0): provedor de reserva — artigo estragado
+        // no provedor principal é pedido de novo na reserva antes de a fonte falhar.
         SettingsCard {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                // Lote v1.53.0: alguns indexadores só respondem no caminho "/Api"
-                // (case-sensitive) — o app tenta /api e /Api sozinho; quem quiser
-                // fixar, cola a base já com o caminho.
-                UsenetTextField("Base do indexador Newznab", newznabBase, { newznabBase = it }, "https://seu-indexador.com  (/api é colocado sozinho)")
-                UsenetTextField("API key do indexador", newznabKey, { newznabKey = it }, "cole a chave aqui", secret = true, visible = newznabKeyVisible, onToggleVisible = { newznabKeyVisible = !newznabKeyVisible })
+                Text("Provedor de reserva (opcional)", fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = TextPrimary)
+                Text(
+                    "Quando um artigo vier estragado (CRC não bate, truncado) ou a conexão caia no meio de um artigo, o app refaz o pedido no provedor de reserva antes de desistir da fonte. Vazio = sem reserva.",
+                    fontSize = 13.sp, color = TextSecondary, lineHeight = 18.sp,
+                )
+                UsenetTextField("Host do provedor de reserva", usenetBackupHost, { usenetBackupHost = it }, "news.reserva.com (vazio = sem reserva)")
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        UsenetTextField("Porta", usenetBackupPort, { usenetBackupPort = it.filter { c -> c.isDigit() }.take(5) }, "563")
+                    }
+                    com.aotv.app.ui.common.SettingsRow(
+                        icon = Icons.Default.Lock,
+                        title = "SSL",
+                        sub = if (usenetBackupSsl) "Conexão cifrada (porta 563/SSL)" else "Conexão sem cifrar (porta 119)",
+                        trailing = { Switch(checked = usenetBackupSsl, onCheckedChange = { usenetBackupSsl = it }, modifier = Modifier.focusProperties { canFocus = false }) },
+                        onClick = { usenetBackupSsl = !usenetBackupSsl },
+                        grouped = true,
+                        modifier = Modifier.weight(1.4f),
+                    )
+                }
+                UsenetTextField("Usuário da reserva", usenetBackupUser, { usenetBackupUser = it }, "seu usuário")
+                UsenetTextField("Senha da reserva", usenetBackupPass, { usenetBackupPass = it }, "sua senha", secret = true, visible = usenetBackupPassVisible, onToggleVisible = { usenetBackupPassVisible = !usenetBackupPassVisible })
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        SettingsCard {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Indexadores Newznab", fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = TextPrimary)
+                Text(
+                    "Pode cadastrar mais de um: a mesma versão em vários indexadores vira um resultado só, o NZB sai do de prioridade mais alta (no empate, o que respondeu mais rápido) e, se a cópia falhar, o app usa a de outro indexador.",
+                    fontSize = 13.sp, color = TextSecondary, lineHeight = 18.sp,
+                )
+                usenetIndexers.forEachIndexed { i, ix ->
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                            Text(
+                                com.aotv.app.data.usenet.UsenetIndexers.hostOf(ix.base).ifBlank { ix.base },
+                                fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = TextPrimary,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Switch(
+                                checked = ix.enabled,
+                                onCheckedChange = { ligado -> usenetIndexers[i] = ix.copy(enabled = ligado); salvarIndexers() },
+                                modifier = Modifier.focusProperties { canFocus = false },
+                            )
+                        }
+                        UsenetTextField(
+                            "API key do indexador", ix.apiKey,
+                            { v -> usenetIndexers[i] = usenetIndexers[i].copy(apiKey = v); salvarIndexers() }, "cole a chave aqui",
+                            secret = true,
+                            visible = usenetChaveVisivel[ix.base] == true,
+                            onToggleVisible = { usenetChaveVisivel[ix.base] = !(usenetChaveVisivel[ix.base] == true) },
+                        )
+                        // Lote v1.53.0: alguns indexadores só respondem no caminho
+                        // "/Api" (case-sensitive) — o app tenta /api e /Api sozinho;
+                        // quem quiser fixar, usa este campo (JOTV 1.0.31).
+                        UsenetTextField(
+                            "Caminho da API (padrão /api)", ix.apiPath,
+                            { v -> usenetIndexers[i] = usenetIndexers[i].copy(apiPath = v); salvarIndexers() }, "(/api é colocado sozinho)",
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            TextButton(onClick = { usenetIndexers[i] = usenetIndexers[i].copy(priority = usenetIndexers[i].priority % 5 + 1); salvarIndexers() }) {
+                                Text("Prioridade: ${usenetIndexers[i].priority}", color = TextSecondary)
+                            }
+                            TextButton(onClick = {
+                                usenetTestes[ix.base] = "Testando…"
+                                val alvo = usenetIndexers[i]
+                                usenetEscopo.launch(Dispatchers.IO) {
+                                    val resultado = runCatching {
+                                        com.aotv.app.data.usenet.UsenetIndexers.clientFor(alvo, usenetPrefs.usenetUserAgent).test()
+                                    }.getOrElse { it.message }
+                                    usenetTestes[ix.base] = resultado ?: "OK — o indexador respondeu"
+                                }
+                            }) { Text("Testar", color = TextPrimary) }
+                            TextButton(onClick = { usenetIndexers.removeAt(i); salvarIndexers() }) {
+                                Text("Remover", color = DangerText)
+                            }
+                        }
+                        usenetTestes[ix.base]?.let {
+                            Text(it, fontSize = 13.sp, color = TextSecondary, lineHeight = 18.sp)
+                        }
+                    }
+                }
+                UsenetTextField("Adicionar indexador — endereço", novaIndexerBase, { novaIndexerBase = it }, "https://outro-indexador.com")
+                UsenetTextField("Adicionar indexador — API key", novaIndexerKey, { novaIndexerKey = it }, "chave do indexador", secret = true, visible = novaIndexerKeyVisible, onToggleVisible = { novaIndexerKeyVisible = !novaIndexerKeyVisible })
+                TextButton(onClick = {
+                    if (novaIndexerBase.isNotBlank() && novaIndexerKey.isNotBlank()) {
+                        usenetIndexers.add(com.aotv.app.data.usenet.UsenetIndexer(novaIndexerBase.trim(), novaIndexerKey.trim()))
+                        novaIndexerBase = ""
+                        novaIndexerKey = ""
+                        salvarIndexers()
+                        Toast.makeText(activity, "Indexador salvo.", Toast.LENGTH_SHORT).show()
+                    }
+                }) { Text("Adicionar indexador Newznab", color = TextPrimary) }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        SettingsCard {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 UsenetTextField("User agent (opcional)", usenetUa, { usenetUa = it }, "AOTV (padrão)")
             }
         }
@@ -2047,16 +2175,19 @@ private fun StreamsPage(
                 icon = Icons.Default.Save,
                 title = "Salvar cadastro Usenet",
                 sub = if (usenetReady) "Provedor e indexador preenchidos — fontes nntp entram na folha"
-                    else "Preencha host/porta e a base + chave do indexador para ativar",
+                    else "Preencha host/porta do provedor e cadastre um indexador Newznab para ativar",
                 onClick = {
                     usenetPrefs.usenetHost = usenetHost.trim()
                     usenetPrefs.usenetPort = usenetPort.toIntOrNull() ?: 563
                     usenetPrefs.usenetSsl = usenetSsl
                     usenetPrefs.usenetUser = usenetUser
                     usenetPrefs.usenetPass = usenetPass
-                    usenetPrefs.newznabBase = newznabBase.trim()
-                    usenetPrefs.newznabApiKey = newznabKey
                     usenetPrefs.usenetUserAgent = usenetUa
+                    usenetPrefs.usenetBackupHost = usenetBackupHost.trim()
+                    usenetPrefs.usenetBackupPort = usenetBackupPort.toIntOrNull() ?: 563
+                    usenetPrefs.usenetBackupSsl = usenetBackupSsl
+                    usenetPrefs.usenetBackupUser = usenetBackupUser
+                    usenetPrefs.usenetBackupPass = usenetBackupPass
                 },
                 trailing = {
                     if (usenetReady) Icon(Icons.Default.CheckCircle, null, tint = Ok, modifier = Modifier.size(20.dp))
@@ -2394,6 +2525,9 @@ private fun IntegracoesPage(
     val liveGuideHoursBack by viewModel.liveGuideHoursBack.collectAsStateWithLifecycle()
     val liveRefreshListsHours by viewModel.liveRefreshListsHours.collectAsStateWithLifecycle()
     val liveRefreshEpgHours by viewModel.liveRefreshEpgHours.collectAsStateWithLifecycle()
+    // FIDAL 5/7 (lote v1.54.0): modo da atualização do guia + logos do feed.
+    val liveRefreshEpgMode by viewModel.liveRefreshEpgMode.collectAsStateWithLifecycle()
+    val liveEpgUseFeedLogos by viewModel.liveEpgUseFeedLogos.collectAsStateWithLifecycle()
     val liveShowLogos by viewModel.liveShowLogos.collectAsStateWithLifecycle()
     val liveShowNames by viewModel.liveShowNames.collectAsStateWithLifecycle()
     val liveShowNumbers by viewModel.liveShowNumbers.collectAsStateWithLifecycle()
@@ -2518,15 +2652,70 @@ private fun IntegracoesPage(
                 listOf(6 to "6 h", 12 to "12 h", 24 to "24 h", 48 to "48 h", 168 to "7 dias"),
                 liveRefreshListsHours, viewModel::setLiveRefreshListsHours,
             )
+            // FIDAL 7 (lote v1.54.0): modos do OwnTV EpgAutoRefresh — o
+            // inteiro "a cada N horas" virou uma opção entre cinco.
             PrefRow(
-                "Guia: atualizar a cada",
-                listOf(1 to "1 h", 6 to "6 h", 12 to "12 h", 24 to "24 h"),
-                liveRefreshEpgHours, viewModel::setLiveRefreshEpgHours,
+                "Guia: atualização automática",
+                listOf(
+                    0 to "A cada N horas",
+                    1 to "Desligada",
+                    2 to "Na inicialização",
+                    3 to "Quando desatualizado",
+                    4 to "Manual (só o botão)",
+                ),
+                liveRefreshEpgMode, viewModel::setLiveRefreshEpgMode,
             )
+            if (liveRefreshEpgMode == 0 || liveRefreshEpgMode == 3) {
+                PrefRow(
+                    "Guia: atualizar a cada",
+                    listOf(1 to "1 h", 6 to "6 h", 12 to "12 h", 24 to "24 h"),
+                    liveRefreshEpgHours, viewModel::setLiveRefreshEpgHours,
+                )
+            }
             Text(
-                "A atualização automática acontece ao abrir a aba Ao vivo. O botão de atualizar nas telas Ao vivo e Fontes força na hora.",
+                when (liveRefreshEpgMode) {
+                    1 -> "Desligada: o guia só atualiza quando você toca em Atualizar."
+                    2 -> "Na inicialização: o guia atualiza 1× ao abrir o app e depois não insiste."
+                    3 -> "Quando desatualizado: atualiza no intervalo OU quando o fim da programação conhecida chega a menos de 2 h de agora."
+                    4 -> "Manual: igual a desligada — só o botão de atualizar nas telas Ao vivo e Fontes."
+                    else -> "A atualização automática acontece ao abrir a aba Ao vivo. O botão de atualizar nas telas Ao vivo e Fontes força na hora."
+                },
                 fontSize = 14.sp, color = TextSecondary, lineHeight = 20.sp, modifier = Modifier.padding(top = 8.dp),
             )
+        }
+        // FIDAL 5 (lote v1.54.0): prioridade das fontes do guia (OwnTV
+        // settings_epg_sources_priority). Os feeds sao conhecidos depois do
+        // 1o download do guia; a ordem salva vale na proxima rodada.
+        SettingsSection("Fontes do guia")
+        SettingsCard {
+            var feedTick by remember { mutableIntStateOf(0) }
+            val feeds = remember(feedTick) { viewModel.liveEpgFeedOrder }
+            Text("Prioridade do guia", fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = TextPrimary)
+            Text(
+                "Quando duas fontes listam o mesmo canal, é usada a que está mais acima nesta lista.",
+                fontSize = 13.sp, color = TextSecondary, lineHeight = 18.sp,
+            )
+            if (feeds.isEmpty()) {
+                Text(
+                    "Os feeds (XMLTV das listas + o guia manual) aparecem aqui depois do primeiro download do guia.",
+                    fontSize = 13.sp, color = TextTertiary, lineHeight = 18.sp,
+                )
+            }
+            feeds.forEach { url ->
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        com.aotv.app.data.live.EpgFeeds.hostOf(url),
+                        color = TextPrimary, fontSize = 14.sp,
+                        modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                    TextButton(onClick = { viewModel.moveEpgFeed(url, -1); feedTick++ }) { Text("↑", color = TextPrimary) }
+                    TextButton(onClick = { viewModel.moveEpgFeed(url, 1); feedTick++ }) { Text("↓", color = TextPrimary) }
+                }
+            }
         }
         SettingsSection("Exibição dos canais")
         com.aotv.app.ui.common.SettingsGroup {
@@ -2536,6 +2725,15 @@ private fun IntegracoesPage(
                 sub = if (liveShowLogos) "Ligado: a logo aparece na fileira" else "Desligado: só o nome",
                 trailing = { Switch(checked = liveShowLogos, onCheckedChange = { viewModel.setLiveShowLogos(it) }, modifier = Modifier.focusProperties { canFocus = false }) },
                 onClick = { viewModel.setLiveShowLogos(!liveShowLogos) },
+                grouped = true,
+            )
+            // FIDAL 5 (lote v1.54.0): logos do próprio feed XMLTV.
+            com.aotv.app.ui.common.SettingsRow(
+                icon = Icons.Default.Visibility,
+                title = "Usar os logotipos do guia",
+                sub = if (liveEpgUseFeedLogos) "Ligado: o logo do feed XMLTV vence o da lista" else "Desligado: a lista de canais manda",
+                trailing = { Switch(checked = liveEpgUseFeedLogos, onCheckedChange = { viewModel.setLiveEpgUseFeedLogos(it) }, modifier = Modifier.focusProperties { canFocus = false }) },
+                onClick = { viewModel.setLiveEpgUseFeedLogos(!liveEpgUseFeedLogos) },
                 grouped = true,
             )
             com.aotv.app.ui.common.SettingsRow(
@@ -3064,6 +3262,9 @@ private fun AparenciaPage(
         val updateNeedsPermission by viewModel.updateNeedsPermission.collectAsStateWithLifecycle()
         val updateCheckEnabled by viewModel.appUpdateCheckEnabled.collectAsStateWithLifecycle()
         val updateBackgroundEnabled by viewModel.appUpdateBackgroundEnabled.collectAsStateWithLifecycle()
+        // CinemaOS item 5 (lote 10): canal de atualização — estável (padrão)
+        // ou beta (aceita pré-lançamento; vale na próxima checagem).
+        val updateChannel by viewModel.appUpdateChannel.collectAsStateWithLifecycle()
         val updateReadyTag by viewModel.updateReadyTag.collectAsStateWithLifecycle()
         val updateReadyHashVerified by viewModel.updateReadyHashVerified.collectAsStateWithLifecycle()
         val whatsNewText by viewModel.whatsNewText.collectAsStateWithLifecycle()
@@ -3103,6 +3304,27 @@ private fun AparenciaPage(
                     else "Só baixa quando você tocar em \"Baixar e instalar\"",
                 trailing = { Switch(checked = updateBackgroundEnabled, onCheckedChange = { viewModel.setAppUpdateBackgroundEnabled(it) }, modifier = Modifier.focusProperties { canFocus = false }) },
                 onClick = { viewModel.setAppUpdateBackgroundEnabled(!updateBackgroundEnabled) },
+                grouped = true,
+                divider = true,
+            )
+            // CinemaOS item 5 (lote 10): canal de atualização. O beta olha a
+            // LISTA de releases (aceita pré-lançamento); o estável segue no
+            // releases/latest/feed como sempre. Mudança vale na próxima
+            // checagem — o botão "Verificar atualizações" está logo abaixo.
+            com.aotv.app.ui.common.SettingsRow(
+                icon = Icons.Default.NewReleases,
+                title = "Canal de atualização",
+                sub = if (updateChannel == com.aotv.app.data.remote.UpdateChannels.BETA)
+                    "Beta: inclui pré-lançamentos do repo (vale na próxima checagem)"
+                else
+                    "Estável: só versões oficiais (vale na próxima checagem)",
+                onClick = {
+                    viewModel.setAppUpdateChannel(
+                        if (updateChannel == com.aotv.app.data.remote.UpdateChannels.BETA)
+                            com.aotv.app.data.remote.UpdateChannels.STABLE
+                        else com.aotv.app.data.remote.UpdateChannels.BETA,
+                    )
+                },
                 grouped = true,
                 divider = true,
             )
@@ -3331,6 +3553,8 @@ private fun ReproducaoPage(
     // cartão "A seguir" e equalizador.
     val autoSync by playerPrefs.autoSync.collectAsStateWithLifecycle()
     val autoSkip by playerPrefs.autoSkip.collectAsStateWithLifecycle()
+    // CinemaOS item 26 (lote 10): QUAIS segmentos o pulo automático pode pular.
+    val autoSkipTypesRaw by playerPrefs.autoSkipTypesRaw.collectAsStateWithLifecycle()
     val upNext by playerPrefs.upNext.collectAsStateWithLifecycle()
     val eqEnabled by playerPrefs.equalizer.collectAsStateWithLifecycle()
     var animeSkipDraft by remember(animeSkipId) { mutableStateOf(animeSkipId) }
@@ -4060,6 +4284,9 @@ private fun ReproducaoPage(
         )
         // Pular abertura automático (Lote 9 item 2, v1.19.0): pula a abertura
         // e o encerramento sozinho ao entrar no segmento (1x por episódio).
+        // CinemaOS item 26 (lote 10): QUAIS segmentos pode pular passou a ser
+        // escolha — abertura e encerramento têm liga/desliga próprios.
+        val autoSkipTypes = AutoSkipTypes.parse(autoSkipTypesRaw)
         com.aotv.app.ui.common.SettingsGroup(frosted = panelBlurOn) {
             com.aotv.app.ui.common.SettingsRow(
                 icon = Icons.Default.SkipNext,
@@ -4070,6 +4297,27 @@ private fun ReproducaoPage(
                 onClick = { playerPrefs.setAutoSkip(!autoSkip) },
                 grouped = true,
             )
+            if (autoSkip) {
+                com.aotv.app.ui.common.SettingsRow(
+                    icon = Icons.Default.SkipNext,
+                    title = "Pular a abertura",
+                    sub = if (AutoSkipTypes.INTRO in autoSkipTypes) "Pula sozinho ao entrar no trecho de abertura"
+                        else "A abertura não é pulada sozinha",
+                    trailing = { Switch(checked = AutoSkipTypes.INTRO in autoSkipTypes, onCheckedChange = { playerPrefs.setAutoSkipTypes(AutoSkipTypes.alternar(autoSkipTypes, AutoSkipTypes.INTRO)) }, modifier = Modifier.focusProperties { canFocus = false }) },
+                    onClick = { playerPrefs.setAutoSkipTypes(AutoSkipTypes.alternar(autoSkipTypes, AutoSkipTypes.INTRO)) },
+                    grouped = true,
+                    divider = true,
+                )
+                com.aotv.app.ui.common.SettingsRow(
+                    icon = Icons.Default.SkipNext,
+                    title = "Pular o encerramento",
+                    sub = if (AutoSkipTypes.OUTRO in autoSkipTypes) "Pula sozinho ao entrar no encerramento (vai para a cena pós-créditos quando existe)"
+                        else "O encerramento não é pulado sozinho",
+                    trailing = { Switch(checked = AutoSkipTypes.OUTRO in autoSkipTypes, onCheckedChange = { playerPrefs.setAutoSkipTypes(AutoSkipTypes.alternar(autoSkipTypes, AutoSkipTypes.OUTRO)) }, modifier = Modifier.focusProperties { canFocus = false }) },
+                    onClick = { playerPrefs.setAutoSkipTypes(AutoSkipTypes.alternar(autoSkipTypes, AutoSkipTypes.OUTRO)) },
+                    grouped = true,
+                )
+            }
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             com.aotv.app.ui.common.TvTextFieldGate(Modifier.weight(1f)) { gate ->
@@ -4131,6 +4379,9 @@ private fun MpvPage(
     val playerDecoder by playerPrefs.decoder.collectAsStateWithLifecycle()
     // Buffer do player (Lote 5 item 1, v1.14.0): perfil de buffer do ExoPlayer.
     val playerBuffer by playerPrefs.buffer.collectAsStateWithLifecycle()
+    // CinemaOS 9 (lote v1.54.0): cache de VOD em disco (ExoPlayer).
+    val vodCacheMode by playerPrefs.vodCacheMode.collectAsStateWithLifecycle()
+    val vodCacheManualBytes by playerPrefs.vodCacheManualBytes.collectAsStateWithLifecycle()
     // Lote mpv 3 (v1.38.0) — Playback avançado: opções do mpv e detecção de hardware do upscaling.
     val mpvDisplayFps by playerPrefs.mpvDisplayFps.collectAsStateWithLifecycle()
     val mpvVideoSync by playerPrefs.mpvVideoSync.collectAsStateWithLifecycle()
@@ -4154,7 +4405,12 @@ private fun MpvPage(
         SettingsCard {
             PrefRow(
                 "Player padrão",
-                listOf("exoplayer" to "ExoPlayer (interno)", "libmpv" to "Libmpv (interno)", "external" to "Player externo (VLC, MX…)"),
+                listOf(
+                    "exoplayer" to "ExoPlayer (interno)",
+                    "libmpv" to "Libmpv (interno)",
+                    "external" to "Player externo (VLC, MX…)",
+                    "auto" to "Automático (por conteúdo)", // CinemaOS 11 (lote v1.54.0)
+                ),
                 playerEngine, playerPrefs::setEngine,
             )
             Spacer(Modifier.height(14.dp))
@@ -4169,6 +4425,21 @@ private fun MpvPage(
                 listOf("low" to "Baixo", "normal" to "Normal", "high" to "Alto"),
                 playerBuffer, playerPrefs::setBuffer,
             )
+            Spacer(Modifier.height(14.dp))
+            // CinemaOS 9 (lote v1.54.0): cache de VOD em disco.
+            PrefRow(
+                "Cache de VOD em disco",
+                listOf("off" to "Desligado", "auto" to "Automático", "manual" to "Manual"),
+                vodCacheMode, playerPrefs::setVodCacheMode,
+            )
+            if (vodCacheMode == "manual") {
+                Spacer(Modifier.height(14.dp))
+                PrefRow(
+                    "Tamanho do cache",
+                    playerPrefs.vodCacheSizeOptions,
+                    vodCacheManualBytes, playerPrefs::setVodCacheManualBytes,
+                )
+            }
         }
         Text(
             "Buffer: Baixo guarda menos vídeo na frente (começa mais rápido, trava mais fácil se a internet oscilar), Normal é o padrão do ExoPlayer e Alto guarda até 3 minutos (aguenta internet instável, mas espera mais no início). Vale a partir da próxima reprodução. Não vale para TV ao vivo, player externo nem Cast.",
@@ -4184,6 +4455,17 @@ private fun MpvPage(
         )
         Text(
             "Decoder: HW usa só o hardware do aparelho. Com fallback, se o decoder de hardware falhar ao iniciar, o player tenta outro decoder do aparelho antes de trocar de fonte. Não há decoder por software: ele exigiria a extensão FFmpeg do Media3, não incluída. O decoder vale a partir da próxima reprodução.",
+            fontSize = 14.sp, color = TextSecondary, lineHeight = 20.sp,
+        )
+        // CinemaOS 9 (lote v1.54.0): cache de VOD em disco.
+        Text(
+            "Cache de VOD: o que o ExoPlayer baixa de fonte direta (arquivo/HLS de rede) fica em disco e a próxima abertura da MESMA fonte começa do disco, sem baixar de novo — bom p/ internet ruim e p/ reassistir. Automático usa até 25% do espaço livre (teto de 2 GB); Manual usa o tamanho escolhido (100 MB–64 GB). Sempre fica 1 GB livre de reserva; com menos que isso, o cache fica desligado. NÃO vale p/ TV ao vivo, torrent/P2P, Libmpv, player externo nem Cast, e o tamanho muda só na próxima abertura do app. O cache mora na pasta de cache do sistema — o Android pode apagá-lo quando faltar espaço no aparelho.",
+            fontSize = 14.sp, color = TextSecondary, lineHeight = 20.sp,
+        )
+        // CinemaOS 11 (lote v1.54.0): o modo Automático escolhe o motor pelo
+        // conteúdo, na abertura da reprodução.
+        Text(
+            "Automático: HDR/Dolby Vision abre no ExoPlayer, o resto abre no ExoPlayer e anime abre no Libmpv (melhor com traço e upscale) — mas só depois de o Libmpv provar que abre neste aparelho: o motor registra quando o mpv inicia sem crash, e até lá o anime abre no ExoPlayer. Tocar num título resolve o motor na abertura — trocar dentro do player grava o motor escolhido e substitui o Automático para as próximas reproduções.",
             fontSize = 14.sp, color = TextSecondary, lineHeight = 20.sp,
         )
         // Opções do Libmpv (Lote mpv 3, v1.38.0): só valem com o Libmpv

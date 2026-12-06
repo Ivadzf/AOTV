@@ -54,6 +54,125 @@ const val AUTOSYNC_TARGET_CUES = 10
 const val AUTOSYNC_MAX_WAIT_MS = 90_000L
 const val AUTOSYNC_POLL_MS = 500L
 
+// ── 2º estágio: retiming AFIM (CinemaOS item 16 — AutoSync V2) ──────────
+// O atraso FIXO (mediana) só serve quando a legenda externa está DESLOCADA.
+// Legenda com RITMO diferente (transcodificação com fps errado, outro corte
+// do filme) precisa de escala + deslocamento: e = a·v + b (tempo externo em
+// função do tempo do vídeo). Só vale quando o afim é CLARAMENTE melhor que
+// o fixo — caso contrário é outro arquivo e nada é aplicado.
+
+/** RMS máximo do resíduo do afim p/ valer (ms). Acima disto é outro arquivo. */
+const val AUTOSYNC_RETIME_MAX_RMS_MS = 1_500.0
+
+/** O afim precisa ser pelo menos N vezes melhor que o fixo p/ vencer. */
+const val AUTOSYNC_RETIME_MIN_GAIN = 2.0
+
+/** E precisa melhorar o resíduo em pelo menos isto (ms) — dois modelos
+ * que encaixam igual (deslocamento simples) não justificam retemporar. */
+const val AUTOSYNC_RETIME_MIN_ABS_GAIN_MS = 300.0
+
+/** Escala do afim fora disso é outro arquivo/versão (nunca inventar). */
+const val AUTOSYNC_RETIME_SCALE_MIN = 0.9
+const val AUTOSYNC_RETIME_SCALE_MAX = 1.1
+
+/**
+ * Retiming afim: o tempo do vídeo v mostra a fala gravada em
+ * `v·scale + offsetMs` no arquivo externo. [scale] perto de 1 e
+ * [offsetMs] substituem a mediana fixa quando o ritmo não bate.
+ */
+data class SubRetime(val scale: Double, val offsetMs: Long)
+
+/**
+ * Pares casados (tempo do vídeo, tempo externo) pelo texto normalizado —
+ * a mesma regra de casamento da mediana fixa, exposta p/ o ajuste afim.
+ */
+internal fun matchedSubPairs(embedded: List<SubCue>, external: List<SubCue>): List<Pair<Long, Long>> {
+    if (embedded.isEmpty() || external.isEmpty()) return emptyList()
+    val extByText = LinkedHashMap<String, SubCue>()
+    for (cue in external) {
+        val key = normalizeCueText(cue.text)
+        if (key.isNotBlank() && key !in extByText) extByText[key] = cue
+    }
+    val pairs = mutableListOf<Pair<Long, Long>>()
+    for (cue in embedded) {
+        val key = normalizeCueText(cue.text)
+        if (key.isBlank()) continue
+        val match = extByText[key] ?: continue
+        pairs += cue.start to match.start
+    }
+    return pairs
+}
+
+/**
+ * Encaixa o afim (mínimos quadrados) sobre os pares casados. Null quando:
+ * menos de [AUTOSYNC_MIN_MATCHES] pares, variância do tempo do vídeo ~0
+ * (todas as falas no mesmo instante) ou escala fora da faixa aceitável.
+ */
+internal fun fitSubRetime(pairs: List<Pair<Long, Long>>): SubRetime? {
+    if (pairs.size < AUTOSYNC_MIN_MATCHES) return null
+    val n = pairs.size
+    val mv = pairs.sumOf { it.first }.toDouble() / n
+    val me = pairs.sumOf { it.second }.toDouble() / n
+    var cov = 0.0
+    var varv = 0.0
+    for ((v, e) in pairs) {
+        cov += (v - mv) * (e - me)
+        varv += (v - mv) * (v - mv)
+    }
+    if (varv < 1.0) return null
+    val scale = cov / varv
+    if (scale < AUTOSYNC_RETIME_SCALE_MIN || scale > AUTOSYNC_RETIME_SCALE_MAX) return null
+    val offset = me - scale * mv
+    return SubRetime(scale, Math.round(offset))
+}
+
+/** RMS do resíduo de um modelo preditivo, em ms (0 = encaixe perfeito). */
+internal fun rmsOf(pairs: List<Pair<Long, Long>>, predict: (Long) -> Double): Double {
+    if (pairs.isEmpty()) return Double.MAX_VALUE
+    var sum = 0.0
+    for ((v, e) in pairs) {
+        val d = e - predict(v)
+        sum += d * d
+    }
+    return kotlin.math.sqrt(sum / pairs.size)
+}
+
+/** RMS do modelo FIXO: o deslocamento constante prevê e = v + mediana. */
+internal fun fixedRms(pairs: List<Pair<Long, Long>>, medianOffsetMs: Long): Double =
+    rmsOf(pairs) { it + medianOffsetMs.toDouble() }
+
+/** RMS do modelo AFIM. */
+internal fun affineRms(pairs: List<Pair<Long, Long>>, retime: SubRetime): Double =
+    rmsOf(pairs) { retime.scale * it + retime.offsetMs }
+
+/**
+ * Vale trocar o atraso fixo pelo afim? Só quando o afim encaixa bem
+ * (RMS ≤ [AUTOSYNC_RETIME_MAX_RMS_MS]) E é claramente melhor que o fixo:
+ * ganho relativo ≥ [AUTOSYNC_RETIME_MIN_GAIN] E absoluto ≥
+ * [AUTOSYNC_RETIME_MIN_ABS_GAIN_MS] — dois modelos que encaixam igual
+ * (legenda só deslocada) ou uma diferença de milissegundos são ruído da
+ * amostragem, não ritmo diferente.
+ */
+fun retimeVenceOFixo(pairs: List<Pair<Long, Long>>, fixedMedianMs: Long, retime: SubRetime): Boolean {
+    val a = affineRms(pairs, retime)
+    if (!a.isFinite() || a > AUTOSYNC_RETIME_MAX_RMS_MS) return false
+    val f = fixedRms(pairs, fixedMedianMs)
+    if (!f.isFinite()) return false
+    return f - a >= AUTOSYNC_RETIME_MIN_ABS_GAIN_MS && f >= a * AUTOSYNC_RETIME_MIN_GAIN
+}
+
+/**
+ * Aplica o retiming: reescreve os tempos das falas externas p/ o tempo do
+ * vídeo (v = (e − offset) / scale) — a lista retemporizada substitui a
+ * original na sessão (o atraso fixo volta a 0). Falas fora do arquivo
+ * (negativas) são apanhadas em 0; fim nunca fica antes do começo.
+ */
+fun applySubRetime(cues: List<SubCue>, retime: SubRetime): List<SubCue> = cues.map { c ->
+    val s = Math.round((c.start - retime.offsetMs) / retime.scale).coerceAtLeast(0L)
+    val e = Math.round((c.end - retime.offsetMs) / retime.scale).coerceAtLeast(s + 1L)
+    SubCue(s, e, c.text)
+}
+
 /** Resultado da medição: quantas falas casaram, a mediana do desvio e o ajuste a aplicar. */
 data class AutoSyncEstimate(
     val matchedCues: Int,
@@ -79,19 +198,9 @@ internal fun normalizeCueText(text: String): String =
  * [AUTOSYNC_MIN_MATCHES] falas ou a mediana passa de ±10 s.
  */
 internal fun estimateSubDelay(embedded: List<SubCue>, external: List<SubCue>): AutoSyncEstimate? {
-    if (embedded.isEmpty() || external.isEmpty()) return null
-    val extByText = LinkedHashMap<String, SubCue>()
-    for (cue in external) {
-        val key = normalizeCueText(cue.text)
-        if (key.isNotBlank() && key !in extByText) extByText[key] = cue
-    }
-    val offsets = mutableListOf<Long>()
-    for (cue in embedded) {
-        val key = normalizeCueText(cue.text)
-        if (key.isBlank()) continue
-        val match = extByText[key] ?: continue
-        offsets += match.start - cue.start
-    }
+    val pairs = matchedSubPairs(embedded, external)
+    if (pairs.isEmpty()) return null
+    val offsets = pairs.map { (v, e) -> e - v }
     if (offsets.size < AUTOSYNC_MIN_MATCHES) return null
     val sorted = offsets.sorted()
     val median = if (sorted.size % 2 == 1) sorted[sorted.size / 2]

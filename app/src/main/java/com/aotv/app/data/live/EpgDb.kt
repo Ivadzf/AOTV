@@ -102,6 +102,15 @@ class EpgDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_VERS
         }, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
+    /**
+     * FIDAL 7 (lote v1.54.0): fim da programação conhecida (maior `stop` do
+     * banco). "Quando desatualizado" = o fim da janela chegando perto de agora.
+     */
+    fun maxStop(): Long =
+        readableDatabase.rawQuery("SELECT MAX(stop) FROM $PROGRAMS", null).use { c ->
+            if (c.moveToFirst()) c.getLong(0) else 0L
+        }
+
     fun isEmpty(): Boolean =
         readableDatabase.rawQuery("SELECT 1 FROM $PROGRAMS LIMIT 1", null).use { !it.moveToFirst() }
 

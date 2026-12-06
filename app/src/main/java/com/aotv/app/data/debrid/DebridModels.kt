@@ -75,6 +75,64 @@ sealed interface DebridSend {
     data class Failed(val message: String) : DebridSend
 }
 
+/**
+ * Arquivo da NUVEM do debrid (CinemaOS 6, lote v1.54.0): o que já está na conta
+ * do serviço, listado como biblioteca tocável — não é a folha de fontes de um
+ * título. Pastas entram com [isFolder] e se navegam por [key]; arquivos tocam
+ * por [link] (Premiumize, que já entrega o link na listagem) ou por
+ * [torrentId]+[fileId] (TorBox — o link do `requestdl` se pede na hora de
+ * tocar, ver [DebridService.cloudPlayLink]).
+ *
+ * Honestidade do porte: o CinemaOS lista Premiumize e TorBox. O Real-Debrid e
+ * o AllDebrid ficam FORA (o porte não os cita; o RD ainda não tem listagem de
+ * nuvem que caiba aqui) — ver a recusa em [DebridService.cloudFiles].
+ */
+data class CloudFile(
+    val provider: DebridProvider,
+    /** Chave de navegação da entrada (ver [CloudKeys]): pasta ou arquivo. */
+    val key: String,
+    val name: String,
+    /** Tamanho em bytes. 0 quando o serviço não informou. */
+    val sizeBytes: Long = 0L,
+    /** Link direto pronto. Vazio = resolver na hora de tocar (TorBox). */
+    val link: String = "",
+    val isFolder: Boolean = false,
+    /** Só TorBox: torrent e arquivo dentro dele, p/ o requestdl no play. */
+    val torrentId: String = "",
+    val fileId: String = "",
+)
+
+/**
+ * Chaves de navegação da nuvem (strings puras, testáveis sem rede):
+ * raiz = ""; pasta do Premiumize = "pm:<folderId>"; torrent do TorBox
+ * (pasta) = "tb:<torrentId>"; arquivo do TorBox = "tbf:<torrentId>:<fileId>".
+ */
+object CloudKeys {
+    fun folder(provider: DebridProvider, id: String): String =
+        (if (provider == DebridProvider.TORBOX) "tb:" else "pm:") + id
+
+    fun torboxFile(torrentId: String, fileId: String): String = "tbf:$torrentId:$fileId"
+
+    /** true quando a chave é uma pasta navegável (não raiz, não arquivo do TorBox). */
+    fun isFolderKey(key: String): Boolean = key.startsWith("pm:") || key.startsWith("tb:")
+
+    /** Id do serviço dentro da chave de pasta ("pm:12" → "12"). Chave estranha → null. */
+    fun folderId(key: String): String? = when {
+        key.startsWith("pm:") -> key.removePrefix("pm:").takeIf { it.isNotBlank() }
+        key.startsWith("tb:") -> key.removePrefix("tb:").takeIf { it.isNotBlank() }
+        else -> null
+    }
+
+    /** Decanta uma chave "tbf:<torrentId>:<fileId>". Outra chave → null. */
+    fun torboxFileIds(key: String): Pair<String, String>? {
+        if (!key.startsWith("tbf:")) return null
+        val rest = key.removePrefix("tbf:")
+        val sep = rest.indexOf(':')
+        if (sep <= 0 || sep == rest.length - 1) return null
+        return rest.substring(0, sep) to rest.substring(sep + 1)
+    }
+}
+
 /** Ajustes do debrid (do aparelho, valem para todos os perfis). */
 data class DebridSettings(
     /** Usa o debrid nas fontes de torrent. */
