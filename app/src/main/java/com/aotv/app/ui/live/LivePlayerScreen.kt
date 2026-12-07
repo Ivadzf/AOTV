@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.foundation.border
+import androidx.compose.foundation.focusable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
@@ -35,6 +36,9 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
+import android.view.KeyEvent
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
@@ -78,6 +82,13 @@ import com.aotv.app.ui.movies.RecordProgramDialog
 import com.aotv.app.ui.movies.buildColorEffects
 import com.aotv.app.ui.theme.*
 import kotlinx.coroutines.delay
+import androidx.media3.exoplayer.source.ConcatenatingMediaSource
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.datasource.FileDataSource
+import android.net.Uri
+import java.io.File
+import com.aotv.app.data.live.LiveTimeshiftRecorder
+import com.aotv.app.data.live.TimeshiftRing
 
 /**
  * Frente 4 pós-teste (item 2.2, v1.52.0): destaque de foco do D-pad nos botões do
@@ -91,11 +102,17 @@ private fun Modifier.liveControlFocus(onInOverlay: (Boolean) -> Unit = {}): Modi
     if (!isTv) return@composed this
     var focused by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(10.dp)
+    // Lote 18 (v1.54.1, OwnTV item 33): cor e espessura vêm do holder
+    // publicado pela MainActivity (prefs "Destaque de foco"). Hex vazio
+    // (ou inválido) = a cor do tema, como antes; espessura clampada 1–8dp.
+    val ring = com.aotv.app.ui.theme.currentFocusRingState.value
+    val ringColor = if (ring.hex.isBlank()) FocusRing
+    else runCatching { Color(android.graphics.Color.parseColor(ring.hex)) }.getOrDefault(FocusRing)
     this
         .onFocusChanged { focused = it.isFocused; onInOverlay(it.isFocused) }
         .clip(shape)
         .background(if (focused) Color.White.copy(alpha = 0.14f) else Color.Transparent)
-        .border(if (focused) 2.dp else 0.dp, FocusRing, shape)
+        .border(if (focused) ring.dp.dp else 0.dp, ringColor, shape)
 }
 
 /**
@@ -125,8 +142,12 @@ fun LivePlayerScreen(
     val st by viewModel.state.collectAsStateWithLifecycle()
     var currentId by remember { mutableStateOf(channelId) }
     val channel = st.channels.firstOrNull { it.id == currentId }
+    // OwnTV 3 (lote v1.54.0): a fonte do canal carrega os AJUSTES POR FONTE
+    // (User-Agent/Referer/Desistir após/correção do catch-up).
+    val source = st.sources.firstOrNull { it.id == channel?.sourceId }
     // O listener do player é criado uma vez: lê o canal por aqui, sempre atual.
     val latestChannelState = rememberUpdatedState(channel)
+    val latestSourceState = rememberUpdatedState(source)
     // A lista lateral segue o mesmo grupo do canal aberto (favoritos entram juntos).
     val siblings = remember(st.channels, channel?.group) { st.channels.filter { it.group == channel?.group }.ifEmpty { st.channels } }
     var overlay by remember { mutableStateOf(true) }
@@ -134,6 +155,8 @@ fun LivePlayerScreen(
     // v1.45.0 (item 3): guia EPG do canal sob o preview.
     var showEpg by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
+    // OwnTV 4 (lote v1.54.0): a fonte já deu o 1º quadro nesta tentativa?
+    var tuneReady by remember { mutableStateOf(false) }
     var buffering by remember { mutableStateOf(true) }
     var retries by remember { mutableIntStateOf(0) }
     // Lote v1.47.2 item 4: alternativa de stream do addon em uso (0 = URL principal;
@@ -166,6 +189,53 @@ fun LivePlayerScreen(
     var showCatchupUnavailable by remember { mutableStateOf(false) }
     var forceLive by remember { mutableStateOf(false) }
     val inCatchup = isCatchup && !forceLive
+
+    // OwnTV 9 (lote v1.54.0): TIMESIFT LOCAL — canais SEM catch-up do provedor
+    // são salvos neste aparelho enquanto o usuário assiste, e os botões
+    // "−1 min"/"−5 min" tocam os pedaços gravados (ver LiveTimeshift).
+    // Desligado por padrão (pref 0): enquanto grava, o stream é baixado 2×.
+    val tsMin by recordPrefs.liveTimeshiftMinFlow.collectAsStateWithLifecycle()
+    val semCatchup = (channel?.catchupDays ?: 0) == 0
+    var tsChunks by remember { mutableStateOf<List<TimeshiftRing.Chunk>>(emptyList()) }
+    var tsMode by remember { mutableStateOf(false) }
+    var tsAtrasoMin by remember { mutableIntStateOf(0) }
+    // Teto de bytes do anel: ~45 MB por minuto de canal (≈6 Mbps médio).
+    // Recriado quando a pref muda — o anel novo começa vazio.
+    val tsRing = remember(tsMin) { TimeshiftRing(if (tsMin > 0) tsMin * 45L * 1_000_000L else 1_000_000L) }
+    val tsRecorder = remember(tsMin) {
+        LiveTimeshiftRecorder(
+            com.aotv.app.data.remote.AppDns.mediaClient,
+            File(context.filesDir, "live_timeshift"),
+            tsRing,
+        )
+    }
+    // Ciclo de vida do gravador: liga com o canal (sem catch-up, pref ligada,
+    // stream http) e desliga/apaga ao sair ou trocar de canal — o dispose
+    // limpa o anel e apaga a pasta, então a troca de canal recomeça do zero.
+    LaunchedEffect(channel?.id, tsMin, inCatchup) {
+        val c = channel ?: return@LaunchedEffect
+        if (inCatchup || tsMin <= 0 || c.catchupDays != 0 || !c.url.startsWith("http")) {
+            tsRecorder.stop()
+            return@LaunchedEffect
+        }
+        try {
+            // Mesmos headers do play(): UA/Referer da FONTE entram quando o
+            // canal não trouxe os próprios (fonte que exige UA próprio daria
+            // 403 no gravador e nenhum pedaço entraria no anel).
+            val srcTs = latestSourceState.value
+            val tsHeaders = com.aotv.app.data.live.LiveSourceTuning.headersFor(
+                c.headers, srcTs?.userAgent ?: "", srcTs?.referer ?: "",
+            )
+            tsRecorder.start(c.url, tsHeaders)
+            while (true) {
+                tsChunks = tsRecorder.ring.chunks
+                delay(2_000)
+            }
+        } finally {
+            tsRecorder.dispose()
+            tsChunks = emptyList()
+        }
+    }
     var positionMs by remember { mutableLongStateOf(0L) }
     // Lote 16 (v1.26.0): filtro de cor na TV ao vivo — o MESMO
     // ColorFilterState/buildColorEffects do player de filmes, com as
@@ -331,17 +401,29 @@ fun LivePlayerScreen(
 
     // Lido dentro do listener (criado 1x): ENDED só é erro na live, não no catch-up.
     val latestInCatchup by rememberUpdatedState(inCatchup)
+    // OwnTV 9 (lote v1.54.0): lido no listener — ENDED em MODO TIMESHIFT é
+    // o fim do buffer gravado (ConcatenatingMediaSource fixa), não morte da
+    // fonte: volta ao vivo em vez de disparar o failover. A ação é o
+    // `play()` do canal — declarado MAIS ABAIXO, então chega por aqui por
+    // este holder (preenchido logo depois da declaração do play()).
+    val latestTsMode by rememberUpdatedState(tsMode)
+    var voltarAoVivoAcao: (() -> Unit)? by remember { mutableStateOf(null) }
     DisposableEffect(player) {
         val l = object : Player.Listener {
             override fun onPlaybackStateChanged(state: Int) {
                 buffering = state == Player.STATE_BUFFERING
-                if (state == Player.STATE_READY) { failed = false; retries = 0; applySavedAudioIfNeeded() }
+                if (state == Player.STATE_READY) { failed = false; retries = 0; tuneReady = true; applySavedAudioIfNeeded() }
                 // Lote v1.47.2 item 3: ENDED na live não é fim de verdade — a
                 // fonte cortou a vazão e o buffer esvaziou (o teste mostrou a
                 // imagem voltando sozinha em ~1 min). Trata como erro p/ entrar
                 // na retomada em vez de preto sem explicação. No catch-up,
                 // ENDED é o fim real do programa.
-                if (state == Player.STATE_ENDED && !latestInCatchup) {
+                if (state == Player.STATE_ENDED && latestTsMode) {
+                    // OwnTV 9 (lote v1.54.0): os pedaços gravados acabaram — volta
+                    // ao vivo em vez de falhar (o failover trocaria de fonte/canal
+                    // por um "erro" que é só o fim do buffer do timeshift).
+                    voltarAoVivoAcao?.invoke()
+                } else if (state == Player.STATE_ENDED && !latestInCatchup) {
                     failed = true
                     failDetail = "A transmissão terminou na fonte (queda de vazão do stream ao vivo)"
                 }
@@ -356,8 +438,28 @@ fun LivePlayerScreen(
         onDispose { player.removeListener(l) }
     }
 
+    // OwnTV 4 (lote v1.54.0): "Desistir após, POR FONTE" — se o 1º quadro
+    // não chegar no prazo configurado na fonte, falha com motivo claro
+    // (o retry tenta o stream alternativo/canal reserva). 0 = usa o
+    // padrão do app (sem prazo próprio). A chave reinicia o relógio a
+    // cada tentativa (troca de canal, alternativa ou reserva).
+    LaunchedEffect(currentId, altTried, backupId) {
+        val src = latestSourceState.value
+        val prazo = com.aotv.app.data.live.LiveSourceTuning.tuneTimeoutMs(src?.tuneTimeoutSecs ?: 0)
+        if (prazo != null) {
+            delay(prazo)
+            if (!tuneReady && !failed && !latestInCatchup) {
+                failed = true
+                failDetail = "Desistiu após ${src?.tuneTimeoutSecs ?: 0}s: a fonte não deu o primeiro quadro no prazo (ajuste \"Desistir após\" desta fonte)"
+            }
+        }
+    }
+
     fun play(c: LiveChannel) {
         failed = false
+        // OwnTV 9 (lote v1.54.0): qualquer reprodução nova volta ao AO VIVO (sai do timeshift).
+        tsMode = false
+        tuneReady = false
         failDetail = null
         buffering = true
         audioAppliedFor = null
@@ -365,10 +467,20 @@ fun LivePlayerScreen(
         // o próximo stream que o addon trouxe, com os cabeçalhos dele (os da
         // lista + proxyHeaders do addon).
         val liveUrl = if (altTried in 1..c.altUrls.size) c.altUrls[altTried - 1] else c.url
-        val liveHeaders = if (altTried in 1..c.altUrls.size) c.altHeaders.getOrNull(altTried - 1) ?: c.headers else c.headers
+        var liveHeaders = if (altTried in 1..c.altUrls.size) c.altHeaders.getOrNull(altTried - 1) ?: c.headers else c.headers
+        // OwnTV 3 (lote v1.54.0): UA/Referer da FONTE entram só quando o canal
+        // não trouxe os próprios — o header da lista sempre vence.
+        val src = st.sources.firstOrNull { it.id == c.sourceId }
+        liveHeaders = com.aotv.app.data.live.LiveSourceTuning.headersFor(
+            liveHeaders, src?.userAgent ?: "", src?.referer ?: "",
+        )
         // Catch-up: resolve a URL da gravação; sem ela, toca o ao vivo e avisa.
+        // OwnTV 3: correção do relógio por fonte — início e fim deslocam juntos.
         val targetUrl = if (inCatchup) {
-            val resolved = viewModel.getCatchupUrl(c, catchupStart, catchupStop)
+            val (cs, ce) = com.aotv.app.data.live.LiveSourceTuning.catchupShifted(
+                catchupStart, catchupStop, src?.catchupOffsetMin ?: 0,
+            )
+            val resolved = viewModel.getCatchupUrl(c, cs, ce)
             if (resolved == null) {
                 showCatchupUnavailable = true
                 liveUrl
@@ -398,6 +510,35 @@ fun LivePlayerScreen(
         val (currentProgram, _) = viewModel.nowNext(c.id, System.currentTimeMillis())
         viewModel.recordLiveContinue(c, currentProgram)
         viewModel.watched(c.id)
+    }
+
+    // OwnTV 9 (lote v1.54.0): a ação de "voltar ao vivo" do listener — o
+    // play() zera tsMode, então voltar é reproduzir o canal de novo.
+    voltarAoVivoAcao = { channel?.let { play(it) } }
+
+    // OwnTV 9 (lote v1.54.0): voltar N minutos no timeshift — monta a
+    // sequência de pedaços LOCAIS a partir do instante alvo (TsExtractor
+    // pela extensão .ts, mesmo pressuposto do RecordingService: segmentos
+    // com o mesmo codec, sem remux) e toca a partir dali.
+    fun voltarTimeshift(mins: Int) {
+        if (!tsRecorder.running || tsMin <= 0) return
+        val alvo = System.currentTimeMillis() - mins * 60_000L
+        val idx = tsRecorder.ring.indexFor(alvo)
+        if (idx < 0) return
+        // Anel VIVO (não o snapshot `tsChunks`, que fica até 2 s defasado —
+        // um aparo nesse intervalo incluiria um arquivo já apagado do disco).
+        val pedacos = tsRecorder.ring.chunks.drop(idx)
+        if (pedacos.isEmpty()) return
+        val fontes = pedacos.map { ch ->
+            ProgressiveMediaSource.Factory(FileDataSource.Factory()).createMediaSource(
+                MediaItem.Builder().setUri(Uri.fromFile(ch.file)).setMimeType("video/mp2t").build(),
+            )
+        }
+        player.setMediaSource(ConcatenatingMediaSource(*fontes.toTypedArray()))
+        player.prepare()
+        player.playWhenReady = true
+        tsMode = true
+        tsAtrasoMin = ((System.currentTimeMillis() - pedacos.first().startMs) / 60_000L).toInt().coerceAtLeast(1)
     }
 
     // ── Lote 12 — Frente 2: gravar o programa atual ─────────────────────
@@ -556,8 +697,161 @@ fun LivePlayerScreen(
     // grupo — o rememberUpdatedState lê sempre a versão atual.
     val latestStep = rememberUpdatedState({ d: Int -> step(d) })
 
+    // ── OwnTV item 26 (lote v1.54.0): o que cada tecla faz NO PLAYER AO VIVO ──
+    // Prefs por perfil (D-pad Cima/Baixo, OK curto, OK longo, inversão CH+/CH−
+    // e Cima/Baixo) + SINTONIA POR NÚMERO (digitar + OK sintoniza, Voltar
+    // cancela). Os atalhos atribuííveis chegam pela MainActivity (barramento
+    // RemoteShortcutBus — coletado abaixo); o que é tecla FIXA do player
+    // (dígitos, D-pad, OK) é decidido aqui pela pref, não por atalho.
+    val dpadMode by recordPrefs.liveDpadUpDownFlow.collectAsStateWithLifecycle()
+    val okShortMode by recordPrefs.liveOkShortFlow.collectAsStateWithLifecycle()
+    val okLongMode by recordPrefs.liveOkLongFlow.collectAsStateWithLifecycle()
+    val chSwap by recordPrefs.liveChPagingSwapFlow.collectAsStateWithLifecycle()
+    // Sintonia por número: dígitos acumulam; OK sintoniza; Voltar cancela.
+    var channelEntry by remember { mutableStateOf("") }
+    var channelEntryError by remember { mutableStateOf("") }
+    // OK curto/longo: DOWN arma (quando o longo está configurado), a repetição
+    // do sistema dispara o longo e o UP dispara o curto.
+    var okArmed by remember { mutableStateOf(false) }
+    var okLongDone by remember { mutableStateOf(false) }
+    // O root precisa do foco p/ receber teclas com o overlay fechado (com o
+    // overlay aberto, o foco está nos botões — e a tecla chega igual pelo
+    // onPreviewKeyEvent, que é de túnel).
+    val playerFocus = remember { FocusRequester() }
+    LaunchedEffect(overlay, panel, showEpg, showColorPanel, showAudioPicker, showRecordDialog, showManualDuration) {
+        if (!overlay && !panel && !showEpg && !showColorPanel && !showAudioPicker && !showRecordDialog && !showManualDuration) {
+            withFrameNanos { }
+            runCatching { playerFocus.requestFocus() }
+        }
+    }
+    // Número digitado some sozinho (3 s sem teclar = desistiu).
+    LaunchedEffect(channelEntry) {
+        if (channelEntry.isNotEmpty()) { delay(3_000); if (channelEntry.isNotEmpty()) channelEntry = "" }
+    }
+    // Ações dos atalhos atribuííveis que só fazem sentido aqui (a MainActivity
+    // despacha; as globais são da navegação e não chegam a fazer nada neste
+    // when de propósito).
+    LaunchedEffect(Unit) {
+        com.aotv.app.data.local.RemoteShortcutBus.events.collect { a ->
+            when (a) {
+                com.aotv.app.data.local.RemoteShortcutAction.CHANNEL_LIST -> { panel = true; overlay = true }
+                com.aotv.app.data.local.RemoteShortcutAction.SHOW_CONTROLS -> overlay = true
+                com.aotv.app.data.local.RemoteShortcutAction.PROGRAMME_INFO -> { overlay = true; showEpg = true }
+                com.aotv.app.data.local.RemoteShortcutAction.GUIDE -> channel?.let { onOpenGuide(it.id) }
+                com.aotv.app.data.local.RemoteShortcutAction.ZAP_UP -> step(1)
+                com.aotv.app.data.local.RemoteShortcutAction.ZAP_DOWN -> step(-1)
+                else -> {}
+            }
+        }
+    }
+
     Box(
         Modifier.fillMaxSize().background(Color.Black)
+            .focusRequester(playerFocus).focusable()
+            .onPreviewKeyEvent { ev ->
+                val kc = ev.nativeKeyEvent.keyCode
+                val isDown = ev.nativeKeyEvent.action == KeyEvent.ACTION_DOWN
+                val isUp = ev.nativeKeyEvent.action == KeyEvent.ACTION_UP
+                if (!isDown && !isUp) return@onPreviewKeyEvent false
+                // ── Sintonia por número: vale sempre (dígitos não conflitam
+                // com nada focado; com overlay aberto também funciona). ──
+                val digit = com.aotv.app.data.local.RemoteShortcuts.digitOf(kc)
+                if (digit != null && isDown) {
+                    if (ev.nativeKeyEvent.repeatCount > 0) return@onPreviewKeyEvent true
+                    if (channelEntry.length < 4) channelEntry += digit
+                    channelEntryError = ""
+                    return@onPreviewKeyEvent true
+                }
+                if (channelEntry.isNotEmpty()) {
+                    if (isDown && (kc == KeyEvent.KEYCODE_DPAD_CENTER || kc == KeyEvent.KEYCODE_ENTER)) {
+                        if (ev.nativeKeyEvent.repeatCount > 0) return@onPreviewKeyEvent true
+                        val n = channelEntry.toIntOrNull() ?: 0
+                        val alvo = st.channels.firstOrNull { it.number == n }
+                        channelEntry = ""
+                        if (alvo != null) {
+                            if (alvo.id != currentId) { backupId = null; currentId = alvo.id; overlay = true }
+                        } else {
+                            channelEntryError = "Sem canal $n"
+                        }
+                        return@onPreviewKeyEvent true
+                    }
+                    if (isDown && (kc == KeyEvent.KEYCODE_BACK || kc == KeyEvent.KEYCODE_ESCAPE)) {
+                        channelEntry = ""; channelEntryError = ""
+                        return@onPreviewKeyEvent true // cancela a digitação; não sai do player
+                    }
+                }
+                // Com overlay/painel aberto, as teclas abaixo são da navegação
+                // de foco — o player não as rouba (a captura consumiu o que era
+                // dela lá em cima).
+                val bloqueado = overlay || panel || showEpg || showColorPanel || showAudioPicker || showRecordDialog || showManualDuration
+                if (bloqueado) return@onPreviewKeyEvent false
+                // ── CH+/CH− (e Próximo/Anterior de controle que só manda
+                // tecla de mídia) — com a inversão da pref. CH+ = próximo.
+                // Sem repetição: segurar zapa 1 vez (não em cascata). ──
+                if (isDown && (kc == KeyEvent.KEYCODE_CHANNEL_UP || kc == KeyEvent.KEYCODE_CHANNEL_DOWN ||
+                        kc == KeyEvent.KEYCODE_MEDIA_NEXT || kc == KeyEvent.KEYCODE_MEDIA_PREVIOUS)) {
+                    if (ev.nativeKeyEvent.repeatCount > 0) return@onPreviewKeyEvent true
+                    var dir = if (kc == KeyEvent.KEYCODE_CHANNEL_UP || kc == KeyEvent.KEYCODE_MEDIA_NEXT) 1 else -1
+                    if (chSwap) dir = -dir
+                    step(dir)
+                    return@onPreviewKeyEvent true
+                }
+                // ── D-pad Cima/Baixo: zapa (padrão), abre controles +
+                // histórico do canal, ou não faz nada — pela pref. Cima é o
+                // canal ANTERIOR (a seta de cima do overlay já é "Canal
+                // anterior") e a inversão da pref vale aqui também. ──
+                if (isDown && (kc == KeyEvent.KEYCODE_DPAD_UP || kc == KeyEvent.KEYCODE_DPAD_DOWN)) {
+                    when (dpadMode) {
+                        0 -> {
+                            if (ev.nativeKeyEvent.repeatCount > 0) return@onPreviewKeyEvent true
+                            var dir = if (kc == KeyEvent.KEYCODE_DPAD_UP) -1 else 1
+                            if (chSwap) dir = -dir
+                            step(dir)
+                        }
+                        1 -> if (ev.nativeKeyEvent.repeatCount == 0) { overlay = true; showEpg = true }
+                    }
+                    return@onPreviewKeyEvent true // desligado (2) também consome: nada de foco fugir
+                }
+                // ── OK curto/longo (só com o overlay fechado; com o overlay
+                // aberto o OK é do foco). Longo configurado: DOWN arma, a
+                // repetição dispara o longo e o UP dispara o curto; longo
+                // desligado: o curto sai no próprio DOWN, como antes. ──
+                if (kc == KeyEvent.KEYCODE_DPAD_CENTER || kc == KeyEvent.KEYCODE_ENTER) {
+                    if (isDown) {
+                        if (ev.nativeKeyEvent.repeatCount == 0) {
+                            if (okLongMode == 0) {
+                                okArmed = false; okLongDone = false
+                                when (okShortMode) {
+                                    0 -> { panel = true; overlay = true }
+                                    1 -> channel?.let { onOpenGuide(it.id) }
+                                    else -> overlay = true
+                                }
+                            } else {
+                                okArmed = true; okLongDone = false
+                            }
+                        } else if (okArmed && !okLongDone) {
+                            okLongDone = true; okArmed = false
+                            when (okLongMode) {
+                                1 -> { panel = true; overlay = true }
+                                2 -> channel?.let { onOpenGuide(it.id) }
+                                3 -> { overlay = true; showEpg = true }
+                            }
+                        }
+                    } else {
+                        val era = okArmed
+                        okArmed = false
+                        if (era && okLongMode != 0) {
+                            when (okShortMode) {
+                                0 -> { panel = true; overlay = true }
+                                1 -> channel?.let { onOpenGuide(it.id) }
+                                else -> overlay = true
+                            }
+                        }
+                    }
+                    return@onPreviewKeyEvent true
+                }
+                false
+            }
             .pointerInput(Unit) {
                 var total = 0f
                 detectVerticalDragGestures(
@@ -600,6 +894,28 @@ fun LivePlayerScreen(
             ) {
                 Text(pinned.first, color = Color.White, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text("Placar: ${pinned.second}", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
+            }
+        }
+
+        // OwnTV item 26 (lote v1.54.0): SINTONIA POR NÚMERO — os dígitos do
+        // controle acumulam no canto; OK sintoniza o canal com esse número,
+        // Voltar cancela (a digitação é cancelada antes do Voltar sair do
+        // player — ver onPreviewKeyEvent acima).
+        if (channelEntry.isNotEmpty() || channelEntryError.isNotEmpty()) {
+            Column(
+                Modifier.align(Alignment.TopEnd)
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
+                    .padding(top = 72.dp, end = 16.dp)
+                    .clip(RoundedCornerShape(12.dp)).background(Color(0xCC000000))
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(
+                    if (channelEntry.isNotEmpty()) channelEntry else channelEntryError,
+                    color = if (channelEntryError.isNotEmpty()) Color(0xFFFF6B6B) else Color.White,
+                    fontSize = 26.sp, fontWeight = FontWeight.ExtraBold,
+                )
+                Text("OK sintoniza · Voltar cancela", color = TextSecondary, fontSize = 11.sp)
             }
         }
 
@@ -670,7 +986,7 @@ fun LivePlayerScreen(
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
-                                if (inCatchup) "CATCH-UP" else "AO VIVO", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold,
+                                if (inCatchup) "CATCH-UP" else if (tsMode) "TIMESHIFT · atraso ~${tsAtrasoMin}min" else "AO VIVO", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold,
                                 modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(AccentSecondary).padding(horizontal = 7.dp, vertical = 2.dp),
                             )
                             Text(n?.title ?: "Sem guia para este canal", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -686,6 +1002,27 @@ fun LivePlayerScreen(
                             onSeek = { player.seekTo(it) },
                             onBackToLive = { forceLive = true; channel?.let { play(it) } },
                         )
+                        // OwnTV 9 (lote v1.54.0): controles do timeshift local — só
+                        // fora do catch-up, em canal sem catch-up, com a pref ligada
+                        // e com pedaços já gravados (senão nem aparecem).
+                        if (!inCatchup && semCatchup && tsMin > 0 && tsChunks.isNotEmpty()) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                if (tsMode) {
+                                    TextButton(onClick = { channel?.let { play(it) } }, modifier = Modifier.liveControlFocus { overlayNav = it }) {
+                                        Text("Voltar ao vivo", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                                TextButton(onClick = { voltarTimeshift(1) }, modifier = Modifier.liveControlFocus { overlayNav = it }) {
+                                    Text("−1 min", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                }
+                                TextButton(onClick = { voltarTimeshift(5) }, modifier = Modifier.liveControlFocus { overlayNav = it }) {
+                                    Text("−5 min", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
                     }
                     IconButton(onClick = { step(-1) }, modifier = Modifier.size(48.dp).liveControlFocus { overlayNav = it }) { Icon(Icons.Default.KeyboardArrowUp, "Canal anterior", tint = Color.White) }
                     IconButton(onClick = { step(1) }, modifier = Modifier.size(48.dp).liveControlFocus { overlayNav = it }) { Icon(Icons.Default.KeyboardArrowDown, "Próximo canal", tint = Color.White) }
@@ -983,3 +1320,4 @@ private fun formatCatchupTime(seconds: Long): String {
     val s = seconds % 60
     return "%d:%02d".format(m, s)
 }
+

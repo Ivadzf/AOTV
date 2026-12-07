@@ -91,12 +91,14 @@ private fun partySwitchColors() = SwitchDefaults.colors(
  * sessão por código + conexão WebRTC P2P de verdade.
  *
  * Cria a sessão (gera o código), entra com o código e abre a sala: na
- * rede local (o anfitrião liga um servidor no próprio aparelho) ou por
- * troca manual de SDP (copiar e colar, sem servidor nenhum). Depois de
- * conectada, a sala sincroniza play/pause/seek (o anfitrião é a verdade),
- * com voz (anel em quem fala), câmera (o celular vira a câmera da TV),
- * chat + reações, "catch up" a 1,5×, "pedir p/ pausar", lobby e conversa
- * pós-filme. Sem servidor de terceiro no caminho (ver PartyRuntime).
+ * rede local (o anfitrião liga um servidor no próprio aparelho), pelo
+ * servidor de sinalização do usuário (CinemaOS 18 — amigos em outra rede,
+ * entrando só com o código) ou por troca manual de SDP (copiar e colar,
+ * sem servidor nenhum). Depois de conectada, a sala sincroniza
+ * play/pause/seek (o anfitrião é a verdade), com voz (anel em quem fala),
+ * câmera (o celular vira a câmera da TV), chat + reações, "catch up" a
+ * 1,5×, "pedir p/ pausar", lobby e conversa pós-filme. Sem servidor de
+ * terceiro no caminho (ver PartyRuntime e PartyInternet).
  *
  * Deep link: `aotv://party/?code=XXXXXX` (ver AndroidManifest.xml). Quem
  * abre o convite cai no app e, ao abrir esta tela, o código já vem
@@ -129,6 +131,8 @@ fun WatchPartyScreen(
     val turnUrl by viewModel.turnUrl.collectAsStateWithLifecycle()
     val turnUsername by viewModel.turnUsername.collectAsStateWithLifecycle()
     val turnPassword by viewModel.turnPassword.collectAsStateWithLifecycle()
+    val internetServer by viewModel.internetServer.collectAsStateWithLifecycle()
+    val testingServer by viewModel.testingServer.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val session = st.session
@@ -150,6 +154,12 @@ fun WatchPartyScreen(
     var turnUrlField by remember(turnUrl) { mutableStateOf(turnUrl) }
     var turnUserField by remember(turnUsername) { mutableStateOf(turnUsername) }
     var turnPassField by remember(turnPassword) { mutableStateOf(turnPassword) }
+    // Pela internet (CinemaOS 18): endereço do servidor do usuário + código
+    // da sala (pré-preenchido com o convite recebido — o código da sala do
+    // anfitrião —, como o da LAN; a sessão local só como fallback).
+    var internetServerField by remember(internetServer) { mutableStateOf(internetServer) }
+    var internetCode by remember(st.inviteCode, session?.code) { mutableStateOf((st.inviteCode ?: session?.code).orEmpty()) }
+    var internetCompanion by remember { mutableStateOf(false) }
 
     val micLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) viewModel.setVoiceEnabled(true)
@@ -360,6 +370,78 @@ fun WatchPartyScreen(
                 )
             }
 
+            VpnPartySection("Pela internet (servidor próprio)", anchor = null)
+            Text(
+                "Para amigos em outra rede: um servidor de sinalização SEU (o script de um arquivo vem no repositório, scripts/servidor-sinalizacao.py — só biblioteca padrão, sem conta e sem chave). O endereço fica só neste aparelho, como o relay — nada embutido, nada de terceiro.",
+                color = TextSecondary, fontSize = 13.sp, lineHeight = 18.sp,
+            )
+            OutlinedTextField(
+                value = internetServerField,
+                onValueChange = { internetServerField = it.trim() },
+                label = { Text("Endereço do seu servidor") },
+                placeholder = { Text("Ex.: http://192.168.1.10:8095 ou https://seu-servidor.com") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text, imeAction = ImeAction.Done),
+                colors = fieldColors,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                AotvButton(
+                    "Salvar servidor",
+                    onClick = { viewModel.saveInternetServer(internetServerField) },
+                    icon = Icons.Default.Link,
+                    tone = ButtonTone.SECONDARY,
+                )
+                AotvButton(
+                    if (testingServer) "Testando…" else "Testar",
+                    onClick = { viewModel.testInternetServer(internetServerField) },
+                    tone = ButtonTone.SECONDARY,
+                    enabled = !testingServer && internetServerField.isNotBlank(),
+                )
+            }
+            if (session.role == PartyRole.HOST) {
+                Text(
+                    "Abre a sala no SEU servidor: os convidados entram com o código da sessão, de qualquer rede. A caixa guarda só a sinalização — o vídeo, o áudio e o chat seguem P2P diretos entre os aparelhos.",
+                    color = TextSecondary, fontSize = 13.sp, lineHeight = 18.sp,
+                )
+                AotvButton(
+                    "Abrir sala pela internet",
+                    onClick = { viewModel.startHostingInternet(partyTitle) },
+                    icon = Icons.Default.Group,
+                    tone = ButtonTone.PRIMARY,
+                )
+            } else {
+                OutlinedTextField(
+                    value = internetCode,
+                    onValueChange = { internetCode = it.uppercase().filter { ch -> ch.isLetterOrDigit() }.take(6) },
+                    label = { Text("Código da sessão do anfitrião") },
+                    placeholder = { Text("Ex.: K7M2QX") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text, imeAction = ImeAction.Done),
+                    colors = fieldColors,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                SettingsRow(
+                    icon = Icons.Default.Person,
+                    title = "Modo acompanhante",
+                    sub = "Só assiste e conversa no chat: voz e câmera ficam desligadas de propósito.",
+                    trailing = {
+                        Switch(
+                            checked = internetCompanion,
+                            onCheckedChange = { internetCompanion = it },
+                            colors = partySwitchColors(),
+                        )
+                    },
+                )
+                AotvButton(
+                    "Entrar pela internet",
+                    onClick = { viewModel.joinInternet(internetCode, internetCompanion) },
+                    icon = Icons.Default.Login,
+                    tone = ButtonTone.PRIMARY,
+                    enabled = internetCode.length == WatchParty.CODE_LENGTH,
+                )
+            }
+
             VpnPartySection("Sem a mesma rede Wi-Fi? Troca manual", anchor = null)
             Text(
                 "Anfitrião e convidado copiam e colam a oferta e a resposta (SDP + ICE). Funciona através da internet, sem servidor nenhum — mas é manual, e a mídia só existe entre anfitrião e cada convidado.",
@@ -533,7 +615,7 @@ fun WatchPartyScreen(
             }
             pauseRequests.forEach { req ->
                 Text(
-                    "${req.name} pediu p/ pausar${if (req.reason.isNotBlank()) ": “${req.reason}”" else "."}",
+                    "${req.name} pediu p/ pausar${if (req.reason.isNotBlank()) \": “${req.reason}”\" else \".\"}",
                     color = TextPrimary, fontSize = 13.sp, lineHeight = 18.sp,
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

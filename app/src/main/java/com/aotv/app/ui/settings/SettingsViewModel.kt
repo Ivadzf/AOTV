@@ -176,6 +176,16 @@ class SettingsViewModel @Inject constructor(
     val sportsGameAlerts: StateFlow<Boolean> = platformPrefs.sportsGameAlertsFlow
     fun setSportsGameAlerts(v: Boolean) { platformPrefs.sportsGameAlerts = v }
 
+    // OwnTV item 16 (lote v1.54.0) — tipo de evento do alerta de jogo.
+    val sportsAlertGoals: StateFlow<Boolean> = platformPrefs.sportsAlertGoalsFlow
+    fun setSportsAlertGoals(v: Boolean) { platformPrefs.sportsAlertGoals = v }
+
+    val sportsAlertHalftime: StateFlow<Boolean> = platformPrefs.sportsAlertHalftimeFlow
+    fun setSportsAlertHalftime(v: Boolean) { platformPrefs.sportsAlertHalftime = v }
+
+    val sportsAlertFulltime: StateFlow<Boolean> = platformPrefs.sportsAlertFulltimeFlow
+    fun setSportsAlertFulltime(v: Boolean) { platformPrefs.sportsAlertFulltime = v }
+
     val calendarHideSpoilers: StateFlow<Boolean> = platformPrefs.calendarHideSpoilersFlow
     fun setCalendarHideSpoilers(v: Boolean) { platformPrefs.calendarHideSpoilers = v }
 
@@ -220,6 +230,17 @@ class SettingsViewModel @Inject constructor(
     val recordRunLateMin: StateFlow<Int> = platformPrefs.recordRunLateMinFlow
     fun setRecordRunLateMin(v: Int) { platformPrefs.recordRunLateMin = v }
 
+    // OwnTV item 14 (lote v1.54.0) — reserva de conexão.
+    val recordingReserveConnection: StateFlow<Boolean> = platformPrefs.recordingReserveConnectionFlow
+    fun setRecordingReserveConnection(v: Boolean) { platformPrefs.recordingReserveConnection = v }
+
+    // OwnTV item 15 (lote v1.54.0) — antecedência e modo do lembrete.
+    val reminderLeadMin: StateFlow<Int> = platformPrefs.reminderLeadMinFlow
+    fun setReminderLeadMin(v: Int) { platformPrefs.reminderLeadMin = v }
+
+    val reminderMode: StateFlow<String> = platformPrefs.reminderModeFlow
+    fun setReminderMode(v: String) { platformPrefs.reminderMode = v }
+
     val recordKeepEpisodes: StateFlow<Int> = platformPrefs.recordKeepEpisodesFlow
     fun setRecordKeepEpisodes(v: Int) { platformPrefs.recordKeepEpisodes = v }
 
@@ -262,6 +283,20 @@ class SettingsViewModel @Inject constructor(
     val hasParentalPin: Boolean get() = platformPrefs.hasParentalPin
     fun setParentalPin(pin: String) = platformPrefs.setParentalPin(pin)
     fun checkParentalPin(pin: String): Boolean = platformPrefs.checkParentalPin(pin)
+
+    // OwnTV item 21 (lote v1.54.0) — PINs separados: Configurações e categorias.
+    val hasSettingsPin: Boolean get() = platformPrefs.hasSettingsPin
+    fun setSettingsPin(pin: String) = platformPrefs.setSettingsPin(pin)
+    fun clearSettingsPin() = platformPrefs.clearSettingsPin()
+    fun checkSettingsPin(pin: String): Boolean = platformPrefs.checkSettingsPin(pin)
+    val hasCategoryPin: Boolean get() = platformPrefs.hasCategoryPin
+    fun setCategoryPin(pin: String) = platformPrefs.setCategoryPin(pin)
+    fun clearCategoryPin() = platformPrefs.clearCategoryPin()
+    fun checkCategoryAccessPin(pin: String): Boolean = platformPrefs.checkCategoryAccessPin(pin)
+
+    // Toggle "Pedir o PIN nas alterações do toque longo" (settings_lock_menus).
+    val settingsLockMenus: StateFlow<Boolean> = platformPrefs.settingsLockMenusFlow
+    fun setSettingsLockMenus(v: Boolean) { platformPrefs.settingsLockMenus = v }
 
     // Lote 11 (v1.21.0): grupos de canais trancados com o PIN dos pais.
     val liveLockedGroups: StateFlow<List<String>> = platformPrefs.liveLockedGroupsFlow
@@ -422,6 +457,52 @@ class SettingsViewModel @Inject constructor(
     val uiScale: StateFlow<Float> = platformPrefs.uiScaleFlow
     fun setUiScale(v: Float) { platformPrefs.uiScale = v }
 
+    // ── Lote 18 (v1.54.1) — Aparência (OwnTV itens 30/31/33/34/35) ────
+    // Do aparelho, como o uiScale: mesmos flows do PlatformPrefs. O que a
+    // linha salva é tolerado de novo na leitura (fromKey/fromId/clamp) —
+    // chave desconhecida volta ao comportamento de sempre.
+    val uiFontId: StateFlow<String> = platformPrefs.uiFontIdFlow
+    fun setUiFontId(v: String) { platformPrefs.uiFontId = v }
+
+    val uiFontPercent: StateFlow<Int> = platformPrefs.uiFontPercentFlow
+    fun setUiFontPercent(v: Int) { platformPrefs.uiFontPercent = v }
+
+    val navStyle: StateFlow<String> = platformPrefs.navStyleFlow
+    fun setNavStyle(v: String) { platformPrefs.navStyle = v }
+
+    val navSize: StateFlow<String> = platformPrefs.navSizeFlow
+    fun setNavSize(v: String) { platformPrefs.navSize = v }
+
+    val navLength: StateFlow<String> = platformPrefs.navLengthFlow
+    fun setNavLength(v: String) { platformPrefs.navLength = v }
+
+    val navMenuMode: StateFlow<String> = platformPrefs.navMenuModeFlow
+    fun setNavMenuMode(v: String) { platformPrefs.navMenuMode = v }
+
+    val focusRingHex: StateFlow<String> = platformPrefs.focusRingHexFlow
+    fun setFocusRingHex(v: String) { platformPrefs.focusRingHex = v }
+
+    val focusRingDp: StateFlow<Int> = platformPrefs.focusRingDpFlow
+    fun setFocusRingDp(v: Int) { platformPrefs.focusRingDp = v }
+
+    val glassOpacity: StateFlow<Float> = platformPrefs.glassOpacityFlow
+    fun setGlassOpacity(v: Float) { platformPrefs.glassOpacity = v }
+
+    val ambientGlow: StateFlow<String> = platformPrefs.ambientGlowFlow
+    fun setAmbientGlow(v: String) { platformPrefs.ambientGlow = v }
+
+    val miniStyle: StateFlow<String> = platformPrefs.miniStyleFlow
+    fun setMiniStyle(v: String) { platformPrefs.miniStyle = v }
+
+    val miniSize: StateFlow<String> = platformPrefs.miniSizeFlow
+    fun setMiniSize(v: String) { platformPrefs.miniSize = v }
+
+    val miniCorner: StateFlow<String> = platformPrefs.miniCornerFlow
+    fun setMiniCorner(v: String) { platformPrefs.miniCorner = v }
+
+    val pipSize: StateFlow<String> = platformPrefs.pipSizeFlow
+    fun setPipSize(v: String) { platformPrefs.pipSize = v }
+
     // ── Atualizador dentro do app (Lote 12 — Frente 3, v1.22.0; Lote 18, v1.28.0) ──
     // Consulta a release mais recente do repo público no GitHub (sem login).
     // Sem releases publicadas, o estado é NoReleases — nunca "atualizado".
@@ -433,6 +514,10 @@ class SettingsViewModel @Inject constructor(
 
     val appUpdateBackgroundEnabled: StateFlow<Boolean> = platformPrefs.appUpdateBackgroundEnabledFlow
     fun setAppUpdateBackgroundEnabled(v: Boolean) { platformPrefs.appUpdateBackgroundEnabled = v }
+
+    /** Canal de atualização (CinemaOS 5, lote 10): "stable" (padrão) ou "beta" (aceita pré-lançamento). */
+    val appUpdateChannel: StateFlow<String> = platformPrefs.appUpdateChannelFlow
+    fun setAppUpdateChannel(v: String) { platformPrefs.appUpdateChannel = v }
 
     /** Tag da versão cujo APK já foi baixado e conferido em 2º plano ("" = nada pronto). */
     val updateReadyTag: StateFlow<String> = platformPrefs.appUpdateReadyTagFlow
@@ -601,6 +686,28 @@ class SettingsViewModel @Inject constructor(
     val liveRefreshEpgHours: StateFlow<Int> = platformPrefs.liveRefreshEpgHoursFlow
     fun setLiveRefreshEpgHours(v: Int) { platformPrefs.liveRefreshEpgHours = v }
 
+    // FIDAL 5/7 (lote v1.54.0): modo da atualização do guia, logos do feed
+    // e prioridade das fontes de EPG (subir/descer).
+    val liveRefreshEpgMode: StateFlow<Int> = platformPrefs.liveRefreshEpgModeFlow
+    fun setLiveRefreshEpgMode(v: Int) { platformPrefs.liveRefreshEpgMode = v }
+
+    val liveEpgUseFeedLogos: StateFlow<Boolean> = platformPrefs.liveEpgUseFeedLogosFlow
+    fun setLiveEpgUseFeedLogos(v: Boolean) { platformPrefs.liveEpgUseFeedLogos = v }
+
+    /** Feeds de guia conhecidos, na ordem de prioridade salva. */
+    val liveEpgFeedOrder: List<String> get() = platformPrefs.liveEpgFeedOrder
+
+    /** Move o feed na prioridade (delta -1 sobe, +1 desce). */
+    fun moveEpgFeed(url: String, delta: Int) {
+        val cur = platformPrefs.liveEpgFeedOrder.toMutableList()
+        val i = cur.indexOf(url)
+        if (i < 0) return
+        val j = (i + delta).coerceIn(0, cur.size - 1)
+        if (i == j) return
+        cur.removeAt(i).also { cur.add(j, it) }
+        platformPrefs.liveEpgFeedOrder = cur
+    }
+
     val liveShowLogos: StateFlow<Boolean> = platformPrefs.liveShowLogosFlow
     fun setLiveShowLogos(v: Boolean) { platformPrefs.liveShowLogos = v }
 
@@ -618,6 +725,17 @@ class SettingsViewModel @Inject constructor(
 
     val liveBackupChannel: StateFlow<Boolean> = platformPrefs.liveBackupChannelFlow
     fun setLiveBackupChannel(v: Boolean) { platformPrefs.liveBackupChannel = v }
+
+    // OwnTV item 26 (lote v1.54.0): o que cada tecla faz NO PLAYER AO VIVO
+    // (D-pad Cima/Baixo, OK curto, OK longo) e a inversão CH+/CH− e Cima/Baixo.
+    val liveDpadUpDown: StateFlow<Int> = platformPrefs.liveDpadUpDownFlow
+    fun setLiveDpadUpDown(v: Int) { platformPrefs.liveDpadUpDown = v }
+    val liveOkShort: StateFlow<Int> = platformPrefs.liveOkShortFlow
+    fun setLiveOkShort(v: Int) { platformPrefs.liveOkShort = v }
+    val liveOkLong: StateFlow<Int> = platformPrefs.liveOkLongFlow
+    fun setLiveOkLong(v: Int) { platformPrefs.liveOkLong = v }
+    val liveChPagingSwap: StateFlow<Boolean> = platformPrefs.liveChPagingSwapFlow
+    fun setLiveChPagingSwap(v: Boolean) { platformPrefs.liveChPagingSwap = v }
 
     val liveInContinue: StateFlow<Boolean> = platformPrefs.liveInContinueFlow
     fun setLiveInContinue(v: Boolean) { platformPrefs.liveInContinue = v }
@@ -749,3 +867,4 @@ class SettingsViewModel @Inject constructor(
         return items.size
     }
 }
+

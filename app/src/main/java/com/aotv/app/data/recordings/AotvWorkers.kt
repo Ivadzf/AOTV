@@ -109,6 +109,10 @@ class ReminderWorker(appContext: Context, params: WorkerParameters) : CoroutineW
         if (key.isBlank()) return Result.success()
         // Já avisado (pelo in-app ou por outro disparo): não avisa 2x.
         if (store.wasNotified(key)) return Result.success()
+        // OwnTV item 15 (lote v1.54.0): antecedência e modo lidos NA HORA —
+        // mudar de ideia nas Configurações não recria o lembrete.
+        val lead = prefs.reminderLeadMin * 60_000L
+        val modo = prefs.reminderMode
         when (type) {
             WorkScheduler.REMINDER_EPISODE -> {
                 val entry = CalendarEntry(
@@ -123,7 +127,7 @@ class ReminderWorker(appContext: Context, params: WorkerParameters) : CoroutineW
                 )
                 // Texto recalculado na hora: atrasou pelo Doze, diz
                 // "começou agora"; fora da janela, não avisa (sucesso).
-                val text = RecordingReminders.reminderTextForEpisode(entry, prefs.calendarHideSpoilers, now)
+                val text = RecordingReminders.reminderTextForEpisode(entry, prefs.calendarHideSpoilers, now, lead)
                     ?: return Result.success()
                 LocalNotifications.notify(ctx, LocalNotifications.CHANNEL_REMINDERS, key.hashCode(), "Próximo episódio", text)
                 store.markNotified(key)
@@ -138,9 +142,36 @@ class ReminderWorker(appContext: Context, params: WorkerParameters) : CoroutineW
                     startMs = inputData.getLong(WorkScheduler.KEY_REMINDER_START_MS, 0L),
                     stopMs = inputData.getLong(WorkScheduler.KEY_REMINDER_STOP_MS, 0L),
                 )
-                val text = RecordingReminders.reminderTextForGame(game, now) ?: return Result.success()
+                val text = RecordingReminders.reminderTextForGame(game, now, lead) ?: return Result.success()
                 LocalNotifications.notify(ctx, LocalNotifications.CHANNEL_REMINDERS, key.hashCode(), "Alerta de jogo", text)
                 store.markNotified(key)
+            }
+            WorkScheduler.REMINDER_PROGRAM -> {
+                // OwnTV item 15 (lote v1.54.0): o "Lembrar" do guia. Com modo
+                // "ask"/"switch", a notificação ABRE O CANAL no toque
+                // ([PlayChannelDeepLink]) — o "mudar" acontece no toque, não
+                // sozinho em 2º plano (limite da plataforma, documentado).
+                val r = ManualReminder(
+                    id = inputData.getString(WorkScheduler.KEY_REMINDER_ID).orEmpty(),
+                    channelId = inputData.getString(WorkScheduler.KEY_REMINDER_CHANNEL_ID).orEmpty(),
+                    channelName = inputData.getString(WorkScheduler.KEY_REMINDER_CHANNEL_NAME).orEmpty(),
+                    programTitle = inputData.getString(WorkScheduler.KEY_REMINDER_TITLE).orEmpty(),
+                    startMs = inputData.getLong(WorkScheduler.KEY_REMINDER_START_MS, 0L),
+                    stopMs = inputData.getLong(WorkScheduler.KEY_REMINDER_STOP_MS, 0L),
+                )
+                if (r.id.isBlank()) return Result.success()
+                val text = RecordingReminders.reminderTextForManual(r, now, lead, modo)
+                    ?: return Result.success()
+                val intent = if (modo != "notify" && r.channelId.isNotBlank()) {
+                    com.aotv.app.data.live.PlayChannelDeepLink.pendingIntent(ctx, r.channelId)
+                } else null
+                LocalNotifications.notify(
+                    ctx, LocalNotifications.CHANNEL_REMINDERS, key.hashCode(),
+                    "Lembrete de programa", text, contentIntent = intent,
+                )
+                store.markNotified(key)
+                // Avisou: o lembrete sai da lista (mesma regra do in-app).
+                store.removeManualReminder(r.id)
             }
             else -> return Result.success()
         }
@@ -190,6 +221,10 @@ class GameScoreWorker(appContext: Context, params: WorkerParameters) : Coroutine
         val now = System.currentTimeMillis()
         val seenScores = WorkScheduler.readGameScores(ctx).toMutableMap()
         val seenLive = WorkScheduler.readGameLiveSeen(ctx).toMutableSet()
+        // OwnTV item 16 (lote v1.54.0): intervalos já avisados (só a ESPN
+        // declara intervalo; o texto do EPG não marca — o gate da pref
+        // `sports_alert_halftime` vale 1x por jogo).
+        val seenHalftime = WorkScheduler.readGameHalftime(ctx).toMutableSet()
         val currentKeys = HashSet<String>()
         epg.forEach { (channelId, programs) ->
             val channelName = channelNames[channelId].orEmpty()
@@ -202,8 +237,9 @@ class GameScoreWorker(appContext: Context, params: WorkerParameters) : Coroutine
                     if (score != null) {
                         val prev = seenScores[key]
                         // Só avisa MUDANÇA: a 1ª vez que o placar aparece no
-                        // guia é o estado inicial, não uma virada.
-                        if (prev != null && prev != score) {
+                        // guia é o estado inicial, não uma virada. O gate do
+                        // gol (OwnTV item 16) NÃO muda o estado — só o aviso.
+                        if (prev != null && prev != score && prefs.sportsAlertGoals) {
                             val where = if (channelName.isNotBlank()) " ($channelName)" else ""
                             LocalNotifications.notify(
                                 ctx, LocalNotifications.CHANNEL_REMINDERS,
@@ -218,10 +254,12 @@ class GameScoreWorker(appContext: Context, params: WorkerParameters) : Coroutine
                     // Estava no ar e acabou.
                     val scoreText = if (score != null) " — $score" else ""
                     val where = if (channelName.isNotBlank()) " ($channelName)" else ""
-                    LocalNotifications.notify(
-                        ctx, LocalNotifications.CHANNEL_REMINDERS,
-                        key.hashCode(), "Fim de jogo", "${program.title}$scoreText$where",
-                    )
+                    if (prefs.sportsAlertFulltime) {
+                        LocalNotifications.notify(
+                            ctx, LocalNotifications.CHANNEL_REMINDERS,
+                            key.hashCode(), "Fim de jogo", "${program.title}$scoreText$where",
+                        )
+                    }
                     seenLive -= key
                     seenScores.remove(key)
                 }
@@ -231,7 +269,7 @@ class GameScoreWorker(appContext: Context, params: WorkerParameters) : Coroutine
         // canais do usuário; a ESPN cobre a liga inteira. Sem rede, o
         // estado ESPN fica p/ a próxima rodada (ver a poda abaixo).
         val espnRan = runCatching {
-            checkEspnFollowed(ctx, prefs, seenScores, seenLive, currentKeys)
+            checkEspnFollowed(ctx, prefs, seenScores, seenLive, seenHalftime, currentKeys)
         }.getOrDefault(false)
         // Poda: jogo que sumiu do guia não ocupa mais o estado. As chaves
         // ESPN só são podadas quando a checagem rodou — sem rede, o placar
@@ -244,6 +282,12 @@ class GameScoreWorker(appContext: Context, params: WorkerParameters) : Coroutine
         }
         WorkScheduler.writeGameScores(ctx, seenScores)
         WorkScheduler.writeGameLiveSeen(ctx, seenLive)
+        // O intervalo só existe no dado ESPN — a poda segue a mesma regra das
+        // chaves ESPN (sem rede, o estado fica p/ a próxima rodada).
+        seenHalftime.retainAll { key ->
+            if (key.startsWith("espn:")) espnRan else key in currentKeys
+        }
+        WorkScheduler.writeGameHalftime(ctx, seenHalftime)
         return Result.success()
     }
 
@@ -255,12 +299,21 @@ class GameScoreWorker(appContext: Context, params: WorkerParameters) : Coroutine
      * ligas a cada 15 min é rede demais p/ um vigia). Sem rede, nada muda
      * no estado. Retorna true quando pelo menos uma liga foi consultada
      * com sucesso.
+     *
+     * OwnTV item 16 (lote v1.54.0): os avisos ganham gates por evento —
+     * gol (`sports_alert_goals`), fim (`sports_alert_fulltime`) e INTERVALO
+     * (`sports_alert_halftime`, 1x por jogo, novo estado `seenHalftime`).
+     * O estado (placar visto, visto ao vivo, intervalo avisado) muda SEMPRE,
+     * mesmo com o aviso gateado — senão a virada seguinte se perde.
+     * CARTÃO VERMELHO não implementado: o [com.aotv.app.data.sports.LeagueGame]
+     * da ESPN não traz cartões (nem o texto do EPG) — sem dado, sem alerta.
      */
     private suspend fun checkEspnFollowed(
         context: Context,
         prefs: PlatformPrefs,
         seenScores: MutableMap<String, String>,
         seenLive: MutableSet<String>,
+        seenHalftime: MutableSet<String>,
         currentKeys: MutableSet<String>,
     ): Boolean {
         val followed = prefs.sportsFollowedLeagues
@@ -283,8 +336,9 @@ class GameScoreWorker(appContext: Context, params: WorkerParameters) : Coroutine
                     if (score != null) {
                         val prev = seenScores[key]
                         // Só avisa MUDANÇA: a 1ª vez que o placar aparece é
-                        // o estado inicial, não uma virada.
-                        if (prev != null && prev != score) {
+                        // o estado inicial, não uma virada (gate do gol não
+                        // muda o estado — só o aviso).
+                        if (prev != null && prev != score && prefs.sportsAlertGoals) {
                             LocalNotifications.notify(
                                 context, LocalNotifications.CHANNEL_REMINDERS,
                                 key.hashCode(), "Placar atualizado",
@@ -293,15 +347,29 @@ class GameScoreWorker(appContext: Context, params: WorkerParameters) : Coroutine
                         }
                         seenScores[key] = score
                     }
+                    // Intervalo (OwnTV item 16): a ESPN declara
+                    // GameStatus.HALFTIME — avisa 1x por jogo.
+                    if (game.status == GameStatus.HALFTIME && prefs.sportsAlertHalftime && key !in seenHalftime) {
+                        val htScore = game.scoreText ?: ""
+                        val htPlacar = if (htScore.isBlank()) "" else "$htScore "
+                        LocalNotifications.notify(
+                            context, LocalNotifications.CHANNEL_REMINDERS,
+                            ("ht:${game.eventId}").hashCode(), "Intervalo",
+                            "${game.homeTeam} $htPlacar${game.awayTeam} — intervalo — ${league.name}",
+                        )
+                        seenHalftime += key
+                    }
                     seenLive += key
                 } else if (game.isFinished && key in seenLive) {
                     // Estava no ar e acabou.
                     val scoreText = if (score != null) " — $score" else ""
-                    LocalNotifications.notify(
-                        context, LocalNotifications.CHANNEL_REMINDERS,
-                        key.hashCode(), "Fim de jogo",
-                        "${game.homeTeam} x ${game.awayTeam}$scoreText — ${league.name}",
-                    )
+                    if (prefs.sportsAlertFulltime) {
+                        LocalNotifications.notify(
+                            context, LocalNotifications.CHANNEL_REMINDERS,
+                            key.hashCode(), "Fim de jogo",
+                            "${game.homeTeam} x ${game.awayTeam}$scoreText — ${league.name}",
+                        )
+                    }
                     seenLive -= key
                     seenScores.remove(key)
                 } else if (game.status == GameStatus.SCHEDULED) {

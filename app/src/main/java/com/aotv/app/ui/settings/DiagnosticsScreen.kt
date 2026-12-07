@@ -275,7 +275,19 @@ fun DiagnosticsScreen(
             // aviso de sessão não limpa no step log = o app fechou SEM encerrar
             // o mpv — crash nativo PROVÁVEL (não prova: o sistema também pode
             // ter matado o app). Aponta para os passos, que localizam o passo.
-            if (state.mpvSteps.contains("sessão anterior terminou sem encerramento limpo")) {
+            // Fix A3 (v1.54.0): o aviso só existia quando a PRÓXIMA sessão de mpv
+            // marcava "[aviso] sessão anterior..." no beginSession — quem abria o
+            // Diagnóstico logo depois da morte não via nada. Mostra o cartão
+            // também quando o registro atual já termina SEM "destroy: ok" (e a
+            // última linha não é o próprio aviso, que já cai no teste de cima).
+            val mpvStepLines = state.mpvSteps.lines().filter { it.isNotBlank() }
+            // (R2 do review, v1.54.0): a exclusão de "(possível crash nativo)"
+            // que estava aqui era código morto — se a última linha é o próprio
+            // aviso, o primeiro ramo do || já é true.
+            val mpvSessaoSemFim = state.mpvSteps.contains("sessão anterior terminou sem encerramento limpo") ||
+                (mpvStepLines.isNotEmpty() &&
+                    !mpvStepLines.last().endsWith("destroy: ok"))
+            if (mpvSessaoSemFim) {
                 DiagCard {
                     Text(
                         "⚠ O app fechou sem encerramento limpo do Libmpv e sem registro JVM — crash nativo provável. Os passos do mpv (abaixo) dizem em qual passo ele parou.",

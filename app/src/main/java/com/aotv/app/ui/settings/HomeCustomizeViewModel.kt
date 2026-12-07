@@ -10,6 +10,7 @@ import com.aotv.app.data.local.SystemRow
 import com.aotv.app.data.remote.AddonTvCatalogLoader
 import com.aotv.app.data.remote.AddonTvDiag
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -81,6 +82,9 @@ class HomeCustomizeViewModel @Inject constructor(
         /** null = catálogos do destaque no automático. */
         val heroCatalogs: Set<String>? = null,
         val heroCatalogOptions: List<HeroCatalogOption> = emptyList(),
+        /** OwnTV item 32 (lote v1.54.0): estilo da Em alta (0 pôsteres/1 só destaque) e modo da fileira de esportes (0 cartões/1 agora). */
+        val homeTrendingStyle: Int = 0,
+        val homeLiveRowMode: Int = 0,
         /** Catálogos de TV dos addons (Lote 16, v1.26.0). */
         val tvCatalogsLoading: Boolean = false,
         val tvCatalogOptions: List<TvCatalogOption> = emptyList(),
@@ -103,15 +107,32 @@ class HomeCustomizeViewModel @Inject constructor(
         val heroCatalogs: Set<String>?,
         val hideUnreleased: Boolean,
         val typeSuffix: Boolean,
+        /** OwnTV item 32 (lote v1.54.0): estilo da Em alta e modo da fileira de esportes. */
+        val trendingStyle: Int = 0,
+        val liveRowMode: Int = 0,
     )
 
-    private val layoutPrefsFlow: StateFlow<LayoutPrefs> = combine(
+    /** Estado intermediário do 1º estágio do combine (o overload direto vai só até 5 flows). */
+    private data class HeroPrefs(
+        val heroOn: Boolean,
+        val heroCatalogs: Set<String>?,
+        val hideUnreleased: Boolean,
+        val typeSuffix: Boolean,
+    )
+
+    private val heroPrefsFlow: Flow<HeroPrefs> = combine(
         prefs.heroOnFlow, prefs.heroCatalogsFlow, prefs.hideUnreleasedFlow, prefs.heroTypeSuffixFlow,
     ) { heroOn, heroCatalogs, hideUnreleased, typeSuffix ->
-        LayoutPrefs(heroOn, heroCatalogs, hideUnreleased, typeSuffix)
+        HeroPrefs(heroOn, heroCatalogs, hideUnreleased, typeSuffix)
+    }
+
+    private val layoutPrefsFlow: StateFlow<LayoutPrefs> = combine(
+        heroPrefsFlow, prefs.homeTrendingStyleFlow, prefs.homeLiveRowModeFlow,
+    ) { hero, trendingStyle, liveRowMode ->
+        LayoutPrefs(hero.heroOn, hero.heroCatalogs, hero.hideUnreleased, hero.typeSuffix, trendingStyle, liveRowMode)
     }.stateIn(
         viewModelScope, SharingStarted.Eagerly,
-        LayoutPrefs(prefs.heroOn, prefs.heroCatalogs, prefs.hideUnreleased, prefs.heroTypeSuffix),
+        LayoutPrefs(prefs.heroOn, prefs.heroCatalogs, prefs.hideUnreleased, prefs.heroTypeSuffix, prefs.homeTrendingStyle, prefs.homeLiveRowMode),
     )
 
     /**
@@ -130,6 +151,11 @@ class HomeCustomizeViewModel @Inject constructor(
         r.enabled && r.key != SystemRow.TRAILERS.key && r.key != SystemRow.GENRES.key &&
             r.key != SystemRow.NEW_EPISODES.key && r.key != SystemRow.VOD_MOVIES.key &&
             r.key != SystemRow.VOD_SERIES.key && r.key != SystemRow.TRAKT_UP_NEXT.key && r.collectionId == null &&
+            // Fileiras de canal/esporte (item 32, lote v1.54.0) não têm MovieItem —
+            // escolher uma como destaque deixava o herói vazio (mesmo motivo das
+            // outras exclusões).
+            r.key != SystemRow.FAVORITE_CHANNELS.key && r.key != SystemRow.RECENT_CHANNELS.key &&
+            r.key != SystemRow.LIVE_SPORTS.key &&
             r.ref?.type != "tv" && r.ref?.type != "channel"
 
     private val onlyOn = MutableStateFlow(false)
@@ -278,6 +304,8 @@ class HomeCustomizeViewModel @Inject constructor(
             hideUnreleased = lp.hideUnreleased,
             heroCatalogs = lp.heroCatalogs,
             heroCatalogOptions = heroCatalogOptions,
+            homeTrendingStyle = lp.trendingStyle,
+            homeLiveRowMode = lp.liveRowMode,
         )
     }.stateIn(viewModelScope, SharingStarted.Eagerly, UiState())
 
@@ -288,6 +316,13 @@ class HomeCustomizeViewModel @Inject constructor(
 
     fun rename(key: String, title: String) = prefs.renameHomeRow(key, title)
 
+    /** Fixa (ou solta) a fileira no TOPO da Início (item 27). */
+    fun setPinned(key: String, pinned: Boolean) = prefs.setHomeRowPinned(key, pinned)
+
+    /** OwnTV item 32: estilo da fileira Em alta e modo da fileira de esportes. */
+    fun setTrendingStyle(v: Int) { prefs.homeTrendingStyle = v }
+    fun setLiveRowMode(v: Int) { prefs.homeLiveRowMode = v }
+
     fun move(key: String, delta: Int) {
         val only = onlyOn.value
         val pinned = pinnedKeys()
@@ -297,7 +332,10 @@ class HomeCustomizeViewModel @Inject constructor(
     }
 
     private fun pinnedKeys(): Set<String> =
-        prefs.collectionsFlow.value.filter { it.pinToTop }.mapTo(HashSet()) { HomeLayout.COL_PREFIX + it.id }
+        // Fixadas: coleções com pinToTop (de sempre) + QUALQUER fileira marcada
+        // como fixada (item 27 — a marca vive na própria HomeRowPref).
+        prefs.collectionsFlow.value.filter { it.pinToTop }.mapTo(HashSet()) { HomeLayout.COL_PREFIX + it.id } +
+            prefs.homeLayout.filter { it.pinned }.mapTo(HashSet()) { it.key }
 
     fun reset() = prefs.resetHomeLayout()
 

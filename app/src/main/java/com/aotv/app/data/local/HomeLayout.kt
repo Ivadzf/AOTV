@@ -31,7 +31,21 @@ enum class SystemRow(val key: String, val label: String, val catalog: Boolean) {
      * [catalog] = false: é do progresso, não some quando o catálogo AOTV
      * desliga (mas precisa do TMDB p/ os pôsteres, como Novos episódios).
      */
-    TRAKT_UP_NEXT("sys:trakt_up_next", "Up Next — Trakt", false);
+    TRAKT_UP_NEXT("sys:trakt_up_next", "Up Next — Trakt", false),
+    /**
+     * OwnTV item 32 (lote v1.54.0): fileiras de CANAL na Início — favoritos,
+     * vistos recentemente (mesmas listas da aba Ao vivo: "favorites" e
+     * "recents" do LiveTvRepository). O toque abre o player do canal.
+     */
+    FAVORITE_CHANNELS("sys:fav_channels", "Canais favoritos", false),
+    RECENT_CHANNELS("sys:recent_channels", "Canais recentes", false),
+    /**
+     * OwnTV item 32: ESPORTES AO VIVO — os jogos da fileira "Próximos"
+     * (mesma fonte: varredura do EPG, ver upcomingSportsGames), numa fileira
+     * própria. O modo (cartões / só o que está rolando agora) é a pref
+     * "home_live_row_mode".
+     */
+    LIVE_SPORTS("sys:live_sports", "Esportes ao vivo", false);
 
     companion object {
         fun of(key: String): SystemRow? = entries.firstOrNull { it.key == key }
@@ -51,6 +65,7 @@ data class HomeRowPref(
     val title: String = "",
     val ref: HomeCatalogRef? = null,
     val collection: String = "",
+    val pinned: Boolean = false,
 ) {
     val system: SystemRow? get() = SystemRow.of(key)
     val collectionId: String? get() = if (key.startsWith(HomeLayout.COL_PREFIX)) key.removePrefix(HomeLayout.COL_PREFIX) else null
@@ -106,6 +121,14 @@ object HomeLayout {
         // Coleção nova entra ligada, no fim (a fixada sobe logo abaixo).
         collections.filter { seen.add(COL_PREFIX + it.id) }.forEach { out += HomeRowPref(COL_PREFIX + it.id, true, "", null, it.title) }
         val pinned = collections.filter { it.pinToTop }.mapTo(HashSet()) { COL_PREFIX + it.id }
+        // Fixar QUALQUER fileira (item 27): a marca vive na própria fileira.
+        // Gêneros NUNCA fixa: carrega sem fim (ver genresLast) — com ela no topo
+        // as fileiras de baixo nunca apareceriam. A marca é ignorada e limpa
+        // aqui por defesa (o botão de fixar nem aparece nela).
+        out.filter { it.pinned && it.key != SystemRow.GENRES.key }.forEach { pinned += it.key }
+        for (i in out.indices) {
+            if (out[i].key == SystemRow.GENRES.key && out[i].pinned) out[i] = out[i].copy(pinned = false)
+        }
         val ordered = genresLast(out)
         // Fixada no topo vem antes de tudo, como no Nuvio.
         return if (pinned.isEmpty()) ordered else ordered.filter { it.key in pinned } + ordered.filter { it.key !in pinned }
@@ -137,11 +160,12 @@ object HomeLayout {
         move(list, key, delta, visible) !== list
 
     /**
-     * Volta à ordem padrão. Fileiras fixas ligadas, nomes originais. As de addon mantêm o
-     * liga e desliga de cada uma e seguem a prioridade dos addons.
+     * Volta à ordem padrão. Fileiras fixas ligadas, nomes originais, NADA fixado
+     * no topo (o fixar é da personalização). As de addon mantêm o liga e
+     * desliga de cada uma e seguem a prioridade dos addons.
      */
     fun reset(current: List<HomeRowPref>): List<HomeRowPref> {
-        val addonRows = current.filter { it.system == null }.map { it.copy(title = "") }
+        val addonRows = current.filter { it.system == null }.map { it.copy(title = "", pinned = false) }
         return SystemRow.HEAD.map { HomeRowPref(it.key) } + addonRows + SystemRow.TAIL.map { HomeRowPref(it.key) }
     }
 
@@ -159,6 +183,7 @@ object HomeLayout {
         list.forEach { r ->
             val o = org.json.JSONObject().put("k", r.key).put("e", r.enabled)
             if (r.title.isNotBlank()) o.put("t", r.title)
+            if (r.pinned) o.put("p", true)
             r.ref?.let { o.put("b", it.base).put("ty", it.type).put("i", it.id).put("n", it.name).put("a", it.addon) }
             arr.put(o)
         }
@@ -175,9 +200,9 @@ object HomeLayout {
                 val ref = if (o.has("b")) HomeCatalogRef(o.optString("b"), o.optString("ty"), o.optString("i"), o.optString("n"), o.optString("a"))
                     .takeIf { it.base.startsWith("http") && it.id.isNotBlank() } else null
                 when {
-                    SystemRow.of(key) != null -> HomeRowPref(key, o.optBoolean("e", true), o.optString("t"))
-                    key.startsWith(COL_PREFIX) && key.length > COL_PREFIX.length -> HomeRowPref(key, o.optBoolean("e", true), o.optString("t"))
-                    ref != null && ref.key == key -> HomeRowPref(key, o.optBoolean("e", true), o.optString("t"), ref)
+                    SystemRow.of(key) != null -> HomeRowPref(key, o.optBoolean("e", true), o.optString("t"), null, "", o.optBoolean("p", false))
+                    key.startsWith(COL_PREFIX) && key.length > COL_PREFIX.length -> HomeRowPref(key, o.optBoolean("e", true), o.optString("t"), null, "", o.optBoolean("p", false))
+                    ref != null && ref.key == key -> HomeRowPref(key, o.optBoolean("e", true), o.optString("t"), ref, "", o.optBoolean("p", false))
                     else -> null
                 }
             }

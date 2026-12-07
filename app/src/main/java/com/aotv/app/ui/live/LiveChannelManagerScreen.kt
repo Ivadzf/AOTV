@@ -234,6 +234,39 @@ fun LiveChannelManagerScreen(
                             fontWeight = if (current == com.aotv.app.data.local.PlatformPrefs.EPG_NONE) FontWeight.Bold else FontWeight.Normal,
                         )
                     }
+                    // FIDAL 5 (lote v1.54.0): sugestão de correspondência — a
+                    // melhor escolha com score alto (nome igual/de dentro do
+                    // outro), com aceitar e dispensar. Dispensada não volta.
+                    val canalNome = channel?.let { viewModel.displayChannel(it).name } ?: ""
+                    val sug = remember(canalNome, tick) {
+                        if (current.isNullOrBlank()) viewModel.bestEpgChoice(canalNome) else null
+                    }
+                    if (sug != null &&
+                        com.aotv.app.data.live.EpgMatch.suggestible(sug.second, channelId, sug.first.third, emptySet()) &&
+                        !viewModel.isEpgSuggestionDismissed(channelId, sug.first.third)
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                                .background(Accent.copy(alpha = 0.12f))
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Sugestão", color = Accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                Text(
+                                    "Associar «${sug.first.second}»",
+                                    color = TextPrimary, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            TextButton(onClick = {
+                                viewModel.setEpgAssign(channelId, sug.first.third); tick++; epgPickerFor = null
+                            }) { Text("Aceitar", color = Accent) }
+                            TextButton(onClick = {
+                                viewModel.dismissEpgSuggestion(channelId, sug.first.third); tick++
+                            }) { Text("Dispensar", color = TextSecondary) }
+                        }
+                    }
                     Column(
                         Modifier.fillMaxWidth().heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(4.dp),

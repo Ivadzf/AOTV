@@ -1892,6 +1892,7 @@ fun MovieDetailScreen(
                 stremioStreams = state.episodeStremioStreams,
                 facts = state.episodeFacts(),
                 debridTag = state.debridTag,
+                debridNameTemplate = state.debridNameTemplate,
                 stremioLoading = state.episodeStremioLoading,
                 pluginDone = state.episodePluginDone,
                 pluginTotal = state.episodePluginTotal,
@@ -1908,6 +1909,8 @@ fun MovieDetailScreen(
                     )
                 },
                 isDownloadable = { viewModel.isDownloadable(it) },
+                // A4 (v1.54.0): selo "Não toca neste aparelho" no cartão.
+                devicePlayable = { viewModel.isPlayable(it) },
                 // Lote 1 pós-v1.45.0 (v1.46.0 — Frente B, item 4): a folha
                 // foi aberta por "Baixar episódio" — o download sai da
                 // fonte TOCADA aqui. .mp4 segue o caminho antigo
@@ -1959,6 +1962,7 @@ fun MovieDetailScreen(
                 stremioStreams = state.stremioStreams,
                 facts = state.movieFacts(),
                 debridTag = state.debridTag,
+                debridNameTemplate = state.debridNameTemplate,
                 stremioLoading = state.stremioLoading,
                 onDismiss = { movieSourcesOpen = false },
                 onReloadSources = { viewModel.reloadMovieSources() },
@@ -1973,6 +1977,8 @@ fun MovieDetailScreen(
                     playStremio(s)
                 },
                 isDownloadable = { viewModel.isDownloadable(it) },
+                // A4 (v1.54.0): selo "Não toca neste aparelho" no cartão.
+                devicePlayable = { viewModel.isPlayable(it) },
                 onDownloadStremio = { s -> dl(s.url)?.invoke() },
                 kodiAddons = state.kodiVideoAddons,
                 onOpenKodiAddon = { addonId ->
@@ -2352,6 +2358,8 @@ private fun EpisodeServersSheet(
     stremioStreams: List<com.aotv.app.data.remote.StremioStream>,
     facts: List<com.aotv.app.data.remote.SourceFacts>,
     debridTag: String = "",
+    /** CinemaOS 14 (lote v1.54.0): modelo do nome da fonte debrid (vazio = nome de sempre). */
+    debridNameTemplate: String = "",
     stremioLoading: Boolean,
     // Título do cabeçalho (filme); null = "Episódio N · Fontes" (série).
     sheetTitle: String? = null,
@@ -2378,6 +2386,8 @@ private fun EpisodeServersSheet(
     ranked: List<com.aotv.app.data.remote.RankedSource> = emptyList(),
     diagnosis: String = "",
     lastPick: com.aotv.app.data.local.LastSourcePick? = null,
+    /** A4 (v1.54.0): selo "Não toca neste aparelho" no cartão da fonte. */
+    devicePlayable: (String) -> Boolean = { true },
     // Lote 3 item 4: com o blur ligado, o card fica translúcido (vidro fosco)
     // e o conteúdo da página atrás aparece desfocado; desligado, opaco como antes.
     blurred: Boolean = false,
@@ -2471,6 +2481,9 @@ private fun EpisodeServersSheet(
                 ranked = ranked,
                 diagnosis = diagnosis,
                 lastPick = lastPick,
+                devicePlayable = devicePlayable,
+                debridTag = debridTag,
+                debridNameTemplate = debridNameTemplate,
             )
             val cols = if (com.aotv.app.ui.common.isWideLayout()) 2 else 1
 
@@ -2615,6 +2628,13 @@ private class SourceListData(
     val fact: (com.aotv.app.data.remote.StremioStream) -> com.aotv.app.data.remote.SourceFacts,
     val playable: (ReleaseGroup) -> com.aotv.app.data.remote.StremioStream,
     val addonOf: (ReleaseGroup) -> String,
+    /** A4 (v1.54.0): o aparelho toca a fonte com este rótulo? Default true
+     *  (sem dado medido, nada é marcado). Alimenta o selo no cartão. */
+    val devicePlayable: (String) -> Boolean = { true },
+    /** Sigla do debrid em uso ("RD", "TB", "PM") — alimenta o {servico} do modelo. */
+    val debridTag: String = "",
+    /** CinemaOS 14 (lote v1.54.0): modelo do nome da fonte debrid. Vazio = nome de sempre. */
+    val debridNameTemplate: String = "",
     /** Score do ranking por URL (Lote 17): o mesmo do player. Vazio = sem ranking. */
     val rankedByUrl: Map<String, com.aotv.app.data.remote.RankedSource> = emptyMap(),
     /** Filtro de idioma acima da lista (Lote 17 item 5): "" | "dub" | "leg" | "original". */
@@ -2680,6 +2700,10 @@ private fun rememberSourceListData(
     diagnosis: String = "",
     /** Última fonte à mão neste título (Lote 17 item 6). */
     lastPick: com.aotv.app.data.local.LastSourcePick? = null,
+    /** A4 (v1.54.0): selo "Não toca neste aparelho" no cartão da fonte. */
+    devicePlayable: (String) -> Boolean = { true },
+    debridTag: String = "",
+    debridNameTemplate: String = "",
 ): SourceListData {
     var filter by rememberSaveable { mutableStateOf("all") }
     var showWrong by rememberSaveable { mutableStateOf(false) }
@@ -2753,6 +2777,8 @@ private fun rememberSourceListData(
         rankedByUrl = rankedByUrl,
         langFilter = langFilter, onLangFilterChange = { langFilter = it },
         diagnosis = diagnosis, lastPick = lastPick,
+        devicePlayable = devicePlayable,
+        debridTag = debridTag, debridNameTemplate = debridNameTemplate,
     )
 }
 
@@ -2914,6 +2940,33 @@ private fun SourceCardRow(
                 releaseInfo(source, mediaTitle, group.members.map { it.sourceAddon.ifBlank { it.addon } }.distinct())
             }
             if (source.qualityRank == 0 && (f.probe?.height ?: 0) > 0) info = info.copy(quality = com.aotv.app.data.remote.heightLabel(f.probe!!.height))
+            // CinemaOS 14 (lote v1.54.0) — modelo do nome da fonte debrid: com a
+            // pref global preenchida, a FONTE DE TORRENT (exatamente a que o
+            // debrid resolve) mostra o nome montado pelo modelo em vez do título
+            // do addon. Os dados são SÓ os que a folha já extraiu do rótulo
+            // (releaseInfo) + a sigla do debrid em uso — o engine nunca inventa
+            // campo, e o modelo em branco não muda nada (comportamento atual).
+            // O nome do addon continua na pill de provedores do cartão — e o
+            // LOGO do cartão olha o addon ORIGINAL (guardado antes da troca;
+            // logoForAddon é lookup por nome e o nome renderizado não casa).
+            val addonName = info.addon
+            if (data.debridNameTemplate.isNotBlank() && com.aotv.app.data.torrent.TorrentMagnet.isMagnet(source.url)) {
+                val out = com.aotv.app.data.debrid.DebridNameTemplate.render(
+                    data.debridNameTemplate,
+                    com.aotv.app.data.debrid.DebridNameTemplate.Dados(
+                        servico = data.debridTag,
+                        qualidade = info.quality,
+                        codec = info.tags.firstOrNull { it in setOf("HEVC", "AV1", "H.264") }.orEmpty(),
+                        audio = info.language,
+                        tamanho = info.size,
+                        seeds = info.seeds.takeIf { it > 0 }?.toString().orEmpty(),
+                        origem = info.server,
+                        addon = info.addon,
+                        arquivo = info.fileName,
+                    ),
+                )
+                if (out.isNotBlank()) info = info.copy(addon = out)
+            }
             val ranked = data.rankedByUrl[source.url]
             val isLastPick = data.lastPick != null &&
                 data.lastPick.addon.equals(source.addon, ignoreCase = true) &&
@@ -2921,6 +2974,10 @@ private fun SourceCardRow(
             val note = when {
                 f.wrongTitle -> "Parece ser outro filme com nome parecido"
                 f.dead -> "Não respondeu no teste agora"
+                // A4 (v1.54.0): com o filtro "só o que toca" DESLIGADO, a fonte
+                // que falha no teste granular (perfil 4K/10-bit do decoder)
+                // volta à lista marcada — o usuário vê por que ela não vale.
+                !data.devicePlayable(f.label) -> "Não toca neste aparelho"
                 isLastPick -> "Última fonte neste título"
                 else -> null
             }
@@ -2948,7 +3005,7 @@ private fun SourceCardRow(
                 androidx.compose.runtime.key(source.url) {
                     SourceCard(info, tag, color, onClick = { onPlay(source) }, onDownload = onDownload(source), note = note,
                         suggested = group.members.any { it.url == data.best },
-                        logoUrl = if (cardPrefs.showLogo) cardPrefs.logoOf(info.addon) else "",
+                        logoUrl = if (cardPrefs.showLogo) cardPrefs.logoOf(addonName) else "",
                         cardPrefs = cardPrefs,
                         // Frente 4 (item 4.3a/b/c, v1.52.0): tipo com ícone e o
                         // modo de exibição da pref source_visual_v1 (o [debridTag]
@@ -3126,15 +3183,17 @@ internal fun SourceList(
     diagnosis: String = "",
     /** Última fonte à mão neste título (Lote 17 item 6). */
     lastPick: com.aotv.app.data.local.LastSourcePick? = null,
+    /** A4 (v1.54.0): selo "Não toca neste aparelho" no cartão da fonte. */
+    devicePlayable: (String) -> Boolean = { true },
 ) {
     if (television) {
-        com.aotv.app.ui.tv.TvScaled { SourceList(streams, facts, mediaTitle, onPlay, onDownload, cols, debridTag, television = false, kodiAddons = kodiAddons, onOpenKodiAddon = onOpenKodiAddon, streamPrefs = streamPrefs, onReloadSources = onReloadSources, loading = loading, ranked = ranked, diagnosis = diagnosis, lastPick = lastPick) }
+        com.aotv.app.ui.tv.TvScaled { SourceList(streams, facts, mediaTitle, onPlay, onDownload, cols, debridTag, television = false, kodiAddons = kodiAddons, onOpenKodiAddon = onOpenKodiAddon, streamPrefs = streamPrefs, onReloadSources = onReloadSources, loading = loading, ranked = ranked, diagnosis = diagnosis, lastPick = lastPick, devicePlayable = devicePlayable) }
         return
     }
     val searchOn by streamPrefs.search.collectAsStateWithLifecycle()
     val pinned by streamPrefs.pinned.collectAsStateWithLifecycle()
     val cardPrefs = rememberStreamCardPrefs(streamPrefs)
-    val data = rememberSourceListData(streams, facts, pinned, loading = loading, onReloadSources = onReloadSources, ranked = ranked, diagnosis = diagnosis, lastPick = lastPick)
+    val data = rememberSourceListData(streams, facts, pinned, loading = loading, onReloadSources = onReloadSources, ranked = ranked, diagnosis = diagnosis, lastPick = lastPick, devicePlayable = devicePlayable)
     // Sem fonte nenhuma e sem busca em curso: diagnóstico honesto + Tentar
     // novamente + QR com o diagnóstico (Lote 17 item 7). Antes, a tela ficava
     // vazia em silêncio — sem dizer por que nem o que fazer.

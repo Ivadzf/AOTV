@@ -205,6 +205,15 @@ class PlayerPrefsViewModel @Inject constructor(
     val autoSwitchAtStart: StateFlow<Boolean> = prefs.playerAutoSwitchAtStartFlow
     fun setAutoSwitchAtStart(v: Boolean) { prefs.playerAutoSwitchAtStart = v }
 
+    /**
+     * CinemaOS 11 (lote v1.54.0, correção do review): prova do Fix A — o
+     * `mpv.create()` do Libmpv já sobreviveu neste aparelho. GLOBAL (flag do
+     * aparelho, setada pelo [MpvPlayer] logo após o create; default
+     * `false`). Enquanto falsa, o modo Automático não roteia anime p/ o
+     * Libmpv ([resolveAutoPlaybackEngine]).
+     */
+    val mpvCreateProven: Boolean get() = prefs.mpvCreateProven
+
     /** Guarda de duração (Lote 11, v1.21.0): avisar antes de tocar um arquivo com duração >10% diferente da do título. */
     val durationGuard: StateFlow<Boolean> = prefs.durationGuardFlow
     fun setDurationGuard(v: Boolean) { prefs.durationGuard = v }
@@ -526,6 +535,7 @@ class PlayerPrefsViewModel @Inject constructor(
         prefs.playerEngine = when (v) {
             "external" -> "external"
             "libmpv" -> "libmpv"
+            "auto" -> "auto" // CinemaOS 11 (lote v1.54.0): motor por conteúdo.
             else -> "exoplayer"
         }
     }
@@ -543,6 +553,35 @@ class PlayerPrefsViewModel @Inject constructor(
     val buffer: StateFlow<String> = prefs.playerBufferFlow
     fun setBuffer(v: String) { prefs.playerBuffer = v }
 
+    // ── CinemaOS 9 (lote v1.54.0): cache de VOD em disco — GLOBAL ──
+    /** Modo do cache ("off" | "auto" | "manual"). Padrão desligado. */
+    val vodCacheMode: StateFlow<String> = prefs.vodCacheModeFlow
+    fun setVodCacheMode(v: String) {
+        prefs.vodCacheMode = when (v) {
+            "auto" -> "auto"
+            "manual" -> "manual"
+            else -> "off"
+        }
+    }
+
+    /** Tamanho do cache no modo manual (bytes; a lista de opções é a de baixo). */
+    val vodCacheManualBytes: StateFlow<Long> = prefs.vodCacheManualBytesFlow
+    fun setVodCacheManualBytes(v: Long) { prefs.vodCacheManualBytes = v }
+
+    /** Opções do tamanho manual do cache (CinemaOS: 100 MB–64 GB). */
+    val vodCacheSizeOptions: List<Pair<Long, String>> = listOf(
+        100L * 1024 * 1024 to "100 MB",
+        250L * 1024 * 1024 to "250 MB",
+        500L * 1024 * 1024 to "500 MB",
+        1L * 1024 * 1024 * 1024 to "1 GB",
+        2L * 1024 * 1024 * 1024 to "2 GB",
+        4L * 1024 * 1024 * 1024 to "4 GB",
+        8L * 1024 * 1024 * 1024 to "8 GB",
+        16L * 1024 * 1024 * 1024 to "16 GB",
+        32L * 1024 * 1024 * 1024 to "32 GB",
+        64L * 1024 * 1024 * 1024 to "64 GB",
+    )
+
     // ── Lote 9 — Player parte 3 (v1.19.0) ───────────────────────────────────
     // AutoSync (mede o atraso contra a legenda embutida, nunca inventa),
     // pular abertura automático, cartão "A seguir" e equalizador. Ver
@@ -555,6 +594,14 @@ class PlayerPrefsViewModel @Inject constructor(
     /** Pular abertura/encerramento automaticamente ao entrar no segmento (padrão desligado). */
     val autoSkip: StateFlow<Boolean> = prefs.playerAutoSkipFlow
     fun setAutoSkip(v: Boolean) { prefs.playerAutoSkip = v }
+
+    /**
+     * QUAIS segmentos o pulo automático pode pular (CinemaOS item 26, lote
+     * 10): CSV cru da pref — decodificar com [AutoSkipTypes.parse]. Vazio =
+     * nenhum (o pulo automático fica ligado mas nunca pula).
+     */
+    val autoSkipTypesRaw: StateFlow<String> = prefs.playerAutoSkipTypesFlow
+    fun setAutoSkipTypes(types: Set<String>) { prefs.playerAutoSkipTypes = AutoSkipTypes.serialize(types) }
 
     /** Cartão "A seguir" no fim do episódio (padrão ligado; o avanço automático é outra pref). */
     val upNext: StateFlow<Boolean> = prefs.playerUpNextFlow

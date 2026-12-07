@@ -47,6 +47,21 @@ import com.aotv.app.data.sports.liveSportsNow
 import com.aotv.app.ui.common.topInsetsPadding
 import com.aotv.app.ui.movies.SportsSection
 import com.aotv.app.ui.theme.*
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.border
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.ui.PlayerView
+import android.net.Uri
+import com.aotv.app.data.live.LiveChannel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 /** Aba "Ao vivo". Canais das listas e contas, com o que está passando agora e a seguir. */
@@ -78,6 +93,11 @@ fun LiveTvScreen(
     // @Composable — build #234): lê fora e passa como chave.
     val context = LocalContext.current
     val prefs = remember(context) { PlatformPrefs(context) }
+    // OwnTV 10 (lote v1.54.0): PRÉVIA AO VIVO NA LISTA — o canal em foco
+    // (TV) ou em toque longo (celular) toca MUDO num painel pequeno ao lado
+    // da lista. A pref nasce DESLIGADA (consome dados como um canal tocando).
+    val listPreview by prefs.liveListPreviewFlow.collectAsStateWithLifecycle()
+    var previewChannel by remember { mutableStateOf<LiveChannel?>(null) }
     val sportsShow by prefs.sportsShowFlow.collectAsStateWithLifecycle()
     val sportsHideScores by prefs.sportsHideScoresFlow.collectAsStateWithLifecycle()
     val sportsScoreDelaySec by prefs.sportsScoreDelaySecFlow.collectAsStateWithLifecycle()
@@ -101,9 +121,13 @@ fun LiveTvScreen(
     var pendingUnlockGroup by remember { mutableStateOf<String?>(null) }
     var pendingUnlockRemovesLock by remember { mutableStateOf(false) }
     var pendingPlayChannel by remember { mutableStateOf<String?>(null) }
-    // Grupo esperando a CRIAÇÃO do PIN (trancar sem PIN definido ainda).
+    // Grupo esperando o PIN (trancar sem PIN definido ainda).
     var pendingLockGroup by remember { mutableStateOf<String?>(null) }
     var showSetPinForLock by remember { mutableStateOf(false) }
+    // OwnTV item 21 (lote v1.54.0): com "Pedir o PIN nas alterações do toque
+    // longo" ligado, o cadeado do grupo (bloquear categoria) pede o PIN das
+    // Configurações ANTES — um PIN correto libera a sessão.
+    var pendingMenusAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     // Lote 23 item 14 (JOTV 1.0.22 §4.6): filtro por fonte de canal — estado
     // local da tela (sem pref). A fonte é a lista M3U/conta Xtream de origem
     // (LiveChannel.sourceId); o nome vem do JSON de fontes do repo ("aotv_live",
@@ -153,10 +177,34 @@ fun LiveTvScreen(
         if (sourceFilter.isNotBlank() && sourceOptions.none { it.first == sourceFilter }) sourceFilter = ""
     }
 
-    /** Tocar um canal respeitando o cadeado do grupo (só no celular). */
+    /** Tocar um canal respeitando o cadeado do grupo (só no celular).
+     *  OwnTV item 22 (lote v1.54.0): o cadeado casa o nome EXIBIDO do grupo
+     *  (custom da tela Personalizar, limpeza de prefixo) além do cru — o
+     *  grupo trancado continua trancado mesmo renomeado.
+     *  (correção do review) Identidade ÚNICA em toda a tela: os nomes dos
+     *  grupos do canal são os ORIGINAIS (limpos), e a checagem/destranco casa
+     *  original E exibido ([PlatformPrefs.isLiveGroupLockedQualquer]) — o
+     *  mesmo helper do cartão do hub e da tela Personalizar. */
+    val customNamesNow = prefs.liveGroupCustomNames
+    fun displayDe(nome: String): String = BulkRename.nomeExibido(nome, customNamesNow)
+    fun originalDe(exibido: String): String = customNamesNow.entries.firstOrNull { it.value == exibido }?.key ?: exibido
+    fun gruposDoCanal(c: com.aotv.app.data.live.LiveChannel): List<String> =
+        (LiveTvViewModel.groupNames(c, v.cleanGroupNames) + c.group).distinct()
+    fun canalTrancado(c: com.aotv.app.data.live.LiveChannel): Boolean =
+        gruposDoCanal(c).any { prefs.isLiveGroupLockedQualquer(it, displayDe(it)) }
+    fun canalLiberado(c: com.aotv.app.data.live.LiveChannel): Boolean =
+        gruposDoCanal(c).any { it in unlockedGroups || displayDe(it) in unlockedGroups }
+    // O cadeado pode estar gravado sob o nome ORIGINAL (Personalizar) ou o
+    // EXIBIDO (cartão da aba, ou grupo renomeado DEPOIS de trancado) — a lista
+    // do hub leva os dois, p/ o cartão mostrar trancado de qualquer jeito.
+    val lockedGroupsExibidos = lockedGroups.flatMap { listOf(it, displayDe(it)) }.distinct()
+
     fun playChannel(channel: com.aotv.app.data.live.LiveChannel) {
-        if (!isTv && prefs.isLiveGroupLocked(channel.group) && channel.group !in unlockedGroups) {
-            pendingUnlockGroup = channel.group
+        if (!isTv && canalTrancado(channel) && !canalLiberado(channel)) {
+            val nomes = gruposDoCanal(channel)
+            pendingUnlockGroup = nomes.firstOrNull { prefs.isLiveGroupLocked(it) }
+                ?: nomes.firstOrNull { prefs.isLiveGroupLocked(displayDe(it)) }?.let { displayDe(it) }
+                ?: channel.group
             pendingUnlockRemovesLock = false
             pendingPlayChannel = channel.id
         } else if (com.aotv.app.data.remote.AddonTvCatalogs.isAddonTvChannelId(channel.id)) {
@@ -164,6 +212,17 @@ fun LiveTvScreen(
             // (/stream/tv/{id}.json) antes de abrir o player; sem stream, o
             // erro real aparece na tela e não navega.
             viewModel.playAddonChannel(channel.id) { onPlay(it) }
+        } else if (viewModel.isStalkerChannel(channel)) {
+            // Canal de Portal Stalker (FIDALGO, lote v1.54.0): o `cmd` cru do
+            // portal não toca — resolve o link direto (handshake → create_link)
+            // antes de abrir o player; sem link, o erro real é o Toast e não navega.
+            viewModel.playStalkerChannel(
+                channel.id,
+                onReady = { onPlay(it) },
+                onError = { msg ->
+                    android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_LONG).show()
+                },
+            )
         } else {
             onPlay(channel.id)
         }
@@ -196,21 +255,26 @@ fun LiveTvScreen(
             )
         } else {
             com.aotv.app.ui.settings.VerifyPinDialog(
-                title = "PIN dos pais",
+                // OwnTV item 21 (lote v1.54.0): "cada bloqueio tem o seu próprio
+                // PIN" — o grupo trancado pede o PIN das CATEGORIAS quando
+                // definido; sem PIN de categoria, cai no PIN dos pais (os
+                // grupos trancados do Lote 11 continuam abrindo com ele).
+                title = if (prefs.hasCategoryPin) "PIN das categorias" else "PIN dos pais",
                 onConfirm = { pin ->
-                    if (prefs.isParentalLockedOut) {
+                    if (prefs.isParentalLockedOut && !prefs.hasCategoryPin) {
                         pinLockedUntilMs = prefs.parentalLockoutUntilMs
                         false
-                    } else if (prefs.checkParentalPin(pin)) {
-                        prefs.resetParentalPinFailures()
-                        if (pendingUnlockRemovesLock) prefs.unlockLiveGroup(group)
+                    } else if (prefs.checkCategoryAccessPin(pin)) {
+                        prefs.unlockCategoryForSession()
+                        // (correção do review) destrancar tira os DOIS nomes da lista.
+                        if (pendingUnlockRemovesLock) prefs.unlockLiveGroupQualquer(originalDe(group), group)
                         else unlockedGroups = unlockedGroups + group
                         pendingPlayChannel?.let { playChannelById(it) }
                         pendingPlayChannel = null
                         pendingUnlockGroup = null
                         true
                     } else {
-                        prefs.recordParentalPinFailure()
+                        if (!prefs.hasCategoryPin) prefs.recordParentalPinFailure()
                         pinLockedUntilMs = prefs.parentalLockoutUntilMs
                         false
                     }
@@ -221,17 +285,40 @@ fun LiveTvScreen(
     }
     if (showSetPinForLock) {
         com.aotv.app.ui.settings.SetPinDialog(
-            title = "Criar PIN dos pais",
+            // OwnTV item 21: trancar categoria sem PIN nenhum cria o PIN das
+            // CATEGORIAS (o bloqueio de categoria tem o PIN dele — não o dos
+            // pais, que continua só p/ sair do infantil e Addons/TMDB/Aparelho).
+            title = "Criar PIN das categorias",
             onSet = { pin ->
-                prefs.setParentalPin(pin)
-                pendingLockGroup?.let { prefs.toggleLiveGroupLocked(it) }
+                prefs.setCategoryPin(pin)
+                prefs.unlockCategoryForSession()
+                // (correção do review) o grupo pendente é tranca de verdade — e pelo
+                // nome ORIGINAL, a mesma chave que a tela Personalizar usa.
+                pendingLockGroup?.let { prefs.toggleLiveGroupLocked(originalDe(it)) }
                 pendingLockGroup = null
                 showSetPinForLock = false
             },
             onDismiss = { pendingLockGroup = null; showSetPinForLock = false },
         )
     }
+    // OwnTV item 21: o PIN das Configurações antes da alteração do toque longo.
+    pendingMenusAction?.let { acao ->
+        com.aotv.app.ui.settings.VerifyPinDialog(
+            title = "PIN das Configurações",
+            onConfirm = { pin ->
+                if (prefs.checkSettingsPin(pin)) {
+                    prefs.unlockSettingsForSession()
+                    acao()
+                    pendingMenusAction = null
+                    true
+                } else false
+            },
+            onDismiss = { pendingMenusAction = null },
+        )
+    }
 
+    // OwnTV 10 (lote v1.54.0): Box externo só p/ a prévia em camada (BottomEnd).
+    Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize().background(Background).topInsetsPadding()) {
         Row(
             Modifier.fillMaxWidth().padding(end = pad, top = 10.dp),
@@ -435,6 +522,7 @@ fun LiveTvScreen(
                 showLogos = v.showLogos,
                 onPlay = { row -> playChannel(row.channel) },
                 onToggleFavorite = { row -> viewModel.toggleFavorite(row.channel.id) },
+                onPreview = { previewChannel = it },
             )
             return@Column
         }
@@ -493,18 +581,23 @@ fun LiveTvScreen(
                 // PIN por grupo (Lote 11): cadeado no cartão + PIN ao abrir
                 // um grupo trancado. Trancar sem PIN pede p/ criar o PIN
                 // primeiro; destrancar pede o PIN.
-                lockedGroups = lockedGroups,
+                lockedGroups = lockedGroupsExibidos,
                 unlockedGroups = unlockedGroups,
                 onToggleGroupLock = { group ->
-                    if (prefs.isLiveGroupLocked(group)) {
-                        pendingUnlockGroup = group
-                        pendingUnlockRemovesLock = true
-                    } else if (!prefs.hasParentalPin) {
-                        pendingLockGroup = group
-                        showSetPinForLock = true
-                    } else {
-                        prefs.toggleLiveGroupLocked(group)
+                    fun fazer() {
+                        val orig = originalDe(group)
+                        if (prefs.isLiveGroupLockedQualquer(orig, group)) {
+                            pendingUnlockGroup = if (prefs.isLiveGroupLocked(group)) group else orig
+                            pendingUnlockRemovesLock = true
+                        } else if (!prefs.hasCategoryAccessPin) {
+                            pendingLockGroup = group
+                            showSetPinForLock = true
+                        } else {
+                            // Tranca pelo ORIGINAL — a mesma chave da Personalizar.
+                            prefs.toggleLiveGroupLocked(orig)
+                        }
                     }
+                    if (prefs.menusPedemPin()) pendingMenusAction = { fazer() } else fazer()
                 },
                 onRequestUnlock = { group ->
                     pendingUnlockGroup = group
@@ -526,9 +619,103 @@ fun LiveTvScreen(
                     // PIN por grupo (Lote 11): tocar um canal de grupo
                     // trancado pede o PIN (só no celular; na TV, sem gate).
                     row, v.now, onClick = { playChannel(row.channel) }, onFavorite = { viewModel.toggleFavorite(row.channel.id) },
+                    // OwnTV 10 (lote v1.54.0): foco (TV) ou toque longo (celular) pede a prévia.
+                    onPreview = { previewChannel = row.channel },
                     showLogos = v.showLogos, showNames = v.showNames, showNumbers = v.showNumbers, cleanGroups = v.cleanGroupNames,
                 )
             }
+        }
+    }
+    // OwnTV 10 (lote v1.54.0): painel da prévia — só com a pref ligada e
+    // com canal em foco/toque longo. Fechar pelo X (e ao trocar de foco
+    // para outro canal, o painel recomeça com debounce).
+    if (listPreview) {
+        // OwnTV 10 (lote v1.54.0): canal de TV de ADDON nasce com url em
+        // branco (o stream só existe depois de resolver /stream/tv/{id}.json,
+        // o que só o playChannel faz) — prévia nele falharia em silêncio
+        // (painel preto sem motivo). Sem url tocável, não abre painel.
+        previewChannel?.takeIf { it.url.isNotBlank() }?.let { pc ->
+            LivePreviewPanel(
+                channel = pc,
+                onDismiss = { previewChannel = null },
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = pad, bottom = 16.dp),
+            )
+        }
+    }
+    }
+}
+
+/**
+ * OwnTV 10 (lote v1.54.0) — painel da PRÉVIA AO VIVO: ExoPlayer próprio e
+ * MUDO (volume 0) num Box pequeno (~240×135 dp), como um mini-player.
+ * Debounce de ~600 ms antes de abrir o stream — passar o foco por vários
+ * canais no D-pad não abre um player por canal. O player é solto ao sair
+ * da composição (DisposableEffect) e a cada troca de canal.
+ */
+@androidx.annotation.OptIn(UnstableApi::class)
+@Composable
+private fun LivePreviewPanel(
+    channel: LiveChannel,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    // Debounce de foco: só arma depois de ~600 ms parado no canal.
+    var armado by remember(channel.id) { mutableStateOf(false) }
+    LaunchedEffect(channel.id) { delay(600); armado = true }
+    // Player PRÓPRIO da prévia (o da lista não existe) — mudo sempre.
+    val player = remember(channel.id) {
+        ExoPlayer.Builder(context).build().apply { volume = 0f }
+    }
+    LaunchedEffect(channel.id, armado) {
+        if (!armado) return@LaunchedEffect
+        val http = com.aotv.app.data.local.StreamingDataMeter(context.applicationContext)
+            .meteredFactory(
+                OkHttpDataSource.Factory(com.aotv.app.data.remote.AppDns.mediaClient)
+                    .setDefaultRequestProperties(channel.headers)
+                    .setUserAgent(channel.headers["User-Agent"] ?: "Mozilla/5.0 (Linux; Android) AOTV"),
+            )
+        val item = MediaItem.Builder().setUri(Uri.parse(channel.url)).apply {
+            val path = channel.url.substringBefore('?').lowercase()
+            if (path.endsWith(".m3u8") || path.endsWith(".m3u")) setMimeType(MimeTypes.APPLICATION_M3U8)
+        }.build()
+        player.setMediaSource(DefaultMediaSourceFactory(http).createMediaSource(item))
+        player.prepare()
+        player.playWhenReady = true
+    }
+    DisposableEffect(channel.id) {
+        onDispose { player.release() }
+    }
+    Column(
+        modifier
+            .width(240.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(BackgroundCard)
+            .border(1.dp, Surface2, RoundedCornerShape(14.dp)),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(start = 10.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                "Prévia · " + channel.name, color = TextPrimary, fontSize = 12.sp,
+                fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
+                Icon(Icons.Default.Close, "Fechar prévia", tint = TextSecondary, modifier = Modifier.size(16.dp))
+            }
+        }
+        Box(Modifier.fillMaxWidth().height(135.dp).background(Color.Black)) {
+            AndroidView(
+                factory = { ctx ->
+                    PlayerView(ctx).apply { useController = false }
+                },
+                update = { pv -> pv.player = player },
+                modifier = Modifier.fillMaxSize(),
+            )
         }
     }
 }
@@ -606,6 +793,8 @@ private fun ColumnScope.ArvioLiveList(
     showLogos: Boolean,
     onPlay: (LiveRow) -> Unit,
     onToggleFavorite: (LiveRow) -> Unit,
+    // OwnTV 10 (lote v1.54.0): prévia ao vivo (foco/toque longo) — null = sem prévia.
+    onPreview: ((LiveChannel) -> Unit)? = null,
 ) {
     val pad = com.aotv.app.ui.common.pagePadding()
     val featured = remember(rows) {
@@ -637,6 +826,7 @@ private fun ColumnScope.ArvioLiveList(
                 onClick = { onPlay(row) },
                 onFavorite = { onToggleFavorite(row) },
                 showLogos = showLogos,
+                onPreview = onPreview?.let { cb -> { cb(row.channel) } },
             )
         }
     }
@@ -860,9 +1050,13 @@ private fun BestCineChannelCard(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun ChannelRow(
     row: LiveRow, now: Long, onClick: () -> Unit, onFavorite: () -> Unit,
+    // OwnTV 10 (lote v1.54.0): prévia ao vivo — foco (TV, D-pad) ou toque
+    // longo (celular) pedem o painel de prévia; null = lista sem prévia.
+    onPreview: (() -> Unit)? = null,
     // Lote 8 (v1.18.0): exibição de canais, por perfil (ver LiveTvViewModel.View).
     showLogos: Boolean = true, showNames: Boolean = true, showNumbers: Boolean = false, cleanGroups: Boolean = false,
 ) {
@@ -873,7 +1067,10 @@ internal fun ChannelRow(
             .heightIn(min = 72.dp)
             .clip(RoundedCornerShape(14.dp))
             .background(BackgroundCard2)
-            .clickable(onClick = onClick)
+            // OwnTV 10: toque longo (celular) E foco (TV) disparam a prévia;
+            // o toque simples continua abrindo o canal como sempre.
+            .combinedClickable(onClick = onClick, onLongClick = { onPreview?.invoke() })
+            .onFocusChanged { if (it.isFocused) onPreview?.invoke() }
             .padding(start = 12.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),

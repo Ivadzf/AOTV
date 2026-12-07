@@ -21,7 +21,7 @@ object DatabaseModule {
         Room.databaseBuilder(ctx, AppDatabase::class.java, "aotv.db")
             // 4 para 5 e 5 para 6 têm migração explícita, que preserva os dados. Só as versões
             // antigas de antes do lançamento (1 a 3) ainda recriam o banco do zero.
-            .addMigrations(AppDatabase.MIGRATION_4_5, AppDatabase.MIGRATION_5_6, AppDatabase.MIGRATION_6_7)
+            .addMigrations(AppDatabase.MIGRATION_4_5, AppDatabase.MIGRATION_5_6, AppDatabase.MIGRATION_6_7, AppDatabase.MIGRATION_7_8)
             .fallbackToDestructiveMigrationFrom(1, 2, 3)
             // Sideload de um APK com banco mais ANTIGO (ex. adb install -d p/ testar build velho)
             // não pode derrubar o app com IllegalStateException na abertura.

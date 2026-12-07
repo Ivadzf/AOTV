@@ -1,10 +1,14 @@
 package com.aotv.app.data.live
 
 /** De onde vêm os canais. */
-enum class LiveSourceType { M3U, XTREAM }
+enum class LiveSourceType { M3U, XTREAM, STALKER }
 
 /**
  * Fonte de TV ao vivo. Lista M3U usa [url]. Conta Xtream usa [server], [user] e [pass].
+ * Portal Stalker (FIDALGO, lote v1.54.0) usa [server] (a base do portal) e a
+ * identidade do aparelho: [stalkerMac] (gerado quando o usuário não traz),
+ * [stalkerSerial], [stalkerDeviceId], [stalkerDeviceId2] e [stalkerSignature]
+ * — todos opcionais, vão no cookie das chamadas quando preenchidos.
  * [epgUrl] é o guia XMLTV extra (opcional, a lista e o Xtream já trazem o deles).
  * [isFileUri] distingue uma lista importada por arquivo (URI SAF `content://`) de
  * uma lista por endereço http — o endereço não pode ser buscado por HTTP.
@@ -20,6 +24,22 @@ data class LiveSource(
     val epgUrl: String = "",
     val enabled: Boolean = true,
     val isFileUri: Boolean = false,
+    // OwnTV 3/4 (lote v1.54.0) — ajustes POR FONTE (valem p/ todos os
+    // canais dela; o header que a lista manda sempre vence):
+    val userAgent: String = "",
+    val referer: String = "",
+    /** "Desistir após": prazo p/ o 1º quadro, em s (0 = padrão do app). */
+    val tuneTimeoutSecs: Int = 0,
+    /** Correção do relógio do catch-up, em minutos (positiva adianta). */
+    val catchupOffsetMin: Int = 0,
+    // FIDALGO (lote v1.54.0) — identidade do aparelho no Portal Stalker
+    // (a "tabela sources" do Fidalgo: stalkerSerialNumber, stalkerDeviceId,
+    // stalkerSignature; o MAC é da fonte e fica salvo):
+    val stalkerMac: String = "",
+    val stalkerSerial: String = "",
+    val stalkerDeviceId: String = "",
+    val stalkerDeviceId2: String = "",
+    val stalkerSignature: String = "",
 )
 
 /** Um canal. [id] é estável entre atualizações (fonte + id do canal na fonte). */

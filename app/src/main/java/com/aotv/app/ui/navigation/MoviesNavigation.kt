@@ -132,6 +132,10 @@ private sealed class MoviesRoute(val route: String) {
         fun create(channelId: String) = "movies_live_guide/" + android.net.Uri.encode(channelId)
     }
     object LiveChannelsManage : MoviesRoute("live_channels_manage")
+    // OwnTV item 22 (lote v1.54.0): Personalizar categorias — ocultar/mover/
+    // renomear/bloquear GRUPOS de canais + renomeação em massa. As alterações
+    // passam pelo gate do PIN (item 21) na rota.
+    object GroupsCustomize : MoviesRoute("live_groups_customize")
     // Esportes parte 2 (Lote 13, v1.23.0 — Frente 1): tabelas de ligas +
     // League Networks e a página do jogo (placar, gols, estatísticas,
     // escalações). A página do jogo leva liga + id do evento da ESPN.
@@ -205,6 +209,9 @@ private data class PlayerData(
     // Fonte travada (guarda de duração confirmada, v1.21.0): o player abre
     // com userLockedSource e não auto-troca por duração nem por lentidão.
     val lockedSource: Boolean = false,
+    // CinemaOS 11 (lote v1.54.0): conteúdo anime (gêneros do catálogo) — só
+    // entra na regra do motor Automático; nos outros motores é ignorado.
+    val isAnime: Boolean = false,
 )
 private val playerCache = mutableMapOf<Int, PlayerData>()
 private var playerIdCounter = 0
@@ -268,6 +275,37 @@ fun MoviesNavigation(
             MoviesRoute.Detail.create(target.tmdbId.toString(), target.tmdbId, mediaType)
         ) { launchSingleTop = true }
         com.aotv.app.data.remote.WatchNextDeepLink.consume()
+    }
+
+    // Deep link "tocar canal" (OwnTV item 15, lote v1.54.0): o lembrete com
+    // modo "Perguntar antes de mudar"/"Mudar" ofereceu o canal (MainActivity
+    // leu o extra) — aqui navega p/ o player do canal e consome. De qualquer
+    // rota (o toque na notificação pode acontecer com o app aberto em qual-
+    // quer tela; com o app fechado, o toque abre o app direto no canal).
+    val playChannelId by com.aotv.app.data.live.PlayChannelDeepLink.channelId.collectAsStateWithLifecycle()
+    LaunchedEffect(playChannelId) {
+        val id = playChannelId ?: return@LaunchedEffect
+        navController.navigate(MoviesRoute.LivePlayer.create(id)) { launchSingleTop = true }
+        com.aotv.app.data.live.PlayChannelDeepLink.consume()
+    }
+
+    // Atalhos do controle remoto (OwnTV item 26, lote v1.54.0): as ações
+    // GLOBAIS despachadas pela MainActivity (botão livre do controle) chegam
+    // pelo barramento e navegam daqui — só a navegação conhece as rotas. As
+    // ações do player (lista de canais, zap…) são coletadas no
+    // LivePlayerScreen; as globais coletadas aqui não fazem nada lá.
+    LaunchedEffect(Unit) {
+        com.aotv.app.data.local.RemoteShortcutBus.events.collect { a ->
+            // navigate direto (e não navTab): esta função local só é declarada
+            // mais abaixo — igual aos deep links logo acima.
+            val alvo = when (a) {
+                com.aotv.app.data.local.RemoteShortcutAction.OPEN_HOME -> MoviesRoute.Home.route
+                com.aotv.app.data.local.RemoteShortcutAction.OPEN_LIVE -> MoviesRoute.Live.route
+                com.aotv.app.data.local.RemoteShortcutAction.OPEN_SEARCH -> MoviesRoute.Search.route
+                else -> null
+            }
+            if (alvo != null) navController.navigate(alvo) { launchSingleTop = true }
+        }
     }
 
     // Navegação da barra inferior (mantém único topo e restaura estado).
@@ -355,6 +393,7 @@ fun MoviesNavigation(
         sources: List<MoviePlayerSource> = emptyList(),
         kodiDiag: String = "",
         lockedSource: Boolean = false,
+        isAnime: Boolean = false,
     ) {
         // Novo play mata o mini player ativo (só existe 1 player por vez — sem
         // isso o áudio minimizado seguiria tocando junto com o novo).
@@ -362,7 +401,7 @@ fun MoviesNavigation(
         val playId = ++playerIdCounter
         playerCache[playId] = PlayerData(
             embedUrl, title, tmdbId, type, posterUrl, lastEpisode, startPositionMs, backdropUrl,
-            season, episode, episodeTotal, sources, kodiDiag, lockedSource,
+            season, episode, episodeTotal, sources, kodiDiag, lockedSource, isAnime,
         )
         navController.navigate(MoviesRoute.Player.create(playId))
     }
@@ -407,6 +446,9 @@ fun MoviesNavigation(
                 if (isTV) com.aotv.app.ui.tv.TvHomeScreen(
                     onItemClick = openDetail, navigationOpen = menuOpen,
                     onFolderClick = { c, f -> navController.navigate(MoviesRoute.CollectionFolder.create(c, f)) },
+                    // OwnTV item 32 (lote v1.54.0): fileiras de canal/esporte da
+                    // Início do webOS abrem o player ao vivo, como no celular.
+                    onPlayLive = { channelId -> navController.navigate(MoviesRoute.LivePlayer.create(channelId)) },
                 )
                 else MoviesHomeScreen(
                     onItemClick     = openDetail,
@@ -443,6 +485,8 @@ fun MoviesNavigation(
                             posterUrl = item.posterUrl, lastEpisode = "T$season:E$episode",
                             backdropUrl = item.backdropUrl,
                             season = season, episode = episode, episodeTotal = epTotal,
+                            // CinemaOS 11 (lote v1.54.0): anime pelo gênero do catálogo.
+                            isAnime = com.aotv.app.ui.movies.isAnimeContent(item.genres),
                         )
                     },
                 )
@@ -498,6 +542,12 @@ fun MoviesNavigation(
                     year = "", rating = 0.0, type = mediaType,
                 )
                 val detailVm: com.aotv.app.ui.movies.MovieDetailViewModel = androidx.hilt.navigation.compose.hiltViewModel()
+                // CinemaOS 11 (lote v1.54.0): anime pelos gêneros do catálogo
+                // (filme OU série já carregados no detalhe na hora do play).
+                val ehAnime: () -> Boolean = {
+                    val st = detailVm.uiState.value
+                    com.aotv.app.ui.movies.isAnimeContent(st.item?.genres ?: st.series?.genres.orEmpty())
+                }
                 // Episódio abre o player sem URL. O player busca as fontes do episódio nos addons.
                 val onPlayEpisodeCb: (Int, Int, Int, Int) -> Unit = { tid, season, episode, epTotal ->
                     detailVm.markEpisodeWatched(season, episode)
@@ -505,6 +555,7 @@ fun MoviesNavigation(
                         "", stub.title, tmdbId = tid, type = "SERIES",
                         posterUrl = stub.posterUrl, lastEpisode = "T$season:E$episode", backdropUrl = stub.backdropUrl,
                         season = season, episode = episode, episodeTotal = epTotal,
+                        isAnime = ehAnime(),
                     )
                 }
                 val onPlayDirectCb: (String, Long, String, List<MoviePlayerSource>, Int, Int, Int) -> Unit = { url, startPos, lastEp, sources, season, episode, epTotal ->
@@ -513,6 +564,7 @@ fun MoviesNavigation(
                         posterUrl = stub.posterUrl, lastEpisode = lastEp, startPositionMs = startPos, backdropUrl = stub.backdropUrl,
                         season = season, episode = episode, episodeTotal = epTotal,
                         sources = sources,
+                        isAnime = ehAnime(),
                     )
                 }
                 // Guarda de duração confirmada (v1.21.0): o play sai com a fonte
@@ -525,6 +577,7 @@ fun MoviesNavigation(
                         posterUrl = stub.posterUrl, lastEpisode = lastEp, startPositionMs = startPos, backdropUrl = stub.backdropUrl,
                         season = season, episode = episode, episodeTotal = epTotal,
                         sources = sources, lockedSource = true,
+                        isAnime = ehAnime(),
                     )
                 }
                 val onBackCb: () -> Unit = { navController.popBackStack() }
@@ -611,6 +664,7 @@ fun MoviesNavigation(
                     // ExoPlayer, mesma posição), em vez de criar outro player.
                     playId = playId,
                     existingSession = com.aotv.app.ui.movies.MiniPlayerState.sessionFor(playId),
+                    isAnime = data.isAnime,
                 )
                 }
             }
@@ -706,6 +760,11 @@ fun MoviesNavigation(
             // Hub das Configurações (Fase A, Frente 2) — as páginas são movies_settings/{page}.
             composable(MoviesRoute.Settings.route) {
                 tvScale(isTV) {
+                    // OwnTV item 21 (lote v1.54.0): abrir as Configurações pede
+                    // o PIN delas quando definido — um PIN correto libera a
+                    // sessão (até sair do app ou trocar de perfil), então as
+                    // páginas seguintes abrem direto.
+                    com.aotv.app.ui.settings.SettingsPinGate(onBack = { navController.popBackStack() }) {
                     SettingsScreen(
                         onBack = { navController.popBackStack() },
                         onOpenPage = { navController.navigate(MoviesRoute.SettingsPage.create(it)) },
@@ -714,6 +773,7 @@ fun MoviesNavigation(
                             navController.navigate(MoviesRoute.SettingsPage.create(page, anchor))
                         },
                     )
+                    }
                 }
             }
 
@@ -743,6 +803,9 @@ fun MoviesNavigation(
                         // Lote 12 (v1.22.0 — Frente 1): gerenciar canais, a
                         // partir de Integrações → Multiview e canais.
                         onOpenLiveChannels = { navController.navigate(MoviesRoute.LiveChannelsManage.route) },
+                        // OwnTV item 22 (lote v1.54.0): Personalizar categorias,
+                        // a partir de Acompanhamento (junto dos PINs).
+                        onOpenGroupsCustomize = { navController.navigate(MoviesRoute.GroupsCustomize.route) },
                         // v1.45.0 (item 9): "Chaves pelo celular", a partir de Integrações.
                         onOpenKeysQr = { navController.navigate(MoviesRoute.SettingsPage.create(com.aotv.app.ui.settings.SettingsPageIds.KeysQr)) },
                         onOpenCollections = { navController.navigate(MoviesRoute.Collections.route) },
@@ -947,11 +1010,34 @@ fun MoviesNavigation(
             }
             // Gerenciar canais (Lote 12, v1.22.0 — Frente 1): ocultar,
             // reordenar, renomear, Assign EPG, time shift e logo.
+            // OwnTV item 22 (lote v1.54.0): Personalizar categorias logo depois
+            // — com o gate do PIN (item 21) ANTES da tela: com o toggle "Pedir o
+            // PIN nas alterações do toque longo" ligado, pede o PIN das
+            // Configurações; senão, o PIN das categorias quando definido.
+            composable(MoviesRoute.GroupsCustomize.route) {
+                tvScale(isTV) {
+                    com.aotv.app.ui.settings.CategoryEditPinGate(
+                        onBack = { navController.popBackStack() },
+                    ) {
+                        com.aotv.app.ui.live.GroupsCustomizeScreen(
+                            onBack = { navController.popBackStack() },
+                        )
+                    }
+                }
+            }
             composable(MoviesRoute.LiveChannelsManage.route) {
                 tvScale(isTV) {
-                    com.aotv.app.ui.live.LiveChannelManagerScreen(
+                    // OwnTV item 21 (correção do review): com o toggle "Pedir o
+                    // PIN nas alterações do toque longo" ligado, o Gerenciar
+                    // canais também pede o PIN das Configurações (só ele — a
+                    // tela não é de categorias).
+                    com.aotv.app.ui.settings.SettingsMenusPinGate(
                         onBack = { navController.popBackStack() },
-                    )
+                    ) {
+                        com.aotv.app.ui.live.LiveChannelManagerScreen(
+                            onBack = { navController.popBackStack() },
+                        )
+                    }
                 }
             }
             // Busca com query pronta (Lote 12, v1.22.0 — Frente 1): o painel
@@ -1029,8 +1115,15 @@ fun MoviesNavigation(
             }
 
             // Debrid (Real-Debrid, TorBox, Premiumize e AllDebrid). Torrent vira link direto.
+            // CinemaOS 6 (lote v1.54.0): a nuvem da conta é tocável — arquivo da
+            // nuvem abre no player de VOD (mesmo caminho dos servidores de mídia).
             composable(MoviesRoute.Debrid.route) {
-                tvScale(isTV) { com.aotv.app.ui.settings.DebridScreen(onBack = { navController.popBackStack() }) }
+                tvScale(isTV) {
+                    com.aotv.app.ui.settings.DebridScreen(
+                        onBack = { navController.popBackStack() },
+                        onPlay = { url, title -> navigateToPlayer(url, title) },
+                    )
+                }
             }
 
             // Lote 25 (v1.35.0) — Frente B: "Report a problem" + saúde dos addons.
@@ -1060,10 +1153,17 @@ fun MoviesNavigation(
             // Personalizar Início (fileiras, ordem, nomes, destaque e catálogo AOTV).
             composable(MoviesRoute.HomeCustomize.route) {
                 tvScale(isTV) {
-                    com.aotv.app.ui.settings.HomeCustomizeScreen(
+                    // OwnTV item 21 (correção do review): mesmo gate do toque
+                    // longo — o toggle promete as telas de personalização, e
+                    // esta é uma delas (só o PIN das Configurações).
+                    com.aotv.app.ui.settings.SettingsMenusPinGate(
                         onBack = { navController.popBackStack() },
-                        onOpenAddons = { navController.navigate(MoviesRoute.Addons.route) },
-                    )
+                    ) {
+                        com.aotv.app.ui.settings.HomeCustomizeScreen(
+                            onBack = { navController.popBackStack() },
+                            onOpenAddons = { navController.navigate(MoviesRoute.Addons.route) },
+                        )
+                    }
                 }
             }
 
@@ -1196,6 +1296,17 @@ fun MoviesNavigation(
     val updateNeedsPermission by settingsVm.updateNeedsPermission.collectAsStateWithLifecycle()
     val whatsNewText by settingsVm.whatsNewText.collectAsStateWithLifecycle()
     val whatsNewDotVisible by settingsVm.whatsNewDotVisible.collectAsStateWithLifecycle()
+    // Lote 18 (v1.54.1) — Aparência (OwnTV itens 31/35): estilo/tamanho/
+    // comprimento da pílula, menu dinâmico/estático e mini player. A
+    // navegação da TV NÃO lê nada daqui (modelo de foco do D-pad — ver
+    // TvSideMenu): tudo abaixo só vale fora de hideBar (celular).
+    val navStyleKey by settingsVm.navStyle.collectAsStateWithLifecycle()
+    val navSizeKey by settingsVm.navSize.collectAsStateWithLifecycle()
+    val navLengthKey by settingsVm.navLength.collectAsStateWithLifecycle()
+    val navMenuModeKey by settingsVm.navMenuMode.collectAsStateWithLifecycle()
+    val miniStyleKey by settingsVm.miniStyle.collectAsStateWithLifecycle()
+    val miniSizeKey by settingsVm.miniSize.collectAsStateWithLifecycle()
+    val miniCornerKey by settingsVm.miniCorner.collectAsStateWithLifecycle()
     var updateCheckedThisSession by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         if (!updateCheckedThisSession) {
@@ -1340,11 +1451,31 @@ fun MoviesNavigation(
         // última linha do grid não ficar escondida atrás da pílula. Com o
         // mini player ativo (Fase C), soma a altura da barra compacta
         // (~64dp) que fica acima da pílula.
+        //
+        // Lote 18 (v1.54.1, OwnTV item 31): a reserva segue a escolha do
+        // usuário. Fixa = como sempre (altura do tamanho escolhido + os
+        // mesmos ~28dp de paddings/borda). Flutuante = SEM reserva: a pílula
+        // cobre a borda de baixo do conteúdo (só o inset do sistema
+        // continua, p/ a última linha não colar na borda do gesto).
         val miniActive = com.aotv.app.ui.movies.MiniPlayerState.minimized.value
-        val barReserve = (84.dp + if (miniActive) 64.dp else 0.dp) + WindowInsets.navigationBars.asPaddingValues()
-            .calculateBottomPadding()
+        val navStyleCfg = com.aotv.app.ui.settings.NavStyle.fromKey(navStyleKey)
+        val navSizeCfg = com.aotv.app.ui.settings.NavSize.fromKey(navSizeKey)
+        val miniStyleCfg = com.aotv.app.ui.settings.MiniStyle.fromKey(miniStyleKey)
+        val navBarsInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+        val barReserve = when {
+            navStyleCfg == com.aotv.app.ui.settings.NavStyle.FLOATING -> navBarsInset
+            else -> (navSizeCfg.itemHeightDp.dp + 28.dp +
+                if (miniActive && miniStyleCfg == com.aotv.app.ui.settings.MiniStyle.DOCKED) 64.dp else 0.dp) +
+                navBarsInset
+        }
         // Na TV a barra vira o menu lateral próprio (TvSideMenu).
-        val hideBar = isFullscreen || isTV || showTabletRail
+        // Lote 18: menu dinâmico some com o teclado aberto (o comportamento
+        // de sempre); estático fica (o player em tela cheia continua
+        // escondendo tudo, como antes — nada sobrevive lá).
+        val imeVisible = WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current) > 0
+        val hideBar = isFullscreen || isTV || showTabletRail ||
+            (com.aotv.app.ui.settings.NavMenuMode.fromKey(navMenuModeKey) ==
+                com.aotv.app.ui.settings.NavMenuMode.DYNAMIC && imeVisible)
         Box(
             Modifier
                 .fillMaxSize()
@@ -1435,6 +1566,33 @@ fun MoviesNavigation(
             )
         }
         if (!hideBar) {
+            // Lote 18 (v1.54.1, OwnTV item 35): mini player FLUTUANTE —
+            // janela pequena num canto da tela, por cima do conteúdo (o
+            // canto e o tamanho vêm das Configurações). "Desligado" não
+            // desenha nada: minimizar volta pelo Continuar assistindo.
+            if (miniActive && miniStyleCfg == com.aotv.app.ui.settings.MiniStyle.FLOATING) {
+                val corner = com.aotv.app.ui.settings.MiniCorner.fromKey(miniCornerKey)
+                val align = when {
+                    corner.top && corner.alignEnd -> Alignment.TopEnd
+                    corner.top -> Alignment.TopStart
+                    corner.alignEnd -> Alignment.BottomEnd
+                    else -> Alignment.BottomStart
+                }
+                com.aotv.app.ui.movies.MiniPlayerBar(
+                    onExpand = {
+                        val id = com.aotv.app.ui.movies.MiniPlayerState.playId
+                        if (id >= 0) navController.navigate(MoviesRoute.Player.create(id))
+                    },
+                    frosted = panelBlurOn,
+                    size = com.aotv.app.ui.settings.MiniSize.fromKey(miniSizeKey),
+                    floating = true,
+                    // Lote 18 (item 35): os botões da própria barra persistem
+                    // nas prefs (ciclo do tamanho e giro horário do canto).
+                    onResize = { settingsVm.setMiniSize(com.aotv.app.ui.settings.MiniSize.next(miniSizeKey).key) },
+                    onMoveCorner = { settingsVm.setMiniCorner(com.aotv.app.ui.settings.MiniCorner.next(miniCornerKey).key) },
+                    modifier = Modifier.align(align).padding(12.dp),
+                )
+            }
             // Mini player (Fase C) acima da pílula: título + play/pause +
             // expandir + fechar. Só no celular (hideBar cobre TV/tablet) e só
             // fora da rota do player (lá o player cheio está na tela).
@@ -1453,7 +1611,7 @@ fun MoviesNavigation(
                     )
                     Spacer(Modifier.height(8.dp))
                 }
-                if (miniActive) {
+                if (miniActive && miniStyleCfg == com.aotv.app.ui.settings.MiniStyle.DOCKED) {
                     com.aotv.app.ui.movies.MiniPlayerBar(
                         onExpand = {
                             val id = com.aotv.app.ui.movies.MiniPlayerState.playId
@@ -1474,6 +1632,9 @@ fun MoviesNavigation(
                     showProfile = showProfileTab,
                     frosted = panelBlurOn,
                     showWhatsNewDot = whatsNewDotVisible,
+                    // Lote 18 (item 31): tamanho e comprimento da pílula.
+                    navSize = navSizeCfg,
+                    navLength = com.aotv.app.ui.settings.NavLength.fromKey(navLengthKey),
                 )
             }
         }
@@ -1741,6 +1902,10 @@ private fun MoviesBottomBar(
     frosted: Boolean = false,
     /** Bolinha "What's new" no avatar do Perfil (Lote 18, v1.28.0). */
     showWhatsNewDot: Boolean = false,
+    /** Lote 18 (item 31): tamanho da pílula (altura do item/ícone). */
+    navSize: com.aotv.app.ui.settings.NavSize = com.aotv.app.ui.settings.NavSize.NORMAL,
+    /** Lote 18 (item 31): comprimento da pílula na largura da tela. */
+    navLength: com.aotv.app.ui.settings.NavLength = com.aotv.app.ui.settings.NavLength.FULL,
 ) {
     // Pílula flutuante estilo Nuvio: vidro translúcido + sombra, ícones com rótulo.
     // O blur de fundo vem da translucência do GlassBg: o blur do Compose desfoca o
@@ -1749,12 +1914,14 @@ private fun MoviesBottomBar(
     // esticada na largura toda (94% da largura, máx. 560dp) — com itens
     // maiores (ver MoviesBottomBarItem). Só existe no celular: hideBar
     // cobre TV/tablet, e esses usam TvSideMenu / MoviesTabletRail.
+    // Lote 18 (item 31): largura e item seguem a escolha (Toda a largura +
+    // Normal = exatamente o comportamento de antes).
     Box(
         Modifier.fillMaxWidth().navigationBarsPadding().padding(vertical = 6.dp),
         contentAlignment = Alignment.Center,
     ) {
         Row(
-            Modifier.fillMaxWidth(0.94f).widthIn(max = 560.dp)
+            Modifier.fillMaxWidth(navLength.widthFraction).widthIn(max = navLength.maxWidthDp.dp)
                 .shadow(10.dp, MaterialTheme.shapes.extraLarge)
                 .clip(MaterialTheme.shapes.extraLarge).background(if (frosted) com.aotv.app.ui.theme.GlassBg.copy(alpha = 0.50f) else com.aotv.app.ui.theme.GlassBg)
                 .border(1.dp, com.aotv.app.ui.theme.BorderSubtle, MaterialTheme.shapes.extraLarge)
@@ -1762,12 +1929,12 @@ private fun MoviesBottomBar(
             horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically,
         ) {
             items.forEach { item ->
-                MoviesBottomBarItem(item.icon, item.label, currentRoute == item.route, item.onClick, Modifier.weight(1f))
+                MoviesBottomBarItem(item.icon, item.label, currentRoute == item.route, item.onClick, Modifier.weight(1f), navSize = navSize)
             }
             if (showProfile) MoviesBottomBarItem(
                 icon = null, label = "Perfil", selected = currentRoute == profilesRoute,
                 onClick = onProfile, modifier = Modifier.weight(1f), profile = profile,
-                showWhatsNewDot = showWhatsNewDot,
+                showWhatsNewDot = showWhatsNewDot, navSize = navSize,
             )
         }
     }
@@ -1782,21 +1949,24 @@ private fun MoviesBottomBarItem(
     modifier: Modifier = Modifier,
     profile: com.aotv.app.data.local.Profile? = null,
     showWhatsNewDot: Boolean = false,
+    navSize: com.aotv.app.ui.settings.NavSize = com.aotv.app.ui.settings.NavSize.NORMAL,
 ) {
     // Remodel v1.44.0 (Frente 3): itens maiores e mais confortáveis —
     // 56dp de altura (antes 46dp), ícones/avatar de 24dp (antes 20dp).
     // Lote v1.47.2 item 11: sem rótulo visível (a pílula ficava apertada) —
     // o nome vira contentDescription do item, e o Icon fica sem o dele
     // (para de anunciar duas vezes).
-    Column(modifier.heightIn(min = 56.dp).clip(MaterialTheme.shapes.large)
+    // Lote 18 (item 31): altura e ícone seguem o tamanho escolhido
+    // (Normal = 56/24dp, exatamente o comportamento de antes).
+    Column(modifier.heightIn(min = navSize.itemHeightDp.dp).clip(MaterialTheme.shapes.large)
         .background(if (selected) com.aotv.app.ui.theme.Accent else androidx.compose.ui.graphics.Color.Transparent)
         .semantics { this.selected = selected; contentDescription = label }
         .clickable(role = androidx.compose.ui.semantics.Role.Tab, onClick = onClick)
         .padding(horizontal = 2.dp, vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
         val fg = if (selected) com.aotv.app.ui.theme.TextOnLight else com.aotv.app.ui.theme.TextSecondary
-        if (profile != null) com.aotv.app.ui.settings.ProfileAvatar(profile, 24.dp, showDot = showWhatsNewDot)
-        else if (icon != null) Icon(icon, null, tint = fg, modifier = Modifier.size(24.dp))
+        if (profile != null) com.aotv.app.ui.settings.ProfileAvatar(profile, navSize.iconDp.dp, showDot = showWhatsNewDot)
+        else if (icon != null) Icon(icon, null, tint = fg, modifier = Modifier.size(navSize.iconDp.dp))
     }
 }
 

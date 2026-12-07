@@ -271,6 +271,16 @@ class MoviesHomeViewModel @Inject constructor(
         // ── Fileira "Próximos" (Lote 8, v1.18.0): episódios + jogos de esporte ──
         val upcomingEpisodes: List<CalendarEntry> = emptyList(),
         val upcomingGames: List<SportsGame> = emptyList(),
+        // OwnTV item 32 (lote v1.54.0): fileiras de CANAL e de ESPORTES na
+        // Início — favoritos/recentes vêm das listas da aba Ao vivo
+        // (favorites/recents do LiveTvRepository) e os jogos são os MESMOS da
+        // fileira "Próximos" (varredura do EPG), numa fileira própria.
+        val favoriteChannels: List<com.aotv.app.data.live.LiveChannel> = emptyList(),
+        val recentChannels: List<com.aotv.app.data.live.LiveChannel> = emptyList(),
+        /** Estilo da fileira Em alta: 0 pôsteres (fileira), 1 só no destaque. */
+        val homeTrendingStyle: Int = 0,
+        /** Fileira de esportes: 0 cartões (agora + próximos), 1 só o que está rolando. */
+        val homeLiveRowMode: Int = 0,
         val sportsShow: Boolean = true,
         val calendarHideSpoilers: Boolean = false,
         val sportsHideScores: Boolean = false,
@@ -1157,6 +1167,8 @@ class MoviesHomeViewModel @Inject constructor(
 
     /** Fileiras visíveis na última aplicação do layout (para repor dados de quem voltou a aparecer). */
     private var lastVisibleKeys: Set<String> = emptySet()
+    /** OwnTV item 32: o refresh do Ao vivo p/ as fileiras de canal já foi pedido nesta sessão. */
+    @Volatile private var liveRefreshAsked = false
 
     private data class HomeInputs(
         val layout: List<com.aotv.app.data.local.HomeRowPref>,
@@ -1196,6 +1208,19 @@ class MoviesHomeViewModel @Inject constructor(
         // Fileira de TV nova começa a carregar (a de filme/série carrega ao
         // aparecer na tela, como antes).
         tvRefs.filter { oldTv[it.first.key] == null }.forEach { loadTvAddonRow(it.first.key) }
+        // OwnTV item 32 (lote v1.54.0): as fileiras de CANAL/ESPORTES vivem do
+        // LiveTvRepository — sem fonte nenhuma carregada, a Início fica vazia
+        // até a aba Ao vivo abrir. Com uma delas ligada, pede o refresh uma vez.
+        if (!liveRefreshAsked &&
+            visible.any {
+                it.system == com.aotv.app.data.local.SystemRow.FAVORITE_CHANNELS ||
+                    it.system == com.aotv.app.data.local.SystemRow.RECENT_CHANNELS ||
+                    it.system == com.aotv.app.data.local.SystemRow.LIVE_SPORTS
+            }
+        ) {
+            liveRefreshAsked = true
+            viewModelScope.launch { runCatching { liveTv.refreshIfStale() } }
+        }
         // Fileiras de addon carregam quando APARECEM na tela (LaunchedEffect
         // no item da LazyColumn), não todas juntas na abertura: cada uma são
         // 40 metas + resolve no TMDB por item + 1 emissão de UiState — com
@@ -1248,6 +1273,16 @@ class MoviesHomeViewModel @Inject constructor(
                 prefs.homeLayoutFlow, prefs.catalogOnFlow, prefs.addons, prefs.heroSourceFlow,
             ) { layout, catalogOn, addons, hero -> HomeInputs(layout, catalogOn, addons, hero) }
                 .collect { applyLayout(it) }
+        // OwnTV item 32 (lote v1.54.0): estilo da fileira Em alta (pôsteres/só
+        // destaque) e modo da fileira de esportes (cartões/agora) — aplica na
+        // hora, como o layout.
+        viewModelScope.launch {
+            kotlinx.coroutines.flow.combine(
+                prefs.homeTrendingStyleFlow, prefs.homeLiveRowModeFlow,
+            ) { ts, lm -> ts to lm }.collect { (ts, lm) ->
+                _uiState.update { it.copy(homeTrendingStyle = ts, homeLiveRowMode = lm) }
+            }
+        }
         }
         _uiState.update { it.copy(heroTrailer = prefs.heroTrailer, display = prefs.homeDisplay) }
         // Layout da Página Inicial (Bloco 3, Lote 15, v1.25.0): destaque
@@ -1353,7 +1388,19 @@ class MoviesHomeViewModel @Inject constructor(
                 } else {
                     emptyList()
                 }
-                _uiState.update { it.copy(upcomingGames = games) }
+                // OwnTV item 32 (lote v1.54.0): canais de exibição (nome/número/
+                // logo/ordem do usuário, igual à aba Ao vivo) → favoritos e
+                // recentes p/ as fileiras novas da Início. Barato: o mesmo
+                // displayChannels que a aba já monta a cada emissão.
+                val display = liveTv.displayChannels(st.channels)
+                val byId = display.associateBy { it.id }
+                _uiState.update {
+                    it.copy(
+                        upcomingGames = games,
+                        favoriteChannels = display.filter { c -> c.id in st.favorites },
+                        recentChannels = st.recents.mapNotNull { id -> byId[id] },
+                    )
+                }
             }
         }
         // Continuar assistindo: observa o histórico (reproduções recentes) e mapeia p/ MovieItem.

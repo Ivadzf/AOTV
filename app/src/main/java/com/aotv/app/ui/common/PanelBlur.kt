@@ -7,11 +7,13 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.graphicsLayer
+import com.aotv.app.ui.settings.GlassOpacity
 
 /**
  * Blur real atrás de folhas/painéis (Lote 3, v1.11.0; diagnóstico + fallback +
@@ -127,6 +129,28 @@ fun FrostedScrim(enabled: Boolean, effect: androidx.compose.ui.graphics.RenderEf
  * Surface separada. Funciona em qualquer API e respeita o mesmo toggle.
  * Primeiro ajuste se engasgar num aparelho fraco: subir o alpha (menos
  * transparência) ou desligar o toggle.
+ *
+ * Lote 18 (v1.54.1, OwnTV item 34): o alpha padrão agora vem do holder
+ * abaixo (a pref "Opacidade do vidro" das Configurações). Quem passa um
+ * alpha explícito continua mandando — nenhum call site precisa mudar.
  */
-fun frostedColor(enabled: Boolean, solid: Color, frostedAlpha: Float = 0.78f): Color =
+
+/**
+ * Opacidade atual do vidro fosco (0,30–0,95). State como o da paleta/fonte:
+ * a MainActivity publica (via [setCurrentGlassOpacity], a partir da pref do
+ * PlatformPrefs) e a leitura no padrão do [frostedColor] acontece durante a
+ * composição de quem chama — trocar a pref recompõe as superfícies de vidro.
+ */
+val currentGlassOpacityState = mutableStateOf(GlassOpacity.DEFAULT)
+
+/** Publica a opacidade do vidro. Chamado pela MainActivity. */
+fun setCurrentGlassOpacity(alpha: Float) {
+    currentGlassOpacityState.value = GlassOpacity.clamp(alpha)
+}
+
+fun frostedColor(
+    enabled: Boolean,
+    solid: Color,
+    frostedAlpha: Float = currentGlassOpacityState.value,
+): Color =
     if (enabled) solid.copy(alpha = frostedAlpha) else solid

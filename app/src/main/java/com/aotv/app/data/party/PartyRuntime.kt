@@ -360,6 +360,144 @@ class PartyRuntime @Inject constructor(
         }
     }
 
+    // ─── Pela internet (servidor próprio do usuário — CinemaOS 18) ─────────
+
+    /**
+     * Anfitrião: abre a sala pelo SERVIDOR DO USUÁRIO (ver PartyInternet.kt
+     * e scripts/servidor-sinalizacao.py). A caixa é a MESMA da LAN (mesmos
+     * endpoints, mesmo envelope, mesmo header de segredo) — muda só o
+     * registro: [PartyBoxClient.hostRegister] cria a sala no servidor e
+     * devolve o segredo do anfitrião (na LAN, o segredo nasce junto com o
+     * servidor). Depois disso, TUDO anda pelo [PartyLanClient] apontando
+     * pro servidor, sem caminho novo — poll, offer/answer e ICE são os de
+     * sempre. false quando não deu; o motivo fica em [failureReason].
+     */
+    suspend fun startHostingInternet(serverUrlRaw: String, title: String, tmdbId: Int): Boolean {
+        val session = store.session ?: run {
+            fail("Crie uma sessão primeiro (o código é a senha da sala).")
+            return false
+        }
+        if (session.role != PartyRole.HOST) {
+            fail("Só o anfitrião abre a sala.")
+            return false
+        }
+        val serverUrl = PartyInternetServer.normalizeUrl(serverUrlRaw) ?: run {
+            fail("Configure o endereço do seu servidor de sinalização primeiro (vazio ou inválido).")
+            return false
+        }
+        stopConnection()
+        isHost = true
+        manualMode = false
+        _partyTitle.value = title
+        this.tmdbId = tmdbId
+        hostPeerId = peerId
+        lanBaseUrl = serverUrl
+        lanCode = session.code
+        val secret = PartyBoxClient.hostRegister(serverUrl, session.code, peerId, store.localName, title, tmdbId)
+            .getOrElse { error ->
+                fail(error.message ?: "Não consegui registrar a sala no seu servidor de sinalização.")
+                return false
+            }
+        lanSecret = secret
+        if (!callManager.ensureLocalMedia(prefs.partyVoiceEnabled, prefs.partyCameraEnabled)) {
+            fail("O WebRTC não ligou neste aparelho.")
+            return false
+        }
+        startSpeakingMeterIfAllowed()
+        _lobbyPhase.value = PartyLobbyPhase.LOBBY
+        _connectionState.value = PartySyncState.LOBBY
+        upsertSelfPeer()
+        startPolling()
+        startPlayerLoop()
+        startSpeakingDecay()
+        return true
+    }
+
+    /**
+     * Convidado: entra pela internet com SÓ o código — o endereço da caixa
+     * é o servidor do usuário salvo nas prefs ([PlatformPrefs.partyInternetServer],
+     * FORA do backup, como o TURN). Espelho do [joinLan]: mesma caixa, outro
+     * endereço. [companion] = modo acompanhante: voz e câmera FORÇADAS off
+     * ([PartyCompanion.mediaFlags]) — quem só assiste não transmite, mesmo
+     * com as duas ligadas no perfil.
+     */
+    fun joinInternet(rawCode: String, companion: Boolean) {
+        scope.launch {
+            stopConnection()
+            isHost = false
+            manualMode = false
+            _connectionState.value = PartySyncState.CONNECTING
+            val serverUrl = PartyInternetServer.normalizeUrl(prefs.partyInternetServer) ?: run {
+                fail("Configure o endereço do seu servidor de sinalização antes de entrar pela internet.")
+                return@launch
+            }
+            val code = WatchParty.normalizeCode(rawCode)
+            if (!WatchParty.isValidCode(code)) {
+                fail("Código inválido: esperado 6 caracteres.")
+                return@launch
+            }
+            val info = PartyLanClient.fetchInfo(serverUrl, code).getOrElse { error ->
+                fail(error.message ?: "Não consegui falar com o servidor de sinalização.")
+                return@launch
+            }
+            val hostId = info.optString("hostPeerId").takeIf { it.isNotBlank() } ?: run {
+                fail("A sala não está aberta neste servidor (o anfitrião precisa abrir primeiro).")
+                return@launch
+            }
+            hostPeerId = hostId
+            lanBaseUrl = serverUrl
+            lanCode = code
+            _partyTitle.value = info.optString("title")
+            tmdbId = info.optInt("tmdbId", 0)
+            val flags = PartyCompanion.mediaFlags(prefs.partyVoiceEnabled, prefs.partyCameraEnabled, companion)
+            if (!callManager.ensureLocalMedia(flags.voiceOn, flags.cameraOn)) {
+                fail("O WebRTC não ligou neste aparelho.")
+                return@launch
+            }
+            startSpeakingMeterIfAllowed()
+            upsertSelfPeer()
+            PartyLanClient.postSignal(
+                serverUrl, code,
+                SignalEnvelope(from = peerId, to = hostId, kind = "hello", payload = store.localName),
+            ).onSuccess { lanSecret = it.secret }
+            callManager.createPeer(hostId, withDataChannel = true)
+            callManager.createOffer(hostId) { sdp ->
+                if (sdp == null) {
+                    fail("Não consegui criar a oferta WebRTC.")
+                    return@createOffer
+                }
+                scope.launch {
+                    PartyLanClient.postSignal(
+                        serverUrl, code,
+                        SignalEnvelope(from = peerId, to = hostId, kind = "offer", payload = sdp.description),
+                        secret = lanSecret,
+                    )
+                }
+            }
+            val peersArr = info.optJSONArray("peers")
+            if (peersArr != null) {
+                for (i in 0 until peersArr.length()) {
+                    val other = peersArr.optJSONObject(i)?.optString("peerId").orEmpty()
+                    if (other.isBlank() || other == peerId || other == hostId) continue
+                    callManager.createPeer(other, withDataChannel = false)
+                    callManager.createOffer(other) { sdp ->
+                        if (sdp == null) return@createOffer
+                        scope.launch {
+                            PartyLanClient.postSignal(
+                                serverUrl, code,
+                                SignalEnvelope(from = peerId, to = other, kind = "offer", payload = sdp.description),
+                                secret = lanSecret,
+                            )
+                        }
+                    }
+                }
+            }
+            startPolling()
+            startPlayerLoop()
+            startSpeakingDecay()
+        }
+    }
+
     // ─── Sinalização manual (sem servidor nenhum) ──────────────────────────
 
     /** Anfitrião: cria a oferta manual (o blob aparece em [manualOffer]). */
@@ -861,7 +999,7 @@ class PartyRuntime @Inject constructor(
                 val newPeerId = msg.text
                 if (newPeerId.isBlank() || newPeerId == peerId) return
                 upsertPeer(newPeerId, msg.fromName, isHost = false, connected = false)
-                // Malha (só na rede local): oferece p/ o recém-chegado (só mídia).
+                // Malha (caixa LAN ou pela internet): oferece p/ o recém-chegado (só mídia).
                 if (!manualMode && lanBaseUrl != null && callManager.iceState(newPeerId) == null) {
                     callManager.createPeer(newPeerId, withDataChannel = false)
                     callManager.createOffer(newPeerId) { sdp ->

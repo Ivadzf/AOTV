@@ -167,6 +167,13 @@ private fun mediaSourceFactory(
     context: android.content.Context,
     /** Headers extras p/ esta fonte (ex.: os do sufixo Kodi `|...`). */
     extraHeaders: Map<String, String> = emptyMap(),
+    /**
+     * CinemaOS 9 (lote v1.54.0): cache de VOD em disco. null = sem cache
+     * (torrent local, arquivo de download, modo desligado, falha ao criar).
+     * O medidor de dados ([com.aotv.app.data.local.StreamingDataMeter]) fica
+     * no UPSTREAM — cache hit não entra na conta (não é rede).
+     */
+    cache: androidx.media3.datasource.cache.SimpleCache? = null,
 ): DefaultMediaSourceFactory {
     // OkHttpDataSource usa o DNS-over-HTTPS Cloudflare (AppDns.mediaClient). O torrent local tem cliente próprio.
     // v1.2.7: o player usa o kodiMediaClient (mesmo DNS/headers, só o hostname
@@ -184,8 +191,37 @@ private fun mediaSourceFactory(
             androidx.media3.datasource.okhttp.OkHttpDataSource.Factory(calls)
                 .setDefaultRequestProperties(STREAM_HEADERS + extraHeaders),
         )
+    // CinemaOS 9 (lote v1.54.0): lê do disco quando o byte já está no cache,
+    // grava nele quando não está, e em erro de cache segue pro upstream
+    // (FLAG_IGNORE_CACHE_ON_ERROR — o cache nunca derruba a reprodução).
+    val dataSource: androidx.media3.datasource.DataSource.Factory = if (cache != null) {
+        androidx.media3.datasource.cache.CacheDataSource.Factory()
+            .setCache(cache)
+            .setUpstreamDataSourceFactory(http)
+            .setFlags(androidx.media3.datasource.cache.CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+    } else {
+        http
+    }
     // DefaultDataSource delega file://, content:// e asset:// para as fontes locais.
-    return DefaultMediaSourceFactory(androidx.media3.datasource.DefaultDataSource.Factory(context, http))
+    return DefaultMediaSourceFactory(androidx.media3.datasource.DefaultDataSource.Factory(context, dataSource))
+}
+
+/**
+ * CinemaOS 9 (lote v1.54.0): o cache de VOD para esta URL, ou null. Só
+ * cacheia fonte de rede direta (http/https) — torrent (127.0.0.1) e
+ * arquivo de download (file:///content://) já são local. Modo e tamanho
+ * vêm das prefs globais ([VodCacheSizing]); a instância única do
+ * [VodCache] nasce com o tamanho da 1ª criação no processo.
+ */
+private fun vodCacheFor(context: android.content.Context, url: String): androidx.media3.datasource.cache.SimpleCache? {
+    val clean = splitKodiStreamHeaders(url).first
+    if (!clean.startsWith("http", ignoreCase = true)) return null
+    if (clean.contains("127.0.0.1") || clean.contains("localhost")) return null
+    return runCatching {
+        val p = com.aotv.app.data.local.PlatformPrefs(context)
+        val size = VodCacheSizing.resolveBytes(p.vodCacheMode, p.vodCacheManualBytes, context.cacheDir.usableSpace)
+        VodCache.get(context, size)
+    }.getOrNull()
 }
 
 /**
@@ -286,6 +322,9 @@ fun MoviePlayerScreen(
     /** Fonte travada ao abrir (guarda de duração confirmada, v1.21.0): o
      *  player não auto-troca por duração nem por lentidão nesta fonte. */
     startLocked: Boolean = false,
+    /** CinemaOS 11 (lote v1.54.0): o conteúdo é anime (gêneros do catálogo)?
+     *  Só entra na regra do motor Automático; o motor manual ignora. */
+    isAnime: Boolean = false,
     television: Boolean = com.aotv.app.ui.common.LocalIsTv.current,
     progressVm: PlayerProgressViewModel = androidx.hilt.navigation.compose.hiltViewModel(),
     episodeVm: EpisodePlayerViewModel = androidx.hilt.navigation.compose.hiltViewModel(),
@@ -315,6 +354,8 @@ fun MoviePlayerScreen(
     // cartão "A seguir" e equalizador (prefs por perfil, ver PlayerPrefsViewModel).
     val playerAutoSync by playerPrefsVm.autoSync.collectAsState()
     val playerAutoSkip by playerPrefsVm.autoSkip.collectAsState()
+    // CinemaOS item 26 (lote 10): QUAIS segmentos o pulo automático pode pular.
+    val playerAutoSkipTypesRaw by playerPrefsVm.autoSkipTypesRaw.collectAsState()
     val playerUpNext by playerPrefsVm.upNext.collectAsState()
     val playerEqEnabled by playerPrefsVm.equalizer.collectAsState()
     val playerEqPreset by playerPrefsVm.eqPreset.collectAsState()
@@ -339,7 +380,23 @@ fun MoviePlayerScreen(
             forceTv = forceTv, kodiDiag = kodiDiag,
             decoderMode = DecoderMode.fromId(playerDecoder),
             bufferProfile = BufferProfile.fromId(playerBuffer),
-            engineMode = PlayerEngineMode.fromId(playerEngine),
+            // CinemaOS 11 (lote v1.54.0): pref "auto" resolve o motor pelo
+            // conteúdo na abertura (anime → mpv, HDR/DV → ExoPlayer, resto
+            // → ExoPlayer). HDR vem do rótulo das fontes disponíveis.
+            engineMode = run {
+                val m = PlayerEngineMode.fromId(playerEngine)
+                // CinemaOS 11 (lote v1.54.0, correção do review): a prova do
+                // mpv vem da flag GLOBAL persistida — setada só quando um
+                // mpv.create() sobrevive (MpvPlayer, passo "init:
+                // mpv.create() ok"). Sem a prova, o Auto NUNCA roteia anime
+                // p/ o Libmpv: cai no ExoPlayer (o crash do Fix A não existe
+                // mais como risco aqui).
+                if (m == PlayerEngineMode.AUTO) resolveAutoPlaybackEngine(
+                    isAnime = isAnime,
+                    isHdrDolby = sources.any { isHdrDolbyLabel(it.label) },
+                    mpvProven = runCatching { playerPrefsVm.mpvCreateProven }.getOrDefault(false),
+                ) else m
+            },
             startLocked = startLocked,
         )
     }
@@ -633,6 +690,7 @@ fun MoviePlayerScreen(
     // Lote 9 — Player parte 3 (v1.19.0).
     s.autoSyncEnabled = playerAutoSync
     s.autoSkipEnabled = playerAutoSkip
+    s.autoSkipTypes = AutoSkipTypes.parse(playerAutoSkipTypesRaw)
     s.upNextEnabled = playerUpNext
     s.eqEnabled = playerEqEnabled
     s.eqPreset = playerEqPreset
@@ -1020,6 +1078,24 @@ private fun PlayerSourceEffects(s: PlayerSession) = with(s) {
         // automático, como a legenda — a escolha à mão valia p/ o vídeo anterior.
         audioPicked = false
         externalSubs = runCatching { episodeVm.subtitlesFor(tmdbId, type, curSeason, curEpisode) }.getOrDefault(emptyList())
+        // CinemaOS 10 (lote v1.54.0): tocando o ARQUIVO do download (offline),
+        // a legenda salva junto com o vídeo entra na MESMA lista de legendas
+        // externas — a URL fantasma `salva://` carrega do disco (sem rede) e a
+        // escolha automática/o painel funcionam igual. Só quando a busca de
+        // rede não devolveu nada (offline o caso típico) e o download tem
+        // legenda registrada.
+        if (externalSubs.isEmpty() && isLocalUrl(streamUrl) && tmdbId > 0) {
+            episodeVm.savedDownloadSubtitle(tmdbId, type, lastEpisode)?.let { (uri, label) ->
+                externalSubs = listOf(
+                    com.aotv.app.data.remote.ExternalSub(
+                        url = "salva://" + java.net.URLEncoder.encode(uri, "UTF-8"),
+                        lang = com.aotv.app.data.local.SubLangs.of(subLang)?.key ?: subLang,
+                        label = label,
+                        source = "Download",
+                    ),
+                )
+            }
+        }
         pickAutoSub()
     }
     // A 2ª chave é p/ reimportar o mesmo nome de arquivo: sem ela o
@@ -1048,6 +1124,16 @@ private fun PlayerSourceEffects(s: PlayerSession) = with(s) {
             if (externalCues.isEmpty() && selectedSubUrl == u) toastMsg = "Não deu para carregar essa legenda"
             return@LaunchedEffect
         }
+        if (u.startsWith("salva://")) {
+            // CinemaOS 10 (lote v1.54.0): legenda salva junto com o download
+            // (o .srt ficou na pasta de downloads do app) — o carregador
+            // único ([legendaSalvaCues]) lê do disco e decodifica pelo MESMO
+            // caminho da legenda importada (ZIP, charsets legados e parse
+            // SRT/VTT/ASS já resolvidos lá).
+            externalCues = legendaSalvaCues(u)
+            if (externalCues.isEmpty() && selectedSubUrl == u) toastMsg = "Não deu para carregar a legenda salva"
+            return@LaunchedEffect
+        }
         externalCues = emptyList()
         externalCues = episodeVm.subtitleCues(u)
         if (externalCues.isEmpty() && selectedSubUrl == u) toastMsg = "Não deu para carregar essa legenda"
@@ -1056,7 +1142,11 @@ private fun PlayerSourceEffects(s: PlayerSession) = with(s) {
     LaunchedEffect(secondarySubUrl) {
         secondaryCues = emptyList()
         val u = secondarySubUrl ?: return@LaunchedEffect
-        secondaryCues = episodeVm.subtitleCues(u)
+        // CinemaOS 10 (correção do review do lote 8): a legenda salva pode
+        // chegar aqui como 2ª (legenda desligada, ou 1ª embutida) — usa o
+        // carregador único em vez de baixar por HTTP (que falhava com o
+        // esquema `salva://`).
+        secondaryCues = if (u.startsWith("salva://")) legendaSalvaCues(u) else episodeVm.subtitleCues(u)
         if (secondaryCues.isEmpty() && secondarySubUrl == u) toastMsg = "Não deu para carregar a 2ª legenda"
     }
     // Legenda externa é desenhada pelo próprio player (ver externalCues), então trocar de
@@ -1168,7 +1258,9 @@ private fun PlayerSourceEffects(s: PlayerSession) = with(s) {
                 // JOTV 1.0.30 (Fix A1, lote v1.53.0): proxyHeaders do addon por
                 // último (vencem o genérico e o sufixo Kodi em chave repetida).
                 val addonHeaders = currentSources.firstOrNull { it.url == url }?.stream?.proxyHeaders.orEmpty()
-                exoPlayer.setMediaSource(mediaSourceFactory(context, factoryHeaders + addonHeaders).createMediaSource(mediaItemFor(context, playUrl)))
+                // CinemaOS 9 (lote v1.54.0): VOD de rede direta passa pelo cache de disco
+                // (torrent e arquivo de download não — ver vodCacheFor).
+                exoPlayer.setMediaSource(mediaSourceFactory(context, factoryHeaders + addonHeaders, vodCacheFor(context, playUrl)).createMediaSource(mediaItemFor(context, playUrl)))
                 exoPlayer.prepare()
                 if (!didSeek && pendingSeekMs > 0) { exoPlayer.seekTo(pendingSeekMs); didSeek = true }
                 // Transmitindo: mantém o player local MUDO (o Cast recebe a fonte em efeito próprio).
@@ -1185,11 +1277,38 @@ private fun PlayerSourceEffects(s: PlayerSession) = with(s) {
                 buffering = state == Player.STATE_BUFFERING
                 if (state == Player.STATE_READY) {
                     duration = exoPlayer.duration.coerceAtLeast(0L); movieStarted = true
+                    // Fix B1 (v1.54.0): a fonte TOCOU — nada limpava sourceFailed/
+                    // playerError quando a reprodução começa (só as 3 ações do
+                    // overlay zeravam), então o overlay "Fonte indisponível" da
+                    // fonte ANTERIOR ficava preso por cima do stream tocando
+                    // (Prism falhou → Zephyr tocou → overlay com texto velho).
+                    // Zera os dois aqui, no mesmo ponto onde movieStarted vira
+                    // true; se a fonte atual falhar depois, o onPlayerError marca
+                    // tudo de novo.
+                    sourceFailed = false
+                    playerError = null
                     // Lote 17 item 1: tocou de verdade — o host ganha um acerto
                     // na saúde aprendida (1x por URL nesta sessão).
                     streamUrl?.let { noteSourceReady(it) }
                     readyUrl = streamUrl
                     switching = false // novo episódio no ar, tira o loading da troca
+                    // CinemaOS 17 (lote v1.54.0): capítulos MKV no ExoPlayer —
+                    // a Media3 1.6.0 não expõe capítulos do Matroska; lê o
+                    // começo do arquivo e parseia o elemento Chapters (mesmo
+                    // papel do MatroskaChapterParser do CinemaOS). O mpv
+                    // continua com as propriedades chapter-list dele.
+                    mpvChapters = emptyList()
+                    val capsUrl = streamUrl
+                    if (capsUrl != null && MatroskaChapters.isMkvUrl(capsUrl)) {
+                        scope.launch {
+                            val capHeaders = STREAM_HEADERS +
+                                currentSources.firstOrNull { it.url == capsUrl }?.stream?.proxyHeaders.orEmpty()
+                            val data = MatroskaChapters.headBytes(capsUrl, capHeaders)
+                            val caps = data?.let { MatroskaChapters.parse(it) }.orEmpty()
+                            // A fonte pode ter trocado durante o download.
+                            if (caps.isNotEmpty() && streamUrl == capsUrl) mpvChapters = caps
+                        }
+                    }
                     // Lote de correções (v1.42.0) — Problema 3: a troca de
                     // motor terminou (o motor novo está tocando) — tira o
                     // "Trocando de motor…" e confirma o motor em vigor.
@@ -2983,6 +3102,32 @@ class PlayerSession(
     /** `true` p/ arquivo local (`file://` ou `content://`); resto = stream de addon. */
     fun isLocalUrl(url: String?): Boolean =
         url != null && (url.startsWith("file://") || url.startsWith("content://"))
+
+    /**
+     * CinemaOS 10 (lote v1.54.0, correção do review do lote 8): carregador
+     * ÚNICO da legenda salva do download (URL fantasma `salva://`) — usado
+     * pelo efeito da 1ª legenda, pelo efeito da 2ª e pelo "Recarregar
+     * legendas" da TV. Antes só o efeito da 1ª interceptava o esquema; os
+     * outros dois chamavam `subtitleCues` direto, que baixa por HTTP e
+     * falhava com toast de erro mesmo com a legenda carregada e
+     * funcionando. Decodifica a URL, lê o arquivo do disco e decodifica
+     * pelo MESMO caminho da legenda importada (ZIP, charsets legados, parse
+     * SRT/VTT/ASS). Vazio = falhou (o chamador avisa).
+     */
+    suspend fun legendaSalvaCues(urlFantasma: String): List<SubCue> {
+        if (!urlFantasma.startsWith("salva://")) return emptyList()
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                val path = java.net.URLDecoder.decode(urlFantasma.removePrefix("salva://"), "UTF-8")
+                val bytes = if (path.startsWith("content://")) {
+                    context.contentResolver.openInputStream(android.net.Uri.parse(path))?.use { it.readBytes() }
+                } else {
+                    android.net.Uri.parse(path).path?.let { java.io.File(it) }?.takeIf { it.isFile }?.readBytes()
+                }
+                bytes?.let { episodeVm.importedSubtitleCues(it, "Legenda salva") } ?: emptyList()
+            }.getOrDefault(emptyList())
+        }
+    }
     // Abre LIMPO (sem controles) — mostra logo + animação de carregamento; controles só ao mexer.
     var controlsVisible by run { mutableStateOf(false) }
     // Velocidade de reprodução (chip "1x") — presets 0,5x a 2x (PLAYBACK_SPEEDS),
@@ -3157,13 +3302,17 @@ class PlayerSession(
         val segs = skipSegments
         val intro = segs.intro
         val outro = segs.outro
+        // CinemaOS item 26 (lote 10): cada tipo de segmento respeita a escolha
+        // do usuário — desmarcado na Configuração = essa regra não dispara.
+        val podeIntro = AutoSkipTypes.INTRO in autoSkipTypes
+        val podeOutro = AutoSkipTypes.OUTRO in autoSkipTypes
         val target: Long
         val label: String
         when {
-            intro != null && prev <= intro.start && pos >= intro.start && pos < intro.end -> {
+            podeIntro && intro != null && prev <= intro.start && pos >= intro.start && pos < intro.end -> {
                 target = intro.end; label = "Abertura pulada automaticamente"
             }
-            outro != null && prev <= outro.start && pos >= outro.start && pos < outro.end -> {
+            podeOutro && outro != null && prev <= outro.start && pos >= outro.start && pos < outro.end -> {
                 target = segs.postCredits?.start ?: outro.end; label = "Encerramento pulado automaticamente"
             }
             else -> return
@@ -3390,6 +3539,9 @@ class PlayerSession(
         audioAutoSyncJob = null
         audioAutoSyncRunning = false
         audioAutoSyncStatus = ""
+        // JOTV 1.0.33 (lote 11): a faixa de áudio do vídeo volta ao estado de
+        // regime mesmo num cancelamento (o onFinish da coroutine não roda).
+        extSync?.audioDoVideoLigado(false)
     }
     /**
      * Ouve os dois áudios e acerta o atraso sozinho (só aplica com certeza).
@@ -3408,18 +3560,54 @@ class PlayerSession(
         }
         if (audioAutoSyncJob?.isActive == true) return // já ouvindo
         audioAutoSyncRunning = true
+        // JOTV 1.0.33 (lote 11) + item 5 (lote 12): o som do vídeo SÓ é
+        // analisado enquanto o ajuste sozinho COMPARA os dois áudios — a
+        // faixa de áudio do vídeo reabilita quando a ESCUTA começa (o tap
+        // precisa do PCM) e sai de novo no fim. O atalho pelas falas
+        // embutidas (JOTV 1.0.32 item 5) nem escuta — ele lê os arquivos —
+        // então a faixa não reabilita nele.
+        var escutaT0 = 0L
         audioAutoSyncJob = launchAudioAutoSync(
             scope, mainAudioEnvelope, extEnv,
             currentDelaySec = { audioDelay },
             applyDelay = { d -> audioDelay = d },
+            // As URLs habilitam o atalho pelas falas embutidas — só
+            // qualifica quando os DOIS são arquivo local MKV; fora disso a
+            // escuta segue igual (e o onEscuta reabilita a faixa).
+            videoUrl = streamUrl,
+            extUrl = extUrl,
+            onEscuta = {
+                escutaT0 = System.currentTimeMillis()
+                extSync?.audioDoVideoLigado(true)
+            },
             onStatus = { msg -> audioAutoSyncStatus = msg; if (!auto) toastMsg = msg },
-            onFinish = { est ->
+            onFinish = { resultado ->
                 audioAutoSyncRunning = false
                 audioAutoSyncStatus = ""
-                when {
-                    est == null -> toastMsg = "Não deu para acertar a sincronia sozinho. Se a voz não bater, use Ajustar sincronia."
-                    abs(est.lagSec) <= 0.15 -> toastMsg = "A sincronia do som já está certa (medida sozinha com ${est.overlapSec.toInt()} s de escuta)."
-                    else -> toastMsg = "Sincronia do som acertada sozinha (${audioDelayLabel(est.newDelaySec)} medido em ${est.overlapSec.toInt()} s)."
+                extSync?.audioDoVideoLigado(false)
+                when (val r = resultado) {
+                    null -> {
+                        // A faixa do vídeo estava REABILITADA e mesmo assim
+                        // nenhum PCM chegou na escuta: o aparelho não decodifica
+                        // os dois áudios juntos (um Dolby por vez, passthrough) —
+                        // o aviso é o do JOTV, e o atraso fica nos botões.
+                        val videoSomCalou = mainAudioEnvelope.snapshot().none { (b, rms) -> b >= escutaT0 / 100 && rms > 0.0 }
+                        toastMsg = if (videoSomCalou) AVISO_DOIS_AUDIOS
+                        else "Não deu para acertar a sincronia sozinho. Se a voz não bater, use Ajustar sincronia."
+                    }
+                    // JOTV 1.0.32 item 5: a medida veio das falas embutidas
+                    // dos dois arquivos MKV locais (mesmo casamento da base
+                    // de legenda) — sem "s de escuta" nem correlação.
+                    is AudioAutoSyncOutcome.PelasFalas -> when {
+                        abs(r.medianOffsetMs) < AUTOSYNC_MIN_OFFSET_MS ->
+                            toastMsg = "A sincronia do som já está certa (medida sozinha pelas falas embutidas dos dois arquivos)."
+                        else ->
+                            toastMsg = "Sincronia do som acertada sozinha (${audioDelayLabel(r.newDelaySec)} medido pelas falas embutidas dos dois arquivos — ${r.matchedCues} falas casadas)."
+                    }
+                    is AudioAutoSyncOutcome.PelosPicos -> when {
+                        abs(r.est.lagSec) <= 0.15 -> toastMsg = "A sincronia do som já está certa (medida sozinha com ${r.est.overlapSec.toInt()} s de escuta)."
+                        else -> toastMsg = "Sincronia do som acertada sozinha (${audioDelayLabel(r.est.newDelaySec)} medido em ${r.est.overlapSec.toInt()} s)."
+                    }
                 }
             },
         )
@@ -3584,6 +3772,8 @@ class PlayerSession(
     var autoSyncEnabled by run { mutableStateOf(false) }
     /** Pular abertura/encerramento automático ligado (pref `pref_player_auto_skip`). */
     var autoSkipEnabled by run { mutableStateOf(false) }
+    /** Segmentos que o pulo automático pode pular (CinemaOS 26, lote 10 — `AutoSkipTypes`). */
+    var autoSkipTypes by run { mutableStateOf(AutoSkipTypes.TODOS) }
     /** Cartão "A seguir" no fim do episódio (pref `pref_player_up_next`). */
     var upNextEnabled by run { mutableStateOf(true) }
     /** Equalizador ligado (pref `pref_player_equalizer`). */
@@ -4662,6 +4852,13 @@ class PlayerSession(
         }
         duration = mpv.durationMs().coerceAtLeast(0L)
         movieStarted = true
+        // Fix B1 no mpv (v1.54.0, review — correção 1): este handler é o
+        // espelho do STATE_READY do ExoPlayer — se a fonte demorou mais de
+        // 12 s e o efeito de timeout já marcou sourceFailed/playerError, o
+        // overlay ficava preso por cima do stream tocando (o mesmo bug do
+        // Fix B, no outro motor). Zerar junto com o movieStarted.
+        sourceFailed = false
+        playerError = null
         switching = false
         // Lote de correções (v1.42.0) — Problema 3: a troca de motor
         // terminou (o motor novo está tocando) — tira o "Trocando de
@@ -5074,23 +5271,57 @@ class PlayerSession(
         }
         autoSyncJob = scope.launch {
             autoSyncState = AutoSyncState.MEASURING
-            toastMsg = "Medindo a sincronização — deixe o vídeo tocar"
-            val wasEmbeddedOn = subtitleOn
-            val wasSubPicked = subPicked
-            subPicked = true
-            val group = textGroups.sortedBy { SubLangs.rank(it.getTrackFormat(0).language, subLang) }.firstOrNull()
-            if (group != null) enableTextGroup(group)
-            subtitleOn = true
-            val embedded = sampleEmbeddedCues(exoPlayer)
-            if (!wasEmbeddedOn) {
-                disableText()
-                subtitleOn = false
+            // JOTV 1.0.32 item 5 (lote v1.54.0): atalho INSTANTÂNEO — num
+            // ARQUIVO LOCAL MKV as falas embutidas saem do próprio arquivo
+            // (Tracks → Clusters, MatroskaSubtitles), sem os 90 s de
+            // amostragem e sem ligar a faixa embutida na tela. O casamento
+            // por texto, a mediana e o retiming seguem os MESMOS da base
+            // (PlayerAutoSync, v1.19.0). Rede/content:// caem na amostragem.
+            val urlVideo = streamUrl
+            val instantaneas = if (urlVideo != null && urlVideo.startsWith("file://") &&
+                MatroskaChapters.isMkvUrl(urlVideo)
+            ) {
+                runCatching { MatroskaSubtitles.cuesDeArquivo(urlVideo) }.getOrDefault(emptyList())
+            } else emptyList()
+            val embedded = if (instantaneas.isNotEmpty()) {
+                toastMsg = "Medindo pela legenda embutida do arquivo (instantâneo)"
+                instantaneas
+            } else {
+                toastMsg = "Medindo a sincronização — deixe o vídeo tocar"
+                val wasEmbeddedOn = subtitleOn
+                val wasSubPicked = subPicked
+                subPicked = true
+                val group = textGroups.sortedBy { SubLangs.rank(it.getTrackFormat(0).language, subLang) }.firstOrNull()
+                if (group != null) enableTextGroup(group)
+                subtitleOn = true
+                val amostradas = sampleEmbeddedCues(exoPlayer)
+                if (!wasEmbeddedOn) {
+                    disableText()
+                    subtitleOn = false
+                }
+                subPicked = wasSubPicked
+                amostradas
             }
-            subPicked = wasSubPicked
             val est = estimateSubDelay(embedded, externalCues)
+            // CinemaOS 16 (lote v1.54.0) — 2º estágio: quando o atraso FIXO
+            // não serve (não mediu, ou mede mas o resíduo é grande), tenta o
+            // retiming AFIM (escala + deslocamento) sobre os mesmos pares
+            // casados — legenda com ritmo diferente (outro corte/fps).
+            val retimePairs = matchedSubPairs(embedded, externalCues)
+            val retime = fitSubRetime(retimePairs)
+            val retimeGanha = retime != null && retimeVenceOFixo(
+                retimePairs, est?.medianOffsetMs ?: Long.MAX_VALUE, retime,
+            )
             autoSyncState = AutoSyncState.IDLE
             autoSyncJob = null
             when {
+                retimeGanha && retime != null -> {
+                    // O afim reescreve os tempos das falas externas; o atraso
+                    // fixo volta a 0 (o deslocamento já está no retiming).
+                    externalCues = applySubRetime(externalCues, retime)
+                    subDelay = 0.0
+                    toastMsg = "Legenda retemporizada (ritmo ${"%.3f".format(retime.scale)}×): o atraso fixo não bastava. Medido em ${retimePairs.size} falas."
+                }
                 est == null -> toastMsg = "Não deu para medir — as falas não bateram. O ajuste manual continua valendo."
                 kotlin.math.abs(est.adjustmentSec) < 0.5 -> toastMsg = "A legenda já está sincronizada (diferença medida de ${est.medianOffsetMs} ms em ${est.matchedCues} falas)"
                 else -> {
@@ -5166,6 +5397,13 @@ class PlayerSession(
         extUrl = src.url
         extSync = ExtAudioSync(
             currentPlayer(), ext, scope, audioDelay,
+            // JOTV 1.0.33 (lote 11): em ARQUIVO DIRETO (não HLS/DASH) o
+            // aparelho decodifica UM áudio só — a faixa de áudio do vídeo sai
+            // quando o som externo fica pronto (e volta durante o "Ajustar
+            // sozinho"). Correção do review: o critério é o VÍDEO assistido
+            // ([streamUrl], não a fonte do som — são diferentes por
+            // construção); URL desconhecida = não desliga (direção segura).
+            desligarAudioDoVideo = !casting && desligarAudioDoVideoPara(streamUrl),
             onHold = { extHeld = it },
             onReady = { if (extUrl == src.url) { saveExt(); onDone(true); startAudioAutoSync(auto = true) } },
             onError = { msg ->
@@ -5560,6 +5798,12 @@ class PlayerSession(
     fun applyMovieSource(idx: Int, manual: Boolean = false) {
         val src = currentSources.getOrNull(idx) ?: return
         saveNow() // salva a posição da fonte atual antes de trocar
+        // Fix B2 (v1.54.0): a fonte NOVA merece a folha limpa — zera o erro da
+        // anterior na troca (manual e automática; o nextMovieSource passa aqui
+        // também). O texto velho não sobrevive à troca; se a nova fonte falhar,
+        // o movieErrored/timeout marca tudo de novo.
+        playerError = null
+        sourceFailed = false
         userLockedSource = manual || pinnedSource
         // Escolha à mão vira a preferência levada pros próximos episódios. Troca automática
         // (fallback por erro) NÃO mexe nisso, senão uma falha pontual sequestraria a escolha.
@@ -6279,7 +6523,12 @@ class PlayerSession(
                 sub = "Baixa de novo a legenda selecionada", keepOpen = true) {
                 scope.launch {
                     val u = selectedSubUrl ?: return@launch
-                    val cues = episodeVm.subtitleCues(u)
+                    // CinemaOS 10 (correção do review do lote 8): a legenda
+                    // salva do download não se "recarrega" da rede — relê
+                    // do disco pelo carregador único (antes, o `salva://`
+                    // ia pro OkHttp e falhava com erro, mesmo com a legenda
+                    // carregada e funcionando).
+                    val cues = if (u.startsWith("salva://")) legendaSalvaCues(u) else episodeVm.subtitleCues(u)
                     if (cues.isNotEmpty()) externalCues = cues
                     else toastMsg = "Não deu para recarregar essa legenda"
                 }

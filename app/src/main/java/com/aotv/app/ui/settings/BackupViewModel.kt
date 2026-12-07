@@ -6,6 +6,9 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.aotv.app.data.backup.AotvBackup
 import com.aotv.app.data.backup.BackupWifiServer
+import com.aotv.app.data.backup.CompanionHooks
+import com.aotv.app.data.live.LiveSource
+import com.aotv.app.data.live.LiveTvRepository
 import com.aotv.app.data.drive.DriveSyncService
 import com.aotv.app.data.local.PlatformPrefs
 import com.aotv.app.data.local.Profile
@@ -64,6 +67,7 @@ class BackupViewModel @Inject constructor(
     private val library: LibraryRepository,
     private val plugins: PluginStore,
     private val drive: DriveSyncService,
+    private val live: LiveTvRepository,
     @ApplicationContext private val appContext: Context,
 ) : ViewModel() {
 
@@ -482,9 +486,36 @@ class BackupViewModel @Inject constructor(
                 return@launch
             }
             // O upload que chega restaura neste aparelho (o PIN é a autorização).
-            val server = BackupWifiServer(json) { text ->
-                runBlocking { runCatching { restoreInternal(text) }.getOrElse { e -> e.message ?: "Não foi possível restaurar este backup." } }
-            }
+            // FIDALGO (lote v1.54.0) — portal companion: com os hooks ligados, a
+            // página do servidor ganha os formulários de fonte/serviço e o POST
+            // adiciona a fonte COM A MESMA VALIDAÇÃO do app (o Xtream confere a
+            // conta, o M3U testa a URL, o Stalker faz o handshake). O gancho roda
+            // na thread do servidor — runBlocking, como no onUpload.
+            val server = BackupWifiServer(
+                json,
+                onUpload = { text ->
+                    runBlocking { runCatching { restoreInternal(text) }.getOrElse { e -> e.message ?: "Não foi possível restaurar este backup." } }
+                },
+                companion = CompanionHooks(
+                    xtream = { name, srv, user, pass ->
+                        runBlocking { fonteSalva(live.addXtream(name, srv, user, pass)) }
+                    },
+                    m3u = { name, url, epg ->
+                        runBlocking { fonteSalva(live.addM3u(name, url, epg)) }
+                    },
+                    stalker = { name, portal, mac, serial, deviceId, deviceId2, signature ->
+                        runBlocking { fonteSalva(live.addStalker(name, portal, mac, serial, deviceId, deviceId2, signature)) }
+                    },
+                    serviceConfig = { tmdbKey, omdbKey ->
+                        // Contrato da página: o campo VAZIO não apaga a chave
+                        // existente — só grava quando o campo vem preenchido
+                        // (o setter de customTmdbApiKey com vazio removeria).
+                        if (tmdbKey.isNotBlank()) prefs.customTmdbApiKey = tmdbKey.trim()
+                        if (omdbKey.isNotBlank()) prefs.omdbApiKey = omdbKey.trim()
+                        true to "Chaves salvas"
+                    },
+                ),
+            )
             val url = withContext(Dispatchers.IO) { runCatching { server.start() }.getOrNull() }
             if (url == null) {
                 server.stop()
@@ -495,6 +526,20 @@ class BackupViewModel @Inject constructor(
             _uiState.update { it.copy(busy = null, serverRunning = true, serverUrl = url, serverPin = server.pin) }
         }
     }
+
+    /**
+     * FIDALGO (lote v1.54.0): resultado do gancho do companion — a mensagem é
+     * a MESMA que a tela de fontes mostraria: sucesso com o nº de canais da
+     * fonte (após o refresh), falha com o motivo real da validação.
+     */
+    private fun fonteSalva(r: Result<LiveSource>): Pair<Boolean, String> = r.fold(
+        onSuccess = { s ->
+            runCatching { runBlocking { live.refresh(true) } }
+            val n = live.state.value.channels.count { it.sourceId == s.id }
+            true to "$n canais de ${s.name}"
+        },
+        onFailure = { e -> false to (e.message ?: "Não foi possível adicionar a fonte.") },
+    )
 
     /** Fecha o servidor (ao sair da tela e no onCleared). */
     fun stopServer() {

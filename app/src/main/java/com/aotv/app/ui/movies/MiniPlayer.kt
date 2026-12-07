@@ -7,7 +7,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.OpenInFull
+import androidx.compose.material.icons.filled.OpenWith
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PhotoSizeSelectLarge
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -22,6 +24,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.aotv.app.ui.settings.MiniSize
 import com.aotv.app.ui.theme.*
 import kotlinx.coroutines.delay
 
@@ -84,18 +87,32 @@ object MiniPlayerState {
 }
 
 /**
- * Barra compacta do mini player, acima da pílula inferior: pôster pequeno,
- * título (+ episódio), play/pause, expandir (volta ao player cheio) e fechar
- * (para e libera o player). A posição avança por poll do player ativo
- * (ExoPlayer, libmpv ou Cast — o poll da tela cheia morre junto com a
- * composição dela ao minimizar).
+ * Barra compacta do mini player: pôster pequeno, título (+ episódio),
+ * play/pause, expandir (volta ao player cheio) e fechar (para e libera o
+ * player). A posição avança por poll do player ativo (ExoPlayer, libmpv ou
+ * Cast — o poll da tela cheia morre junto com a composição dela ao minimizar).
  *
  * [frosted] (Lote 4): com o toggle `pref_panel_blur` ligado, o fundo fica
  * translúcido (vidro fosco) em vez de opaco. Blur real não alcança aqui
  * (RenderEffect desfoca o próprio conteúdo, não o que está atrás).
+ *
+ * Lote 18 (v1.54.1, OwnTV item 35): [size] muda o tamanho (pôster/largura);
+ * [floating] = janela pequena num canto (a largura passa a ser fixa e o
+ * layout anda junto) com os botões de redimensionar ([onResize]) e girar de
+ * canto ([onMoveCorner]) na própria barra — os callbacks persistem nas prefs
+ * (quem chama liga no SettingsViewModel); sem callback, o botão não aparece.
+ * Encaixado (o de sempre) fica sem esses botões: já ocupa a largura toda.
  */
 @Composable
-fun MiniPlayerBar(onExpand: () -> Unit, modifier: Modifier = Modifier, frosted: Boolean = false) {
+fun MiniPlayerBar(
+    onExpand: () -> Unit,
+    modifier: Modifier = Modifier,
+    frosted: Boolean = false,
+    size: MiniSize = MiniSize.MEDIUM,
+    floating: Boolean = false,
+    onResize: (() -> Unit)? = null,
+    onMoveCorner: (() -> Unit)? = null,
+) {
     val session = MiniPlayerState.session ?: return
     var isPlaying by remember(session) { mutableStateOf(false) }
     var position by remember(session) { mutableLongStateOf(0L) }
@@ -111,9 +128,8 @@ fun MiniPlayerBar(onExpand: () -> Unit, modifier: Modifier = Modifier, frosted: 
     val frac = if (duration > 0) (position.toFloat() / duration).coerceIn(0f, 1f) else 0f
     Column(
         modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp)
-            .padding(bottom = 4.dp)
+            .then(if (floating) Modifier.width(size.widthDp.dp) else Modifier.fillMaxWidth())
+            .then(if (floating) Modifier else Modifier.padding(horizontal = 12.dp).padding(bottom = 4.dp))
             .clip(RoundedCornerShape(16.dp))
             .background(com.aotv.app.ui.common.frostedColor(frosted, BackgroundCard))
             .clickable(role = Role.Button, onClick = onExpand),
@@ -126,7 +142,7 @@ fun MiniPlayerBar(onExpand: () -> Unit, modifier: Modifier = Modifier, frosted: 
             if (session.posterUrl.isNotBlank()) {
                 coil.compose.AsyncImage(
                     model = session.posterUrl, contentDescription = null,
-                    modifier = Modifier.size(40.dp).clip(RoundedCornerShape(8.dp)),
+                    modifier = Modifier.size(size.posterDp.dp).clip(RoundedCornerShape(8.dp)),
                     contentScale = ContentScale.Crop,
                 )
             }
@@ -146,6 +162,22 @@ fun MiniPlayerBar(onExpand: () -> Unit, modifier: Modifier = Modifier, frosted: 
                 modifier = Modifier.size(28.dp).clip(RoundedCornerShape(999.dp))
                     .clickable(role = Role.Button) { session.togglePlay() }.padding(2.dp),
             )
+            // Lote 18 (item 35): redimensionar/girar de canto SÓ no flutuante
+            // (no encaixado não há o que mudar — largura é a tela toda).
+            if (floating && onResize != null) {
+                Icon(
+                    Icons.Default.PhotoSizeSelectLarge, "Mudar tamanho", tint = TextSecondary,
+                    modifier = Modifier.size(24.dp).clip(RoundedCornerShape(999.dp))
+                        .clickable(role = Role.Button, onClick = onResize).padding(2.dp),
+                )
+            }
+            if (floating && onMoveCorner != null) {
+                Icon(
+                    Icons.Default.OpenWith, "Mudar de canto", tint = TextSecondary,
+                    modifier = Modifier.size(24.dp).clip(RoundedCornerShape(999.dp))
+                        .clickable(role = Role.Button, onClick = onMoveCorner).padding(2.dp),
+                )
+            }
             Icon(
                 Icons.Default.OpenInFull, "Voltar ao player", tint = TextPrimary,
                 modifier = Modifier.size(24.dp).clip(RoundedCornerShape(999.dp))
@@ -162,3 +194,4 @@ fun MiniPlayerBar(onExpand: () -> Unit, modifier: Modifier = Modifier, frosted: 
         }
     }
 }
+

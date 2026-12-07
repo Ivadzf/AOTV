@@ -3,6 +3,7 @@ package com.aotv.app.ui.tv
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -35,6 +36,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
@@ -65,8 +67,10 @@ fun TvHomeScreen(
     viewModel: MoviesHomeViewModel = hiltViewModel(),
     navigationOpen: Boolean = false,
     onFolderClick: (String, String) -> Unit = { _, _ -> },
+    /** OwnTV item 32 (lote v1.54.0): fileiras de canal/esporte abrem o player ao vivo. */
+    onPlayLive: (String) -> Unit = {},
 ) {
-    TvText { TvHomeScreenBody(onItemClick, viewModel, navigationOpen, onFolderClick) }
+    TvText { TvHomeScreenBody(onItemClick, viewModel, navigationOpen, onFolderClick, onPlayLive) }
 }
 
 @Composable
@@ -75,6 +79,7 @@ private fun TvHomeScreenBody(
     viewModel: MoviesHomeViewModel = hiltViewModel(),
     navigationOpen: Boolean = false,
     onFolderClick: (String, String) -> Unit,
+    onPlayLive: (String) -> Unit,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val collections by viewModel.collectionsFlow.collectAsStateWithLifecycle()
@@ -85,6 +90,20 @@ private fun TvHomeScreenBody(
             TvCatalogGrid(state, viewModel, grid.title, onItemClick)
         }
         return
+    }
+
+    // Gravação de jogo (OwnTV item 32, lote v1.54.0): o botão "Gravar" do card
+    // da fileira de esportes abre o MESMO diálogo da Início do celular. O
+    // estado vive aqui porque a fileira é filha dos rails.
+    var recordGame by remember { mutableStateOf<com.aotv.app.data.sports.SportsGame?>(null) }
+    recordGame?.let { game ->
+        com.aotv.app.ui.movies.RecordProgramDialog(
+            channelId = game.channelId, channelName = game.channelName, channelUrl = game.channelUrl,
+            channelHeaders = game.channelHeaders, programTitle = game.title,
+            startMs = game.startMs, stopMs = game.stopMs,
+            onDismiss = { recordGame = null },
+            onScheduled = { recordGame = null },
+        )
     }
 
     val scope = rememberCoroutineScope()
@@ -205,7 +224,8 @@ private fun TvHomeScreenBody(
                 ) {
                     homeRails(state, viewModel, onItemClick, onFocus = { focusedItem = it }, onTrailer = ::playCard,
                         collections = collections, onFolderClick = onFolderClick,
-                        onTitleOptions = { titleOptions = it })
+                        onTitleOptions = { titleOptions = it }, onPlayLive = onPlayLive,
+                        onRecordGame = { game -> recordGame = game })
                 }
             }
         }
@@ -411,6 +431,10 @@ private fun androidx.compose.foundation.lazy.LazyListScope.homeRails(
     onFolderClick: (String, String) -> Unit,
     /** Segurar OK no card do Continuar abre o painel de opções (Lote 14, v1.24.0). */
     onTitleOptions: (MovieItem) -> Unit = {},
+    /** OwnTV item 32 (lote v1.54.0): fileiras de canal/esporte abrem o player ao vivo. */
+    onPlayLive: (String) -> Unit = {},
+    /** Botão "Gravar" do card de esporte abre o diálogo (estado no corpo da tela). */
+    onRecordGame: (com.aotv.app.data.sports.SportsGame) -> Unit = {},
 ) {
     state.layout.forEach { row ->
         when (row.system) {
@@ -473,6 +497,23 @@ private fun androidx.compose.foundation.lazy.LazyListScope.homeRails(
                         onNearEnd = { viewModel.loadMoreSectionItems(sec.id) }, seeAll = { viewModel.openCatalog(sec.query) })
                 }
                 if (state.isLoadingSections) item(key = "more") { TvSpinner() }
+            }
+            // OwnTV item 32 (lote v1.54.0): fileiras de CANAL (favoritos e
+            // recentes — as MESMAS listas da aba Ao vivo) e de ESPORTES AO VIVO
+            // (os jogos da fileira "Próximos") também na Início do webOS.
+            SystemRow.FAVORITE_CHANNELS -> if (state.favoriteChannels.isNotEmpty()) item(key = row.key) {
+                ChannelRail(row.displayTitle, state.favoriteChannels, onPlayLive)
+            }
+            SystemRow.RECENT_CHANNELS -> if (state.recentChannels.isNotEmpty()) item(key = row.key) {
+                ChannelRail(row.displayTitle, state.recentChannels, onPlayLive)
+            }
+            SystemRow.LIVE_SPORTS -> {
+                // Modo "só agora": só os jogos que estão passando NESTE instante.
+                val agora = System.currentTimeMillis()
+                val jogos = if (state.homeLiveRowMode == 1) state.upcomingGames.filter { it.isNow(agora) } else state.upcomingGames
+                if (jogos.isNotEmpty()) item(key = row.key) {
+                    SportsRail(row.displayTitle, jogos, state.sportsHideScores, state.sportsScoreDelaySec, onPlayLive, onRecordGame)
+                }
             }
             // On Demand do Xtream (acréscimo v1.26.0): as fileiras VOD não
             // aparecem na TV — mesmo padrão das fileiras de TV dos addons.
@@ -641,6 +682,81 @@ private fun TvCatalogGrid(
                 TvPoster(it, { onItemClick(it) }, width = Dp.Unspecified)
             }
             if (state.gridLoadingMore) item(span = { GridItemSpan(maxLineSpan) }) { TvSpinner() }
+        }
+    }
+}
+
+/**
+ * Fileira de CANAIS na Início do webOS (OwnTV item 32, lote v1.54.0): os
+ * favoritos ou os recentes da aba Ao vivo, com o mesmo cartão simples
+ * (logo + número + nome). O toque abre o player ao vivo.
+ */
+@Composable
+private fun ChannelRail(
+    title: String,
+    channels: List<com.aotv.app.data.live.LiveChannel>,
+    onPlayLive: (String) -> Unit,
+) {
+    val row = rememberLazyListState()
+    TvRail(title, state = row, preserveColumnOnVertical = true) {
+        items(channels.size) { index ->
+            val ch = channels[index]
+            Column(
+                Modifier
+                    .width(9.r)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color.White.copy(alpha = 0.05f))
+                    .clickable { onPlayLive(ch.id) }
+                    .padding(0.6.r),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(0.35.r),
+            ) {
+                Box(
+                    Modifier.fillMaxWidth().height(5.r),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (ch.logo.isNotBlank()) {
+                        AsyncImage(ch.logo, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                    } else {
+                        Text(ch.name, color = TextPrimary, fontSize = 0.9.rs, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                val numero = if (ch.number > 0) "${ch.number} · " else ""
+                Text(numero + ch.name, color = TextSecondary, fontSize = 0.75.rs, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+}
+
+/**
+ * Fileira de ESPORTES AO VIVO na Início do webOS (OwnTV item 32, lote v1.54.0):
+ * os MESMOS jogos da fileira "Próximos" com o MESMO card (UpcomingGameCard) —
+ * nenhuma fonte nova. O toque em "Assistir" abre o ao vivo, "Gravar" abre o
+ * diálogo da gravação.
+ */
+@Composable
+private fun SportsRail(
+    title: String,
+    games: List<com.aotv.app.data.sports.SportsGame>,
+    hideScores: Boolean,
+    scoreDelaySec: Int,
+    onPlayLive: (String) -> Unit,
+    onRecordGame: (com.aotv.app.data.sports.SportsGame) -> Unit,
+) {
+    val now = System.currentTimeMillis()
+    val row = rememberLazyListState()
+    TvRail(title, state = row, preserveColumnOnVertical = true) {
+        items(games.size) { index ->
+            TvScaled {
+                com.aotv.app.ui.movies.UpcomingGameCard(
+                    game = games[index],
+                    now = now,
+                    hideScores = hideScores,
+                    scoreDelaySec = scoreDelaySec,
+                    onPlayGame = { game -> onPlayLive(game.channelId) },
+                    onRecordGame = onRecordGame,
+                )
+            }
         }
     }
 }

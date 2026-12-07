@@ -19,7 +19,9 @@ import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.RestartAlt
+import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -253,6 +255,33 @@ fun HomeCustomizeScreen(
                     }
                 }
 
+                // OwnTV item 32 (lote v1.54.0): estilo da fileira Em alta e
+                // modo da fileira de esportes ao vivo.
+                item { com.aotv.app.ui.common.SettingsSection("Tendências e esportes") }
+                item {
+                    CardBox {
+                        Text("Fileira Em alta", color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            "Como os Tops do Momento aparecem. Em \"Só no destaque\" as fileiras saem da Início e os títulos viram o destaque — se o destaque estiver apontado p/ outra fileira, os títulos de tendência não aparecem em lugar nenhum.",
+                            color = TextSecondary, fontSize = 13.sp, lineHeight = 18.sp, modifier = Modifier.padding(top = 2.dp, bottom = 10.dp),
+                        )
+                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            com.aotv.app.ui.common.FilterChipPill("Pôsteres", st.homeTrendingStyle == 0, { viewModel.setTrendingStyle(0) })
+                            com.aotv.app.ui.common.FilterChipPill("Só no destaque", st.homeTrendingStyle == 1, { viewModel.setTrendingStyle(1) })
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        Text("Fileira de esportes ao vivo", color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            "Quais jogos entram na fileira (os MESMOS da fileira \"Próximos\").",
+                            color = TextSecondary, fontSize = 13.sp, lineHeight = 18.sp, modifier = Modifier.padding(top = 2.dp, bottom = 10.dp),
+                        )
+                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            com.aotv.app.ui.common.FilterChipPill("Cartões (agora + próximos)", st.homeLiveRowMode == 0, { viewModel.setLiveRowMode(0) })
+                            com.aotv.app.ui.common.FilterChipPill("Só o que está rolando", st.homeLiveRowMode == 1, { viewModel.setLiveRowMode(1) })
+                        }
+                    }
+                }
+
                 item { com.aotv.app.ui.common.SettingsSection("Canais de TV dos addons") }
                 item {
                     CardBox {
@@ -365,6 +394,7 @@ fun HomeCustomizeScreen(
                         onUp = { viewModel.move(row.pref.key, -1) },
                         onDown = { viewModel.move(row.pref.key, 1) },
                         onRename = { renaming = row },
+                        onPin = { viewModel.setPinned(row.pref.key, !row.pref.pinned) },
                     )
                 }
                 if (st.rows.isEmpty()) item {
@@ -438,6 +468,7 @@ private fun HomeRowCard(
     onUp: () -> Unit,
     onDown: () -> Unit,
     onRename: () -> Unit,
+    onPin: () -> Unit = {},
 ) {
     val p = row.pref
     val alpha by animateFloatAsState(if (p.enabled && row.blocked == null) 1f else 0.5f, tween(180), label = "rowAlpha")
@@ -479,6 +510,19 @@ private fun HomeRowCard(
                 when {
                     row.blocked != null -> Text(row.blocked, color = DangerText, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     isGenres -> Text("Sempre por último", color = TextTertiary, fontSize = 12.sp, maxLines = 1)
+                }
+            }
+            // Gêneros não fixa (item 27): carrega sem fim — com ela no topo as
+            // fileiras de baixo nunca apareceriam (o ▲▼ já a trata igual).
+            if (!isGenres) {
+                IconButton(onClick = onPin, modifier = Modifier.size(48.dp)) {
+                    // Fixar no TOPO da Início (item 27) — antes só coleção fixava.
+                    Icon(
+                        if (p.pinned) Icons.Default.PushPin else Icons.Outlined.PushPin,
+                        if (p.pinned) "Soltar ${p.displayTitle} do topo" else "Fixar ${p.displayTitle} no topo",
+                        tint = if (p.pinned) Accent else TextSecondary,
+                        modifier = Modifier.size(19.dp),
+                    )
                 }
             }
             IconButton(onClick = onRename, modifier = Modifier.size(48.dp)) {

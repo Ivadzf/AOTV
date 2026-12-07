@@ -65,6 +65,11 @@ object AotvBackup {
         // WireGuard/OpenVPN): segredo, como os tokens. A Frente 3 (VPN) é
         // dona de quem escreve a chave; o backup/sync só a carrega.
         "vpn_profiles_v1",
+        // OwnTV item 21 (lote v1.54.0) — hashes dos PINs por perfil (PIN das
+        // Configurações e PIN das categorias): segredo, como o hash do PIN
+        // dos pais (global). O backup sem segredos sai sem eles — restaurar
+        // pede configurar os PINs de novo, como as sessões.
+        "settings_pin_hash_v1", "category_pin_hash_v1",
     )
 
     /** Chaves do aparelho que são segredo: só entram com o toggle ligado. */
@@ -88,6 +93,9 @@ object AotvBackup {
         // API do indexador Newznab (do usuário): segredo, só com o toggle de
         // segredos ligado (mesmo precedente do OMDb/MDBList).
         "usenet_user", "usenet_pass", "newznab_apikey",
+        // U2 (JOTV 1.0.31 item 6, lote v1.54.0): credenciais do PROVEDOR DE
+        // RESERVA — mesmas regras do principal (viajam só com segredos ligados).
+        "usenet_user_backup", "usenet_pass_backup",
         // Lote 10 (v1.20.0) — Client ID OAuth do Google Drive (configurável,
         // vazio por padrão): mesmo precedente do client ID do Trakt.
         "drive_client_id",
@@ -98,6 +106,15 @@ object AotvBackup {
         "theme_palette_v1", "custom_theme_v1", "pref_panel_blur",
         // Lote 19 (item 5): escala global da interface (do aparelho, como o blur).
         "ui_scale",
+        // Lote 18 (v1.54.1) — Aparência (OwnTV itens 30/31/33/34/35): fonte,
+        // pílula de navegação do celular, anel de foco, vidro/brilho e mini
+        // player. Tudo do aparelho (a tela é do aparelho), nada é segredo —
+        // viajam como o ui_scale/blur, para o outro aparelho vestir igual.
+        "ui_font_v1", "ui_font_percent",
+        "nav_style_v1", "nav_size_v1", "nav_length_v1", "nav_menu_mode_v1",
+        "focus_ring_hex_v1", "focus_ring_dp_v1",
+        "glass_opacity_v1", "ambient_glow_v1",
+        "mini_style_v1", "mini_size_v1", "mini_corner_v1", "pip_size_v1",
         "plugin_timeout_sec", "plugin_concurrency", "plugin_auto_update", "plugin_global_enabled",
         "aotv_catalog_on", "platform_mode",
         "intro_marks_v1", "home_auto_on_v1", "nuvio_profile_links_v1",
@@ -141,6 +158,10 @@ object AotvBackup {
         "mobile_data_torrent_today_bytes", "mobile_data_torrent_month_bytes",
         "app_whatsnew_version", "app_whatsnew_changelog",
         "app_whatsnew_seen_version",
+        // CinemaOS 18 (Lote 19, v1.54.1) — o servidor de sinalização "pela
+        // internet" fica FORA do backup, como o endereço do TURN: é endereço
+        // de infraestrutura do aparelho, não preferência de tela; restaurar
+        // num aparelho novo não deveria apontar para o servidor de outro.
     )
 
     /** Contagens p/ o resumo antes de restaurar ("3 addons · 12 na lista…"). */

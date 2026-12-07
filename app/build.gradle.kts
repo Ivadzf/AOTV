@@ -19,8 +19,8 @@ android {
         // v1.1: Chaquopy >= 16 exige minSdk 24 (perde o Android 6.0).
         minSdk         = 24
         targetSdk      = 35
-        versionCode    = 99
-        versionName    = "1.53.0"
+        versionCode    = 100
+        versionName    = "1.54.0"
         // v1.22.1: arm64-v8a + armeabi-v7a (APK universal). O arm64-only
         // economizava ~20 MB, mas TVs Philco/Skyworth rodam Android 32 bits
         // (SoC ARMv8-A em modo 32 bits) e o instalador recusava o APK com
@@ -252,7 +252,13 @@ dependencies {
     // Libmpv (Lote mpv 1, v1.36.0): AAR pré-compilado com libmpv.so +
     // libplayer.so p/ arm64-v8a E armeabi-v7a (APK universal, TV 32 bits).
     // SEM NDK no CI, SEM compilar código nativo. Maven Central, MIT.
-    implementation("io.github.abdallahmehiz:mpv-android-lib:0.1.12")
+    // v1.54.0 (Fix A1): volta p/ a 0.1.11 — a 0.1.12 morre de forma nativa dentro
+    // do mpv.create() no aparelho do teste (6× no mesmo passo, "init: opções" →
+    // morte sem "init: mpv.create() ok"), e a linha 0.2.x NÃO é opção: o .module
+    // declara variantes Android, mas nenhum .aar é publicado no Maven Central, e ela exige stdlib
+    // Kotlin 2.3 (o app usa 2.1.20). API da classe MPV é idêntica entre 0.1.11
+    // e 0.1.12 (javap diff vazio) — troca de 1 linha, sem mudança de código.
+    implementation("io.github.abdallahmehiz:mpv-android-lib:0.1.11")
 
     // VPN (Lote VPN, v1.40.0) — conexão de verdade (só gerenciamento até
     // a v1.39.0). Coordenadas conferidas no Maven Central em 2026-11-20

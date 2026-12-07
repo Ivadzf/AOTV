@@ -12,6 +12,48 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
+ * Regra de série (OwnTV item 14, lote v1.54.0): canal + título da série que
+ * grava sozinha os episódios futuros da série no guia. O casamento e a
+ * aplicação ficam no [RecordingRules]; aqui é só o registro persistente
+ * (mesma SharedPreferences das gravações — "aotv_recordings", NÃO vai p/
+ * o backup, igual a elas).
+ *
+ * `profileId` e `sourceId` ficam registrados como INFORMAÇÃO de quem criou
+ * a regra (o mesmo padrão da tabela da evidência), mas NÃO filtram nada: a
+ * regra é do aparelho, e o casamento é por canal + título — o guia em disco
+ * não conhece perfil nem fonte (limite documentado no [RecordingRules]).
+ */
+data class RecordingRule(
+    val id: String,
+    val profileId: String = "",
+    val sourceId: String = "",
+    val channelId: String,
+    val channelName: String = "",
+    /** Título da série, como o usuário digitou/escolheu — vai no `seriesTitle` da gravação (pasta da série). */
+    val title: String,
+    /** Chave de casamento ([RecordingRules.titleKeyFor]) — guardada pronta p/ não recalcular na leitura. */
+    val titleKey: String,
+    val enabled: Boolean = true,
+    val createdAt: Long = 0L,
+)
+
+/**
+ * Lembrete MANUAL de programa (OwnTV item 15, lote v1.54.0): o "Lembrar" do
+ * guia cria um destes — a antecedência (prefs) e o modo (avisar/mudar) são
+ * lidos NA HORA do disparo, para mudar de ideia sem recriar o lembrete.
+ * Guardado junto das gravações (mesma SharedPreferences, NÃO vai p/ o backup).
+ */
+data class ManualReminder(
+    val id: String,
+    val channelId: String,
+    val channelName: String = "",
+    val programTitle: String,
+    val startMs: Long,
+    val stopMs: Long = 0L,
+    val createdAt: Long = 0L,
+)
+
+/**
  * Gravações agendadas (Lote 8, v1.18.0; disparo com o app fechado no Lote 13, v1.23.0).
  *
  * Guarda em SharedPreferences próprio ("aotv_recordings") a lista de
@@ -149,6 +191,120 @@ class RecordingStore @Inject constructor(
         if (set.add(key)) prefs.edit().putStringSet(KEY_NOTIFIED, set).apply()
     }
 
+    // ---------- Regras de série (OwnTV item 14, lote v1.54.0) ----------
+
+    private val _rules = MutableStateFlow(readRules())
+    /** Regras de série, que avisam quem observa (tela de Downloads). */
+    val rulesFlow: StateFlow<List<RecordingRule>> = _rules.asStateFlow()
+
+    /** Regras de série (leitura direta). */
+    fun rules(): List<RecordingRule> = _rules.value
+
+    /** Adiciona (ou substitui) uma regra de série. */
+    fun addRule(rule: RecordingRule) {
+        val next = _rules.value.filterNot { it.id == rule.id } + rule
+        saveRules(next)
+    }
+
+    /** Apaga a regra de série. */
+    fun removeRule(id: String) {
+        saveRules(_rules.value.filterNot { it.id == id })
+    }
+
+    /** Liga/desliga a regra (desligada não agenda nada, mas continua na lista). */
+    fun setRuleEnabled(id: String, enabled: Boolean) {
+        val idx = _rules.value.indexOfFirst { it.id == id }
+        if (idx < 0) return
+        val next = _rules.value.toMutableList()
+        next[idx] = next[idx].copy(enabled = enabled)
+        saveRules(next)
+    }
+
+    private fun saveRules(list: List<RecordingRule>) {
+        val arr = JSONArray()
+        list.forEach { r ->
+            arr.put(
+                JSONObject()
+                    .put("id", r.id).put("profileId", r.profileId).put("sourceId", r.sourceId)
+                    .put("channelId", r.channelId).put("channelName", r.channelName)
+                    .put("title", r.title).put("titleKey", r.titleKey)
+                    .put("enabled", r.enabled).put("createdAt", r.createdAt),
+            )
+        }
+        prefs.edit().putString(KEY_RULES, arr.toString()).apply()
+        _rules.value = list
+    }
+
+    private fun readRules(): List<RecordingRule> = runCatching {
+        val arr = JSONArray(prefs.getString(KEY_RULES, null) ?: "[]")
+        (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            val title = o.optString("title")
+            if (o.optString("id").isBlank() || title.isBlank()) return@mapNotNull null
+            RecordingRule(
+                id = o.optString("id"), profileId = o.optString("profileId"),
+                sourceId = o.optString("sourceId"), channelId = o.optString("channelId"),
+                channelName = o.optString("channelName"), title = title,
+                // titleKey faltando (ou vazio) recalcula — regra antiga sem a chave não vira lixo.
+                titleKey = o.optString("titleKey").ifBlank { RecordingRules.titleKeyFor(title) },
+                enabled = o.optBoolean("enabled", true),
+                createdAt = o.optLong("createdAt"),
+            )
+        }.filter { it.channelId.isNotBlank() && it.titleKey.isNotBlank() }
+    }.getOrDefault(emptyList())
+
+    // ---------- Lembretes manuais de programa (OwnTV item 15, lote v1.54.0) ----------
+
+    private val _manualReminders = MutableStateFlow(readManualReminders())
+    /** Lembretes manuais, que avisam quem observa (guia: botão Lembrar/Esquecer). */
+    val manualRemindersFlow: StateFlow<List<ManualReminder>> = _manualReminders.asStateFlow()
+
+    /** Lembretes manuais (leitura direta). */
+    fun manualReminders(): List<ManualReminder> = _manualReminders.value
+
+    /** Adiciona um lembrete manual (a chamada já filtrou programas passados). */
+    fun addManualReminder(reminder: ManualReminder) {
+        val next = _manualReminders.value.filterNot { it.id == reminder.id } + reminder
+        saveManualReminders(next)
+    }
+
+    /** Remove o lembrete manual ("Esquecer") — o trabalho agendado no WorkManager é cancelado por quem chama ([WorkScheduler.cancelReminder]). */
+    fun removeManualReminder(id: String) {
+        saveManualReminders(_manualReminders.value.filterNot { it.id == id })
+    }
+
+    /** O "Lembrar" deste programa (canal + início) já existe? */
+    fun manualReminderKey(channelId: String, startMs: Long): ManualReminder? =
+        _manualReminders.value.firstOrNull { it.channelId == channelId && it.startMs == startMs }
+
+    private fun saveManualReminders(list: List<ManualReminder>) {
+        val arr = JSONArray()
+        list.forEach { r ->
+            arr.put(
+                JSONObject()
+                    .put("id", r.id).put("channelId", r.channelId).put("channelName", r.channelName)
+                    .put("programTitle", r.programTitle)
+                    .put("startMs", r.startMs).put("stopMs", r.stopMs).put("createdAt", r.createdAt),
+            )
+        }
+        prefs.edit().putString(KEY_MANUAL_REMINDERS, arr.toString()).apply()
+        _manualReminders.value = list
+    }
+
+    private fun readManualReminders(): List<ManualReminder> = runCatching {
+        val arr = JSONArray(prefs.getString(KEY_MANUAL_REMINDERS, null) ?: "[]")
+        (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            if (o.optString("id").isBlank()) return@mapNotNull null
+            ManualReminder(
+                id = o.optString("id"), channelId = o.optString("channelId"),
+                channelName = o.optString("channelName"), programTitle = o.optString("programTitle"),
+                startMs = o.optLong("startMs"), stopMs = o.optLong("stopMs"),
+                createdAt = o.optLong("createdAt"),
+            )
+        }.filter { it.channelId.isNotBlank() }
+    }.getOrDefault(emptyList())
+
     /**
      * Nome do arquivo da gravação: "aotv-rec-<canal>-<aaaammdd-hhmm>.ts".
      * Frente 3 (item 3.3, v1.52.0): HLS em fMP4 salva como .mp4 — a extensão
@@ -220,5 +376,7 @@ class RecordingStore @Inject constructor(
     companion object {
         private const val KEY_RECORDINGS = "recordings_v1"
         private const val KEY_NOTIFIED = "notified_v1"
+        private const val KEY_RULES = "recording_rules_v1"
+        private const val KEY_MANUAL_REMINDERS = "manual_reminders_v1"
     }
 }

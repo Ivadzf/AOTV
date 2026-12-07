@@ -33,6 +33,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -41,9 +42,13 @@ import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import com.aotv.app.data.live.GuideSort
 import com.aotv.app.data.live.LiveChannel
 import com.aotv.app.data.live.LiveProgram
+import com.aotv.app.data.live.guideSortFrom
+import com.aotv.app.data.live.sortGuide
 import com.aotv.app.ui.movies.RecordProgramDialog
+import android.widget.Toast
 import com.aotv.app.ui.theme.*
 import kotlinx.coroutines.launch
 
@@ -107,10 +112,6 @@ fun LiveGuideScreen(
     val scroll = rememberScrollState()
     // Lote 12 (v1.22.0): abrir do player rola até o canal que estava em tela cheia.
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
-    LaunchedEffect(focusChannelId, v.rows) {
-        val idx = v.rows.indexOfFirst { it.channel.id == focusChannelId }
-        if (idx >= 0) listState.scrollToItem(idx)
-    }
     val density = LocalDensity.current
     val hourPx = with(density) { HOUR_WIDTH_DP.toPx() }
     val nowXdp = ((now - windowStart).toFloat() / HOUR_MS * HOUR_WIDTH_DP.value).dp
@@ -129,6 +130,20 @@ fun LiveGuideScreen(
     if (guideQrOpen) com.aotv.app.ui.movies.SearchQrDialog(query = guideQuery, onDismiss = { guideQrOpen = false })
     var selectedCategory by rememberSaveable { mutableStateOf<String?>(null) }
     var listMode by rememberSaveable { mutableStateOf(false) }
+    // FIDAL 6 (lote v1.54.0): ordenação do guia (padrão/alfabética/catch-up/
+    // favoritos/provedor), só nesta tela como o Cartões/Lista.
+    var guideSort by rememberSaveable { mutableIntStateOf(0) }
+    // FIDAL 8 (lote v1.54.0): lembrar a última categoria e o último canal
+    // (por perfil). A categoria volta se ainda existir; o canal restaura o
+    // foco/scroll quando o guia abre sem canal vindo do player.
+    val guideCtx = LocalContext.current
+    val guidePrefs = remember(guideCtx) { com.aotv.app.data.local.PlatformPrefs(guideCtx) }
+    LaunchedEffect(v.groups) {
+        val saved = guidePrefs.browseLastGuideCat
+        if (guidePrefs.browsingLastCategory && selectedCategory == null && saved.isNotBlank() &&
+            v.groups.any { it.first == saved }
+        ) selectedCategory = saved
+    }
     // Contador p/ rolar a grade ao topo quando a categoria muda (o efeito
     // só rola depois da 1ª mudança — na abertura, o scroll p/ focusChannelId
     // acima continua valendo).
@@ -138,9 +153,9 @@ fun LiveGuideScreen(
     // linhas seguem o filtro/busca da aba Ao vivo ([View.rows]) — com um
     // filtro da aba ativo, a vista pode ter menos canais que o total.
     val categories: List<Pair<String, Int>> = v.groups
-    val guideRows: List<LiveRow> = remember(v.rows, v.epg, selectedCategory, guideQuery, v.cleanGroupNames) {
+    val guideRows: List<LiveRow> = remember(v.rows, v.epg, selectedCategory, guideQuery, v.cleanGroupNames, guideSort) {
         val needle = guideQuery.trim().lowercase()
-        v.rows.filter { row ->
+        val filtradas = v.rows.filter { row ->
             val inCategory = selectedCategory == null ||
                 LiveTvViewModel.groupNames(row.channel, v.cleanGroupNames).contains(selectedCategory)
             if (!inCategory) return@filter false
@@ -149,6 +164,14 @@ fun LiveGuideScreen(
             if (LiveTvViewModel.groupLabel(row.channel).lowercase().contains(needle)) return@filter true
             (v.epg[row.channel.id].orEmpty()).any { program -> program.title.lowercase().contains(needle) }
         }
+        // FIDAL 6 (lote v1.54.0): ordenação do guia (a fonte manda no padrão).
+        sortGuide(
+            filtradas, guideSortFrom(guideSort),
+            nameOf = { it.channel.name },
+            catchupOf = { it.channel.catchupDays > 0 },
+            favoriteOf = { it.favorite },
+            providerOf = { it.channel.sourceId },
+        )
     }
     // Seções da vista em Lista, na ordem das categorias (canal em 2 grupos
     // aparece nas 2, igual a [View.groupedRows]).
@@ -163,7 +186,28 @@ fun LiveGuideScreen(
     /** Troca a categoria do guia (null = Todas) e rola a grade ao topo. */
     fun selectGuideCategory(category: String?) {
         selectedCategory = category
+        if (guidePrefs.browsingLastCategory) guidePrefs.browseLastGuideCat = category.orEmpty()
         categorySeq++
+    }
+
+    /** FIDAL 8: abre o canal e lembra qual foi (restaura o foco ao reabrir o guia). */
+    fun abrirCanal(id: String) {
+        guidePrefs.browseLastGuideChan = id
+        onPlay(id)
+    }
+    // FIDAL 8 (lote v1.54.0): sem canal vindo do player, restaura o último
+    // canal aberto (memória de navegação), se o toggle liga — rola a lista
+    // até ele. As chaves incluem [guideRows] (o índice é calculado na lista
+    // JÁ filtrada pela categoria restaurada — correção do review do lote 6)
+    // e só restaura enquanto nenhum toque manual de categoria aconteceu
+    // ([categorySeq] == 0), para não brigar com o scroll ao topo do toque.
+    LaunchedEffect(focusChannelId, guideRows, categorySeq) {
+        if (categorySeq > 0) return@LaunchedEffect
+        val alvo = focusChannelId
+            ?: guidePrefs.browseLastGuideChan.takeIf { guidePrefs.browsingLastCategory && it.isNotBlank() }
+        if (alvo == null) return@LaunchedEffect
+        val idx = guideRows.indexOfFirst { it.channel.id == alvo }
+        if (idx >= 0) listState.scrollToItem(idx)
     }
     // Rola a grade ao topo quando a categoria muda (só depois da 1ª mudança
     // — na abertura, o scroll p/ focusChannelId acima continua valendo).
@@ -251,6 +295,18 @@ fun LiveGuideScreen(
         ) {
             com.aotv.app.ui.common.FilterChipPill(label = "Cartões", selected = !listMode, onClick = { listMode = false }, icon = Icons.Default.GridView)
             com.aotv.app.ui.common.FilterChipPill(label = "Lista", selected = listMode, onClick = { listMode = true }, icon = Icons.Default.List)
+            // FIDAL 6 (lote v1.54.0): ordenação do guia.
+            com.aotv.app.ui.common.FilterChipPill(
+                label = "Ordem: " + when (guideSortFrom(guideSort)) {
+                    com.aotv.app.data.live.GuideSort.SOURCE -> "Fonte"
+                    com.aotv.app.data.live.GuideSort.ALPHA -> "A-Z"
+                    com.aotv.app.data.live.GuideSort.CATCHUP -> "Catch-up"
+                    com.aotv.app.data.live.GuideSort.FAVORITES -> "Favoritos"
+                    com.aotv.app.data.live.GuideSort.PROVIDER -> "Provedor"
+                },
+                selected = false,
+                onClick = { guideSort = (guideSort + 1) % 5 },
+            )
             if (!isTv) {
                 Text("A lista mostra o que está passando agora", color = TextTertiary, fontSize = 12.sp)
             }
@@ -336,7 +392,7 @@ fun LiveGuideScreen(
                         modifier = Modifier.padding(com.aotv.app.ui.common.pagePadding()),
                     )
                 } else if (listMode) {
-                    GuideListContent(sections = guideSections, now = now, onPlay = onPlay)
+                    GuideListContent(sections = guideSections, now = now, onPlay = { id -> abrirCanal(id) })
                 } else {
         LazyColumn(
             state = listState,
@@ -365,7 +421,7 @@ fun LiveGuideScreen(
                     Row(
                         Modifier.width(CHANNEL_WIDTH_DP).fillMaxHeight()
                             .clip(RoundedCornerShape(10.dp)).background(BackgroundCard2)
-                            .clickable { onPlay(channel.id) }
+                            .clickable { abrirCanal(channel.id) }
                             .padding(horizontal = 8.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -394,10 +450,11 @@ fun LiveGuideScreen(
                                     hasCatchup = hasCatchup,
                                     onClick = {
                                         when {
-                                            isCurrent -> onPlay(channel.id)
+                                            isCurrent -> abrirCanal(channel.id)
                                             hasCatchup -> {
                                                 val route = livePlayerCatchupRoute(channel.id, p.start / 1000, p.stop / 1000)
-                                                if (onPlayCatchup != null) onPlayCatchup(route) else onPlay(channel.id)
+                                                guidePrefs.browseLastGuideChan = channel.id
+                                                if (onPlayCatchup != null) onPlayCatchup(route) else abrirCanal(channel.id)
                                             }
                                             else -> detail = channel to p
                                         }
@@ -442,10 +499,46 @@ fun LiveGuideScreen(
                 // título do programa (mesma busca do detalhe, via rota).
                 Column(horizontalAlignment = Alignment.End) {
                     when {
-                        isCurrent -> TextButton(onClick = { onPlay(channel.id); detail = null }) { Text("Assistir ao vivo", color = Accent, fontWeight = FontWeight.ExtraBold) }
+                        isCurrent -> TextButton(onClick = { abrirCanal(channel.id); detail = null }) { Text("Assistir ao vivo", color = Accent, fontWeight = FontWeight.ExtraBold) }
                         // Lote 8 (v1.18.0): gravar programa futuro ou atual (passado não grava).
                         program.stop > now -> TextButton(onClick = { record = channel to program; detail = null }) { Text("Gravar", color = Accent, fontWeight = FontWeight.ExtraBold) }
                         else -> TextButton(onClick = { detail = null }) { Text("Fechar", color = TextSecondary) }
+                    }
+                    // OwnTV item 15 (lote v1.54.0): "Lembrar" p/ programa futuro
+                    // — o lembrete manual usa a antecedência e o modo das prefs
+                    // ("Momento do lembrete"/avisar-mudar, em Configurações →
+                    // Conteúdo). Ao avisar, o lembrete sai da lista (Esquecer
+                    // depois não faz nada).
+                    if (program.start > now) {
+                        val remStore = remember { com.aotv.app.data.recordings.RecordingStore(guideCtx) }
+                        val existente = remStore.manualReminderKey(channel.id, program.start)
+                        TextButton(onClick = {
+                            if (existente == null) {
+                                remStore.addManualReminder(
+                                    com.aotv.app.data.recordings.ManualReminder(
+                                        id = java.util.UUID.randomUUID().toString(),
+                                        channelId = channel.id,
+                                        channelName = channel.name,
+                                        programTitle = program.title,
+                                        startMs = program.start,
+                                        stopMs = program.stop,
+                                        createdAt = System.currentTimeMillis(),
+                                    ),
+                                )
+                                com.aotv.app.data.recordings.WorkScheduler.scheduleProgramReminders(guideCtx)
+                                Toast.makeText(guideCtx, "Lembrete criado", Toast.LENGTH_SHORT).show()
+                            } else {
+                                remStore.removeManualReminder(existente.id)
+                                com.aotv.app.data.recordings.WorkScheduler.cancelReminder(
+                                    guideCtx,
+                                    com.aotv.app.data.recordings.WorkScheduler.programReminderName(existente.id),
+                                )
+                                Toast.makeText(guideCtx, "Lembrete removido", Toast.LENGTH_SHORT).show()
+                            }
+                            detail = null
+                        }) {
+                            Text(if (existente == null) "Lembrar" else "Esquecer", color = Accent)
+                        }
                     }
                     if (onSearchTitle != null) {
                         TextButton(onClick = { onSearchTitle(program.title); detail = null }) { Text("Buscar nos addons", color = Accent) }

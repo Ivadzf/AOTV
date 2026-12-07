@@ -4,6 +4,21 @@ import android.content.Context
 import com.aotv.app.BuildConfig
 import com.aotv.app.data.sports.normalizeSportsName
 import com.aotv.app.data.torrent.TorrentTempCap
+import com.aotv.app.data.usenet.NntpHost
+import com.aotv.app.data.remote.UpdateChannels
+import com.aotv.app.ui.settings.AmbientGlow
+import com.aotv.app.ui.settings.FocusRingStyle
+import com.aotv.app.ui.settings.GlassOpacity
+import com.aotv.app.ui.settings.MiniCorner
+import com.aotv.app.ui.settings.MiniSize
+import com.aotv.app.ui.settings.MiniStyle
+import com.aotv.app.ui.settings.NavLength
+import com.aotv.app.ui.settings.NavMenuMode
+import com.aotv.app.ui.settings.NavSize
+import com.aotv.app.ui.settings.NavStyle
+import com.aotv.app.ui.settings.PipSize
+import com.aotv.app.ui.settings.UiFontChoice
+import com.aotv.app.ui.settings.UiFontPercent
 import com.aotv.app.ui.theme.CustomThemeColors
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -108,6 +123,10 @@ internal val SCOPED_KEYS = listOf(
     "trakt_access_token_v1", "trakt_refresh_token_v1", "trakt_expires_at_v1",
     "trakt_enabled_v1", "trakt_user_v1",
     "home_layout_v1", "home_hero_v1", "pref_subtitle_on", "pref_sub_lang", "collections_v1",
+    // Lote v1.54.0 (OwnTV item 32): estilo da fileira Em alta (pôsteres/só
+    // destaque) e modo da fileira de esportes ao vivo (cartões/agora) — por
+    // perfil, como as irmãs home_* (viajam no backup e morrem com o perfil).
+    "home_trending_style", "home_live_row_mode",
     "pref_hero_on", "pref_hero_type_suffix", "pref_hide_unreleased", "home_hero_catalogs_v1",
     "pref_poster_size", "pref_poster_radius", "pref_home_density", "pref_poster_badges",
     "pref_poster_quality_badges",
@@ -158,7 +177,7 @@ internal val SCOPED_KEYS = listOf(
     "pref_player_buffer",
     // Lote 9 — Player parte 3 (v1.19.0): AutoSync de legendas, pular abertura
     // automático, cartão "A seguir" e equalizador (liga, preset, bandas em dB).
-    "pref_player_autosync", "pref_player_auto_skip", "pref_player_up_next",
+    "pref_player_autosync", "pref_player_auto_skip", "pref_player_auto_skip_types", "pref_player_up_next",
     "pref_player_equalizer", "pref_player_eq_preset", "pref_player_eq_bands",
     // Lote 16 — Player parte 4 (v1.26.0): taxa de quadros, legendas nível 2
     // (foreign-only, ocultar SDH) e chave grátis do SubDL (2ª fonte).
@@ -166,6 +185,11 @@ internal val SCOPED_KEYS = listOf(
     // Lote 12 — Frente 2 (Player e fontes, v1.22.0): modo de tela padrão,
     // vista em ranking da folha de fontes e gravações marcadas como vistas.
     "pref_player_screen_mode", "pref_player_sources_ranked", "recordings_seen_v1",
+    // OwnTV itens 21 e 22 (lote v1.54.0) — PINs separados + categorias. Os
+    // hashes dos PINs novos vão também p/ SECRET_SCOPED_KEYS (segredo, como
+    // o parental_pin_hash); as personalizações de grupo são custo do perfil.
+    "settings_pin_hash_v1", "category_pin_hash_v1", "settings_lock_menus_v1",
+    "live_hidden_groups_v1", "live_group_names_v1", "live_group_order_v1",
     // Lote 3 — Página de detalhes: título em idioma original (v1.11.0).
     "pref_detail_original_title",
     // Lote 8 — Tela de detalhe (v1.18.0): toggles das seções novas.
@@ -181,6 +205,10 @@ internal val SCOPED_KEYS = listOf(
     // Lote 8 — Esportes, Gravações e Calendário (v1.18.0).
     "sports_show", "sports_hide_scores", "sports_score_delay_sec",
     "sports_live_scores", "sports_game_alerts",
+    // Lote v1.54.0 (OwnTV item 16): tipo de evento do alerta de jogo —
+    // por perfil, como o master "sports_game_alerts" (viajam no backup e
+    // morrem com o perfil).
+    "sports_alert_goals", "sports_alert_halftime", "sports_alert_fulltime",
     // Lote 13 — Esportes parte 2 (v1.23.0): Fix Channel — override
     // jogo/rede/time → canal (mapa JSON, por perfil, no padrão de
     // "live_audio_v1"). Só ids de canal das listas do usuário.
@@ -193,6 +221,9 @@ internal val SCOPED_KEYS = listOf(
     "sports_tab_leagues_known_v1",
     "record_start_early_min", "record_run_late_min", "record_keep_episodes",
     "record_low_space_mb", "record_notifications",
+    // Lote v1.54.0 (OwnTV itens 14/15): reserva de conexão das gravações e
+    // antecedência/modo dos lembretes — por perfil, como as irmãs acima.
+    "recording_reserve_connection", "reminder_lead_min", "reminder_mode",
     // Lote 20 (v1.30.0): mover p/ o destino ao concluir (grava local e move)
     // e os times cujos jogos são gravados sozinhos.
     "record_move_to_destination", "record_team_games_v1",
@@ -229,6 +260,20 @@ internal val SCOPED_KEYS = listOf(
     "live_refresh_lists_hours", "live_refresh_epg_hours",
     "live_show_logos", "live_show_names", "live_show_numbers", "live_clean_group_names",
     "live_backup_channel", "live_in_continue", "live_remember_audio", "live_catchup_hls",
+    // OwnTV 9/10 (lote v1.54.0): timeshift local e prévia na lista, por perfil.
+    "live_timeshift_min", "live_list_preview",
+    // Lote v1.54.0 (OwnTV item 26): o que o D-pad e o OK (curto/longo) fazem
+    // no player ao vivo e a inversão CH+/CH− e Cima/Baixo — por perfil, como
+    // as irmãs live_* (viajam no backup e morrem com o perfil).
+    "live_dpad_updown", "live_ok_short", "live_ok_long", "live_ch_paging_swap",
+    // FIDAL 5/6/7/8 (lote v1.54.0): prioridade/logos do guia, modo de
+    // atualização do EPG, memória de navegação por seção e dispensas de
+    // sugestão de Assign EPG — tudo por perfil.
+    "live_refresh_epg_mode", "live_epg_use_feed_logos", "live_epg_suggest_dismissed",
+    "browsing_last_category",
+    "browse_last_guide_cat", "browse_last_guide_chan",
+    "browse_last_ondemand_movies_cat", "browse_last_ondemand_series_cat",
+    "browse_last_ondemand_movies_idx", "browse_last_ondemand_series_idx",
     "live_audio_v1", "live_group_favorites_v1",
     // Lote 12 (v1.22.0) — Live TV parte 2 (Frente 1): Multiview, gerenciar
     // canais (ocultar, ordem, renomear, grupo, número), Assign EPG + time
@@ -438,6 +483,38 @@ class PlatformPrefs @Inject constructor(
         private const val KEY_PANEL_BLUR = "pref_panel_blur"
         /** Fator da escala global da interface (Lote 19, item 5). 1 = padrão. */
         private const val KEY_UI_SCALE = "ui_scale"
+
+        // ── Lote 18 (v1.54.1) — Aparência: OwnTV itens 30/31/33/34/35. ──
+        // Tudo DO APARELHO (a tela é do aparelho, não do perfil), como o
+        // ui_scale e o blur. Entram no backup/sync (AotvBackup.GLOBAL_KEYS).
+        /** Fonte da interface: id de [UiFontChoice]. "padrao" = a fonte de sempre. */
+        private const val KEY_UI_FONT = "ui_font_v1"
+        /** Tamanho da fonte da interface, em % (80–130; 100 = padrão). */
+        private const val KEY_UI_FONT_PERCENT = "ui_font_percent"
+        /** Estilo da pílula de navegação do celular: "docked"/"floating". */
+        private const val KEY_NAV_STYLE = "nav_style_v1"
+        /** Tamanho da pílula: "compact"/"normal"/"wide". */
+        private const val KEY_NAV_SIZE = "nav_size_v1"
+        /** Comprimento da pílula: "fit"/"full". */
+        private const val KEY_NAV_LENGTH = "nav_length_v1"
+        /** Menu dinâmico/estático: "dynamic"/"static". */
+        private const val KEY_NAV_MENU_MODE = "nav_menu_mode_v1"
+        /** Cor do anel de foco: "#RRGGBB" ou "" = a cor do tema. */
+        private const val KEY_FOCUS_RING_HEX = "focus_ring_hex_v1"
+        /** Espessura do anel de foco, em dp (1–8; 2 = o de sempre). */
+        private const val KEY_FOCUS_RING_DP = "focus_ring_dp_v1"
+        /** Opacidade do vidro fosco (0,30–0,95; 0,78 = o de sempre). */
+        private const val KEY_GLASS_OPACITY = "glass_opacity_v1"
+        /** Brilho ambiente: "off"/"on"/"pulse". */
+        private const val KEY_AMBIENT_GLOW = "ambient_glow_v1"
+        /** Mini player: "docked"/"floating"/"off". */
+        private const val KEY_MINI_STYLE = "mini_style_v1"
+        /** Tamanho do mini player: "small"/"medium"/"large". */
+        private const val KEY_MINI_SIZE = "mini_size_v1"
+        /** Canto do mini player flutuante: bottom_left…top_right. */
+        private const val KEY_MINI_CORNER = "mini_corner_v1"
+        /** Tamanho da janela do PiP: "large"/"medium"/"small". */
+        private const val KEY_PIP_SIZE = "pip_size_v1"
         /** Modelo de link do pôster personalizado (Lote 19, item 3). "" = desligado. */
         private const val KEY_CUSTOM_POSTER_TEMPLATE = "custom_poster_template"
 
@@ -833,6 +910,74 @@ class PlatformPrefs @Inject constructor(
         get() = _liveRefreshEpgHours.value
         set(value) { val v = value.coerceIn(1, 168); prefs.edit().putInt(sk("live_refresh_epg_hours"), v).apply(); _liveRefreshEpgHours.value = v }
 
+    // FIDAL 7 (lote v1.54.0): modo da atualização automática do guia —
+    // 0 intervalo (padrão), 1 desligada, 2 na inicialização, 3 quando
+    // desatualizado, 4 manual. As horas continuam valendo p/ 0 e 3.
+    private val _liveRefreshEpgMode = MutableStateFlow(prefs.getInt(sk("live_refresh_epg_mode"), 0))
+    val liveRefreshEpgModeFlow: StateFlow<Int> = _liveRefreshEpgMode.asStateFlow()
+    var liveRefreshEpgMode: Int
+        get() = _liveRefreshEpgMode.value
+        set(value) { val v = value.coerceIn(0, 4); prefs.edit().putInt(sk("live_refresh_epg_mode"), v).apply(); _liveRefreshEpgMode.value = v }
+
+    // FIDAL 5 (lote v1.54.0): "Usar os logotipos de canais deste guia" —
+    // quando ligado, o `<icon>` do `<channel>` do feed XMLTV vence o logo
+    // da lista. Desligado (padrão), a lista continua mandando.
+    private val _liveEpgUseFeedLogos = MutableStateFlow(prefs.getBoolean(sk("live_epg_use_feed_logos"), false))
+    val liveEpgUseFeedLogosFlow: StateFlow<Boolean> = _liveEpgUseFeedLogos.asStateFlow()
+    var liveEpgUseFeedLogos: Boolean
+        get() = _liveEpgUseFeedLogos.value
+        set(value) { prefs.edit().putBoolean(sk("live_epg_use_feed_logos"), value).apply(); _liveEpgUseFeedLogos.value = value }
+
+    // FIDAL 5 (lote v1.54.0): ordem de PRIORIDADE das fontes do guia
+    // (subir/descer). GLOBAL de propósito: os feeds vêm das fontes ao vivo
+    // (que são globais) — a ordem acompanha elas, não o perfil.
+    var liveEpgFeedOrder: List<String>
+        get() = runCatching {
+            val a = org.json.JSONArray(prefs.getString("live_epg_feed_order_v1", "[]") ?: "[]")
+            (0 until a.length()).map { a.getString(it) }
+        }.getOrDefault(emptyList())
+        set(value) {
+            val a = org.json.JSONArray()
+            value.forEach { a.put(it) }
+            prefs.edit().putString("live_epg_feed_order_v1", a.toString()).apply()
+        }
+
+    /** Sugestões de Assign EPG dispensadas ("canal|guia"), por perfil (FIDAL 5). */
+    var liveEpgSuggestDismissed: Set<String>
+        get() = runCatching {
+            val a = org.json.JSONArray(prefs.getString(sk("live_epg_suggest_dismissed"), "[]") ?: "[]")
+            (0 until a.length()).map { a.getString(it) }.toSet()
+        }.getOrDefault(emptySet())
+        set(value) {
+            val a = org.json.JSONArray()
+            value.sorted().forEach { a.put(it) }
+            prefs.edit().putString(sk("live_epg_suggest_dismissed"), a.toString()).apply()
+        }
+
+    /** Toggle "Lembrar última categoria" (FIDAL 8; padrão ligado, como no OwnTV). */
+    var browsingLastCategory: Boolean
+        get() = prefs.getBoolean(sk("browsing_last_category"), true)
+        set(value) { prefs.edit().putBoolean(sk("browsing_last_category"), value).apply() }
+
+    // ── Memória de navegação por seção (FIDAL 8, lote v1.54.0) ──
+    // Chaves simples (sem JSON — org.json não existe nos testes e o volume é
+    // pequeno). Sem StateFlow: são lidas UMA vez na abertura da seção e
+    // escritas ao sair/trocar — não há observador.
+    var browseLastGuideCat: String
+        get() = prefs.getString(sk("browse_last_guide_cat"), "") ?: ""
+        set(value) { prefs.edit().putString(sk("browse_last_guide_cat"), value).apply() }
+    var browseLastGuideChan: String
+        get() = prefs.getString(sk("browse_last_guide_chan"), "") ?: ""
+        set(value) { prefs.edit().putString(sk("browse_last_guide_chan"), value).apply() }
+    fun browseLastOnDemandCat(tab: String): String =
+        prefs.getString(sk("browse_last_ondemand_${tab}_cat"), "") ?: ""
+    fun setBrowseLastOnDemandCat(tab: String, value: String) =
+        prefs.edit().putString(sk("browse_last_ondemand_${tab}_cat"), value).apply()
+    fun browseLastOnDemandIdx(tab: String): Int =
+        prefs.getInt(sk("browse_last_ondemand_${tab}_idx"), 0)
+    fun setBrowseLastOnDemandIdx(tab: String, value: Int) =
+        prefs.edit().putInt(sk("browse_last_ondemand_${tab}_idx"), value.coerceAtLeast(0)).apply()
+
     private val _liveShowLogos = MutableStateFlow(prefs.getBoolean(sk("live_show_logos"), true))
     /** Logo do canal visível nas fileiras da aba Ao vivo. */
     val liveShowLogosFlow: StateFlow<Boolean> = _liveShowLogos.asStateFlow()
@@ -860,6 +1005,59 @@ class PlatformPrefs @Inject constructor(
     var liveCleanGroupNames: Boolean
         get() = _liveCleanGroupNames.value
         set(value) { prefs.edit().putBoolean(sk("live_clean_group_names"), value).apply(); _liveCleanGroupNames.value = value }
+
+    private val _liveTimeshiftMin = MutableStateFlow(prefs.getInt(sk("live_timeshift_min"), 0))
+    /**
+     * OwnTV 9 (lote v1.54.0) — TIMESIFT LOCAL p/ canais SEM catch-up: quantos
+     * minutos do stream ficam salvos no aparelho enquanto você assiste
+     * (0 = desligado, padrão — o stream é baixado 2× enquanto grava).
+     */
+    val liveTimeshiftMinFlow: StateFlow<Int> = _liveTimeshiftMin.asStateFlow()
+    var liveTimeshiftMin: Int
+        get() = _liveTimeshiftMin.value
+        set(value) { prefs.edit().putInt(sk("live_timeshift_min"), value.coerceIn(0, 60)).apply(); _liveTimeshiftMin.value = value.coerceIn(0, 60) }
+
+    private val _liveListPreview = MutableStateFlow(prefs.getBoolean(sk("live_list_preview"), false))
+    /**
+     * OwnTV 10 (lote v1.54.0) — PRÉVIA AO VIVO NA LISTA: o canal em foco
+     * (TV) ou com toque longo (celular) toca mudo num painel pequeno.
+     * Desligada por padrão (consome dados como um canal tocando).
+     */
+    val liveListPreviewFlow: StateFlow<Boolean> = _liveListPreview.asStateFlow()
+    var liveListPreview: Boolean
+        get() = _liveListPreview.value
+        set(value) { prefs.edit().putBoolean(sk("live_list_preview"), value).apply(); _liveListPreview.value = value }
+
+    // ── OwnTV item 26 (lote v1.54.0): o que cada tecla faz NO PLAYER AO VIVO ──
+    // Por perfil, como as irmãs live_* (as 4 entram no SCOPED_KEYS).
+
+    /** D-pad Cima/Baixo no player: 0 zapa, 1 abre controles + histórico do canal, 2 desligado. */
+    private val _liveDpadUpDown = MutableStateFlow(prefs.getInt(sk("live_dpad_updown"), 0))
+    val liveDpadUpDownFlow: StateFlow<Int> = _liveDpadUpDown.asStateFlow()
+    var liveDpadUpDown: Int
+        get() = _liveDpadUpDown.value
+        set(value) { val v = value.coerceIn(0, 2); prefs.edit().putInt(sk("live_dpad_updown"), v).apply(); _liveDpadUpDown.value = v }
+
+    /** OK curto no player (com overlay fechado): 0 lista de canais, 1 guia, 2 mostrar controles (comportamento de antes). */
+    private val _liveOkShort = MutableStateFlow(prefs.getInt(sk("live_ok_short"), 2))
+    val liveOkShortFlow: StateFlow<Int> = _liveOkShort.asStateFlow()
+    var liveOkShort: Int
+        get() = _liveOkShort.value
+        set(value) { val v = value.coerceIn(0, 2); prefs.edit().putInt(sk("live_ok_short"), v).apply(); _liveOkShort.value = v }
+
+    /** OK longo (segurar) no player: 0 desligado, 1 lista de canais, 2 guia, 3 informações do programa. */
+    private val _liveOkLong = MutableStateFlow(prefs.getInt(sk("live_ok_long"), 0))
+    val liveOkLongFlow: StateFlow<Int> = _liveOkLong.asStateFlow()
+    var liveOkLong: Int
+        get() = _liveOkLong.value
+        set(value) { val v = value.coerceIn(0, 3); prefs.edit().putInt(sk("live_ok_long"), v).apply(); _liveOkLong.value = v }
+
+    /** Inverter CH+/CH− e Cima/Baixo no player (settings_ch_paging do OwnTV). */
+    private val _liveChPagingSwap = MutableStateFlow(prefs.getBoolean(sk("live_ch_paging_swap"), false))
+    val liveChPagingSwapFlow: StateFlow<Boolean> = _liveChPagingSwap.asStateFlow()
+    var liveChPagingSwap: Boolean
+        get() = _liveChPagingSwap.value
+        set(value) { prefs.edit().putBoolean(sk("live_ch_paging_swap"), value).apply(); _liveChPagingSwap.value = value }
 
     private val _liveBackupChannel = MutableStateFlow(prefs.getBoolean(sk("live_backup_channel"), true))
     /** Canal reserva ligado: se o canal falhar, tenta outro com o mesmo nome de outra fonte (1 vez). */
@@ -978,6 +1176,150 @@ class PlatformPrefs @Inject constructor(
         if (clean.isBlank()) return
         liveLockedGroups = liveLockedGroups - clean
     }
+
+    // OwnTV item 22 (lote v1.54.0, correção do review) — identidade ÚNICA do
+    // cadeado: a lista pode ter o nome ORIGINAL (cadeado criado na tela
+    // Personalizar) ou o EXIBIDO (cadeado criado no cartão da aba, ou grupo
+    // renomeado DEPOIS de trancado — com a limpeza de prefixo, "BR | Sports"
+    // exibe "Sports"). Quem consulta casa os dois; quem destranca tira os dois.
+
+    /** O grupo está trancado por QUALQUER um dos nomes (original ou exibido)? */
+    fun isLiveGroupLockedQualquer(original: String, display: String): Boolean =
+        isLiveGroupLocked(original) || (display != original && isLiveGroupLocked(display))
+
+    /** Destranca o grupo pelos DOIS nomes (original e exibido) — destrancar por um lado não deixa o outro na lista. */
+    fun unlockLiveGroupQualquer(original: String, display: String) {
+        unlockLiveGroup(original)
+        if (display.trim().isNotBlank() && display.trim() != original.trim()) unlockLiveGroup(display)
+    }
+
+    // ── OwnTV itens 21 e 22 (lote v1.54.0) — PINs separados + categorias ─────
+    // Três PINs, não um (evidência OwnTV: "cada bloqueio tem o seu próprio
+    // PIN, e nenhum abre outro"): PIN do perfil (pinHash, Lote 3), PIN das
+    // Configurações (config/backup/sync e alterações de toque longo) e PIN
+    // das categorias (grupos trancados e as alterações da tela Personalizar).
+    // Os dois novos ficam POR PERFIL, como hash (mesmo padrão do pinHash:
+    // SHA-256 com sal próprio — sais DIFERENTES p/ um hash não abrir outro).
+    // "" = PIN não definido (gate desligado).
+
+    private fun hashScopedPin(salt: String, pin: String): String {
+        val bytes = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(("$salt:$pin").toByteArray(Charsets.UTF_8))
+        return bytes.joinToString("") { "%02x".format(it) }
+    }
+
+    /** Hash do PIN das Configurações do perfil ativo. "" = não definido. */
+    var settingsPinHash: String
+        get() = prefs.getString(sk("settings_pin_hash_v1"), "").orEmpty()
+        private set(value) { prefs.edit().putString(sk("settings_pin_hash_v1"), value).apply() }
+
+    val hasSettingsPin: Boolean get() = settingsPinHash.isNotBlank()
+
+    fun setSettingsPin(pin: String) { settingsPinHash = hashScopedPin("aotv-settings-pin", pin) }
+
+    fun clearSettingsPin() { settingsPinHash = "" }
+
+    fun checkSettingsPin(pin: String): Boolean =
+        settingsPinHash.isNotBlank() && settingsPinHash == hashScopedPin("aotv-settings-pin", pin)
+
+    /** Hash do PIN das categorias do perfil ativo. "" = não definido. */
+    var categoryPinHash: String
+        get() = prefs.getString(sk("category_pin_hash_v1"), "").orEmpty()
+        private set(value) { prefs.edit().putString(sk("category_pin_hash_v1"), value).apply() }
+
+    val hasCategoryPin: Boolean get() = categoryPinHash.isNotBlank()
+
+    fun setCategoryPin(pin: String) { categoryPinHash = hashScopedPin("aotv-category-pin", pin) }
+
+    fun clearCategoryPin() { categoryPinHash = "" }
+
+    fun checkCategoryPin(pin: String): Boolean =
+        categoryPinHash.isNotBlank() && categoryPinHash == hashScopedPin("aotv-category-pin", pin)
+
+    /**
+     * PIN p/ grupos trancados: o das categorias quando definido (o bloqueio
+     * de categoria tem o PIN dele); SEM PIN de categoria, cai no PIN dos
+     * pais (compatibilidade com os grupos trancados do Lote 11, que usavam
+     * o PIN global).
+     */
+    fun checkCategoryAccessPin(pin: String): Boolean =
+        if (hasCategoryPin) checkCategoryPin(pin) else checkParentalPin(pin)
+
+    val hasCategoryAccessPin: Boolean get() = hasCategoryPin || hasParentalPin
+
+    // Liberação de sessão (OwnTV: "Um PIN correto as libera até você sair do
+    // aplicativo ou trocar de perfil"): flag EM MEMÓRIA — morre ao fechar o
+    // app e o selectProfile zera (troca de perfil re-trava).
+    private val _settingsPinUnlocked = MutableStateFlow(false)
+    val settingsPinUnlockedFlow: StateFlow<Boolean> = _settingsPinUnlocked.asStateFlow()
+    val settingsPinUnlocked: Boolean get() = _settingsPinUnlocked.value
+    fun unlockSettingsForSession() { _settingsPinUnlocked.value = true }
+
+    /** Mesma liberação de sessão p/ o PIN das categorias (tela Personalizar e destranco de grupo). */
+    private val _categoryPinUnlocked = MutableStateFlow(false)
+    val categoryPinUnlockedFlow: StateFlow<Boolean> = _categoryPinUnlocked.asStateFlow()
+    val categoryPinUnlocked: Boolean get() = _categoryPinUnlocked.value
+    fun unlockCategoryForSession() { _categoryPinUnlocked.value = true }
+
+    /**
+     * Toggle "Pedir o PIN das Configurações nas alterações do toque longo"
+     * (OwnTV settings_lock_menus): com isto ligado E o PIN das Configurações
+     * definido, as alterações de personalização que NÃO passam pelo hub
+     * (cadeado do grupo na aba Ao vivo, tela Personalizar, Gerenciar canais,
+     * Personalizar Início) pedem o PIN antes — um PIN correto libera a
+     * sessão. Favoritar e reproduzir nunca pedem.
+     */
+    private val _settingsLockMenus = MutableStateFlow(prefs.getBoolean(sk("settings_lock_menus_v1"), false))
+    val settingsLockMenusFlow: StateFlow<Boolean> = _settingsLockMenus.asStateFlow()
+    var settingsLockMenus: Boolean
+        get() = _settingsLockMenus.value
+        set(value) { prefs.edit().putBoolean(sk("settings_lock_menus_v1"), value).apply(); _settingsLockMenus.value = value }
+
+    /** O toque longo/personalização pede o PIN das Configurações agora? (ligado + PIN definido + sessão não liberada). */
+    fun menusPedemPin(): Boolean = settingsLockMenus && hasSettingsPin && !settingsPinUnlocked
+
+    // OwnTV item 22 — personalização de CATEGORIAS (grupos de canais), por
+    // perfil: ocultar, renomear (mapa nome original → nome exibido) e
+    // reordenar (lista de nomes na ordem escolhida; quem não está nela segue
+    // a ordem natural depois). Bloquear usa a lista liveLockedGroups de cima.
+    // A aba Ao vivo aplica na montagem da vista (LiveTvViewModel).
+
+    private val _liveHiddenGroups = MutableStateFlow(readStringList("live_hidden_groups_v1"))
+    /** Grupos ocultos na aba Ao vivo (some o cartão/grupo, não os canais da lista "Todos"). */
+    val liveHiddenGroupsFlow: StateFlow<List<String>> = _liveHiddenGroups.asStateFlow()
+    var liveHiddenGroups: List<String>
+        get() = _liveHiddenGroups.value
+        set(value) { writeStringList("live_hidden_groups_v1", value); _liveHiddenGroups.value = value }
+
+    fun toggleLiveGroupHidden(group: String) {
+        val clean = group.trim()
+        if (clean.isBlank()) return
+        liveHiddenGroups = if (clean in liveHiddenGroups) liveHiddenGroups - clean else liveHiddenGroups + clean
+    }
+
+    /** Mapa grupo original → nome exibido. Quem não está no mapa mostra o original. */
+    var liveGroupCustomNames: Map<String, String>
+        get() = readStringMap("live_group_names_v1")
+        set(value) { writeStringMap("live_group_names_v1", value) }
+
+    fun setLiveGroupName(original: String, custom: String) {
+        val m = liveGroupCustomNames.toMutableMap()
+        val clean = custom.trim()
+        if (clean.isBlank() || clean == original.trim()) m.remove(original.trim()) else m[original.trim()] = clean
+        liveGroupCustomNames = m
+    }
+
+    /**
+     * Ordem manual dos grupos (nomes originais). A tela Personalizar monta a
+     * lista COMPLETA na ordem exibida (com a troca ▲▼ aplicada) e grava aqui;
+     * quem não está na lista vem depois, na ordem natural
+     * ([com.aotv.app.ui.live.BulkRename.ordenarGrupos]).
+     */
+    private val _liveGroupOrder = MutableStateFlow(readStringList("live_group_order_v1"))
+    val liveGroupOrderFlow: StateFlow<List<String>> = _liveGroupOrder.asStateFlow()
+    var liveGroupOrder: List<String>
+        get() = _liveGroupOrder.value
+        set(value) { writeStringList("live_group_order_v1", value); _liveGroupOrder.value = value }
 
     // ── Lote 12 — Live TV parte 2 (v1.22.0, Frente 1) ─────────────────────
     // Multiview, gerenciar canais, Assign EPG + time shift e logo próprio
@@ -1230,6 +1572,16 @@ class PlatformPrefs @Inject constructor(
         get() = _gamepadMappingJson.value
         set(value) { prefs.edit().putString("gamepad_mapping_v1", value).apply(); _gamepadMappingJson.value = value }
 
+    // OwnTV item 26 (lote v1.54.0): atalhos do controle remoto atribuííveis —
+    // GLOBAIS como o gamepad (o controle é do aparelho, não do perfil).
+    // Modelo/persistência em RemoteShortcuts.kt; a MainActivity despacha e
+    // MoviesNavigation/LivePlayerScreen executam.
+    private val _remoteShortcutsJson = MutableStateFlow(prefs.getString(RemoteShortcuts.KEY, "") ?: "")
+    val remoteShortcutsJsonFlow: StateFlow<String> = _remoteShortcutsJson.asStateFlow()
+    var remoteShortcutsJson: String
+        get() = _remoteShortcutsJson.value
+        set(value) { prefs.edit().putString(RemoteShortcuts.KEY, value).apply(); _remoteShortcutsJson.value = value }
+
     private val _externalPlayerDefaultMovie = MutableStateFlow(prefs.getString(sk("external_player_default_movie"), "") ?: "")
     /** Pacote do player externo padrão p/ filmes ("" = sem padrão: pergunta ou usa o primeiro instalado). */
     val externalPlayerDefaultMovieFlow: StateFlow<String> = _externalPlayerDefaultMovie.asStateFlow()
@@ -1365,6 +1717,15 @@ class PlatformPrefs @Inject constructor(
     var partyTurnPassword: String
         get() = prefs.getString("party_turn_password_v1", "") ?: ""
         set(value) { prefs.edit().putString("party_turn_password_v1", value).apply() }
+
+    // CinemaOS 18 (Lote 19, v1.54.1) — servidor de sinalização "pela
+    // internet" (self-hosted, do usuário). Global do APARELHO e FORA do
+    // backup/sync de propósito (como o endereço do TURN): é infraestrutura
+    // do aparelho, não preferência de tela.
+    /** Endereço do servidor de sinalização do usuário ("" = não configurado). */
+    var partyInternetServer: String
+        get() = prefs.getString("party_internet_server_v1", "") ?: ""
+        set(value) { prefs.edit().putString("party_internet_server_v1", value.trim()).apply() }
 
     // ── Lote 19 — Social Hub (v1.29.0, item 2) ───────────────────────────
     // Amigos locais, "quer assistir" e film nights (JSON arrays, por
@@ -1537,6 +1898,133 @@ class PlatformPrefs @Inject constructor(
         get() = _panelBlur.value
         set(value) { prefs.edit().putBoolean(KEY_PANEL_BLUR, value).apply(); _panelBlur.value = value }
 
+    // ─── Lote 18 (v1.54.1) — Aparência: OwnTV 30/31/33/34/35 ───────────
+    // Do APARELHO (mesmo critério do ui_scale e do blur): a tela é do
+    // aparelho. Todos os leitores tolerantes voltam ao comportamento de
+    // sempre quando a chave é desconhecida (ver AppearanceStyle.kt). Viajam
+    // no backup/sync como o tema (AotvBackup.GLOBAL_KEYS).
+
+    // Item 30 — Fonte da interface (família + tamanho em %). O tamanho entra
+    // no MESMO fator de densidade do ui_scale no MainActivity, como o porte
+    // do item pede ("aplicado como o uiScale — fator de densidade").
+    private val _uiFontId = MutableStateFlow(prefs.getString(KEY_UI_FONT, UiFontChoice.PADRAO.id) ?: UiFontChoice.PADRAO.id)
+    /** Fonte da interface escolhida, que avisa quem observa. */
+    val uiFontIdFlow: StateFlow<String> = _uiFontId.asStateFlow()
+
+    var uiFontId: String
+        get() = _uiFontId.value
+        set(value) { prefs.edit().putString(KEY_UI_FONT, value).apply(); _uiFontId.value = value }
+
+    private val _uiFontPercent = MutableStateFlow(UiFontPercent.clamp(prefs.getInt(KEY_UI_FONT_PERCENT, UiFontPercent.DEFAULT)))
+    /** Tamanho da fonte da interface (%), que avisa quem observa. */
+    val uiFontPercentFlow: StateFlow<Int> = _uiFontPercent.asStateFlow()
+
+    var uiFontPercent: Int
+        get() = _uiFontPercent.value
+        set(value) { prefs.edit().putInt(KEY_UI_FONT_PERCENT, UiFontPercent.clamp(value)).apply(); _uiFontPercent.value = UiFontPercent.clamp(value) }
+
+    // Item 31 — Navegação do celular (fixa/flutuante + tamanho + comprimento
+    // + menu dinâmico/estático). A navegação da TV NÃO mexe: o modelo de
+    // foco do D-pad da TvSideMenu quebraria (registrado na TvSideMenu).
+    private val _navStyle = MutableStateFlow(NavStyle.fromKey(prefs.getString(KEY_NAV_STYLE, null)).key)
+    /** Estilo da pílula (fixa/flutuante), que avisa quem observa. */
+    val navStyleFlow: StateFlow<String> = _navStyle.asStateFlow()
+
+    var navStyle: String
+        get() = _navStyle.value
+        set(value) { prefs.edit().putString(KEY_NAV_STYLE, NavStyle.fromKey(value).key).apply(); _navStyle.value = NavStyle.fromKey(value).key }
+
+    private val _navSize = MutableStateFlow(NavSize.fromKey(prefs.getString(KEY_NAV_SIZE, null)).key)
+    /** Tamanho da pílula, que avisa quem observa. */
+    val navSizeFlow: StateFlow<String> = _navSize.asStateFlow()
+
+    var navSize: String
+        get() = _navSize.value
+        set(value) { prefs.edit().putString(KEY_NAV_SIZE, NavSize.fromKey(value).key).apply(); _navSize.value = NavSize.fromKey(value).key }
+
+    private val _navLength = MutableStateFlow(NavLength.fromKey(prefs.getString(KEY_NAV_LENGTH, null)).key)
+    /** Comprimento da pílula, que avisa quem observa. */
+    val navLengthFlow: StateFlow<String> = _navLength.asStateFlow()
+
+    var navLength: String
+        get() = _navLength.value
+        set(value) { prefs.edit().putString(KEY_NAV_LENGTH, NavLength.fromKey(value).key).apply(); _navLength.value = NavLength.fromKey(value).key }
+
+    private val _navMenuMode = MutableStateFlow(NavMenuMode.fromKey(prefs.getString(KEY_NAV_MENU_MODE, null)).key)
+    /** Menu dinâmico/estático, que avisa quem observa. */
+    val navMenuModeFlow: StateFlow<String> = _navMenuMode.asStateFlow()
+
+    var navMenuMode: String
+        get() = _navMenuMode.value
+        set(value) { prefs.edit().putString(KEY_NAV_MENU_MODE, NavMenuMode.fromKey(value).key).apply(); _navMenuMode.value = NavMenuMode.fromKey(value).key }
+
+    // Item 33 — Destaque de foco (cor + espessura do anel do D-pad).
+    private val _focusRingHex = MutableStateFlow(prefs.getString(KEY_FOCUS_RING_HEX, "") ?: "")
+    /** Cor do anel de foco ("" = cor do tema), que avisa quem observa. */
+    val focusRingHexFlow: StateFlow<String> = _focusRingHex.asStateFlow()
+
+    var focusRingHex: String
+        get() = _focusRingHex.value
+        set(value) { prefs.edit().putString(KEY_FOCUS_RING_HEX, value).apply(); _focusRingHex.value = value }
+
+    private val _focusRingDp = MutableStateFlow(FocusRingStyle.clampThickness(prefs.getInt(KEY_FOCUS_RING_DP, FocusRingStyle.DEFAULT_DP)))
+    /** Espessura do anel de foco (dp), que avisa quem observa. */
+    val focusRingDpFlow: StateFlow<Int> = _focusRingDp.asStateFlow()
+
+    var focusRingDp: Int
+        get() = _focusRingDp.value
+        set(value) { prefs.edit().putInt(KEY_FOCUS_RING_DP, FocusRingStyle.clampThickness(value)).apply(); _focusRingDp.value = FocusRingStyle.clampThickness(value) }
+
+    // Item 34 — Vidro: opacidade + brilho ambiente.
+    private val _glassOpacity = MutableStateFlow(GlassOpacity.clamp(prefs.getFloat(KEY_GLASS_OPACITY, GlassOpacity.DEFAULT)))
+    /** Opacidade do vidro fosco, que avisa quem observa. */
+    val glassOpacityFlow: StateFlow<Float> = _glassOpacity.asStateFlow()
+
+    var glassOpacity: Float
+        get() = _glassOpacity.value
+        set(value) { prefs.edit().putFloat(KEY_GLASS_OPACITY, GlassOpacity.clamp(value)).apply(); _glassOpacity.value = GlassOpacity.clamp(value) }
+
+    private val _ambientGlow = MutableStateFlow(AmbientGlow.fromKey(prefs.getString(KEY_AMBIENT_GLOW, null)).key)
+    /** Modo do brilho ambiente, que avisa quem observa. */
+    val ambientGlowFlow: StateFlow<String> = _ambientGlow.asStateFlow()
+
+    var ambientGlow: String
+        get() = _ambientGlow.value
+        set(value) { prefs.edit().putString(KEY_AMBIENT_GLOW, AmbientGlow.fromKey(value).key).apply(); _ambientGlow.value = AmbientGlow.fromKey(value).key }
+
+    // Item 35 — Minirreprodutor e PiP.
+    private val _miniStyle = MutableStateFlow(MiniStyle.fromKey(prefs.getString(KEY_MINI_STYLE, null)).key)
+    /** Estilo do mini player, que avisa quem observa. */
+    val miniStyleFlow: StateFlow<String> = _miniStyle.asStateFlow()
+
+    var miniStyle: String
+        get() = _miniStyle.value
+        set(value) { prefs.edit().putString(KEY_MINI_STYLE, MiniStyle.fromKey(value).key).apply(); _miniStyle.value = MiniStyle.fromKey(value).key }
+
+    private val _miniSize = MutableStateFlow(MiniSize.fromKey(prefs.getString(KEY_MINI_SIZE, null)).key)
+    /** Tamanho do mini player, que avisa quem observa. */
+    val miniSizeFlow: StateFlow<String> = _miniSize.asStateFlow()
+
+    var miniSize: String
+        get() = _miniSize.value
+        set(value) { prefs.edit().putString(KEY_MINI_SIZE, MiniSize.fromKey(value).key).apply(); _miniSize.value = MiniSize.fromKey(value).key }
+
+    private val _miniCorner = MutableStateFlow(MiniCorner.fromKey(prefs.getString(KEY_MINI_CORNER, null)).key)
+    /** Canto do mini player flutuante, que avisa quem observa. */
+    val miniCornerFlow: StateFlow<String> = _miniCorner.asStateFlow()
+
+    var miniCorner: String
+        get() = _miniCorner.value
+        set(value) { prefs.edit().putString(KEY_MINI_CORNER, MiniCorner.fromKey(value).key).apply(); _miniCorner.value = MiniCorner.fromKey(value).key }
+
+    private val _pipSize = MutableStateFlow(PipSize.fromKey(prefs.getString(KEY_PIP_SIZE, null)).key)
+    /** Tamanho da janela do PiP, que avisa quem observa. */
+    val pipSizeFlow: StateFlow<String> = _pipSize.asStateFlow()
+
+    var pipSize: String
+        get() = _pipSize.value
+        set(value) { prefs.edit().putString(KEY_PIP_SIZE, PipSize.fromKey(value).key).apply(); _pipSize.value = PipSize.fromKey(value).key }
+
     // ─── Pôster personalizado por modelo de link (Lote 19, item 3) ──
     // O usuário cola um modelo (ex.: PublicMetaDB) e os marcadores viram o id
     // do título na hora de montar a URL. É DO APARELHO e NÃO entra em
@@ -1685,6 +2173,23 @@ class PlatformPrefs @Inject constructor(
     var appUpdateCheckEnabled: Boolean
         get() = _appUpdateCheckEnabled.value
         set(value) { prefs.edit().putBoolean("app_update_check_enabled", value).apply(); _appUpdateCheckEnabled.value = value }
+
+    // CinemaOS item 5 (lote 10): canal de atualização do aparelho — "stable"
+    // (só releases oficiais, como sempre) ou "beta" (aceita pré-lançamento,
+    // lista /releases em vez do releases/latest). GLOBAL, como as demais
+    // prefs do atualizador (a versão instalada é uma só p/ o aparelho).
+    private val _appUpdateChannel = MutableStateFlow(
+        UpdateChannels.normalize(prefs.getString("app_update_channel", "stable") ?: "stable"),
+    )
+    /** Canal de atualização: [UpdateChannels.STABLE] (padrão) ou [UpdateChannels.BETA]. */
+    val appUpdateChannelFlow: StateFlow<String> = _appUpdateChannel.asStateFlow()
+    var appUpdateChannel: String
+        get() = _appUpdateChannel.value
+        set(value) {
+            val clean = UpdateChannels.normalize(value)
+            prefs.edit().putString("app_update_channel", clean).apply()
+            _appUpdateChannel.value = clean
+        }
 
     private val _appUpdateLastCheck = MutableStateFlow(prefs.getLong("app_update_last_check_v1", 0L))
     /** Última checagem de atualização (ms desde epoch). 0 = nunca checado. */
@@ -1939,6 +2444,34 @@ class PlatformPrefs @Inject constructor(
         get() = _sportsGameAlerts.value
         set(value) { prefs.edit().putBoolean(sk("sports_game_alerts"), value).apply(); _sportsGameAlerts.value = value }
 
+    // OwnTV item 16 (lote v1.54.0) — o alerta de jogo ganhou tipo de evento:
+    // o master [sportsGameAlerts] continua mandando (o GameScoreWorker nem
+    // roda sem ele); estes três filtram DENTRO dele o que é avisado. Placar
+    // (gol) e fim vêm ligados — são o ponto do jogo; intervalo vem desligado
+    // porque só a ESPN o declara (o texto do EPG não marca intervalo). Cartão
+    // vermelho NÃO existe (o modelo ESPN não traz cartões — limite documentado
+    // no GameScoreWorker).
+    private val _sportsAlertGoals = MutableStateFlow(prefs.getBoolean(sk("sports_alert_goals"), true))
+    /** Avisar quando o placar muda (gol) nos jogos seguidos. */
+    val sportsAlertGoalsFlow: StateFlow<Boolean> = _sportsAlertGoals.asStateFlow()
+    var sportsAlertGoals: Boolean
+        get() = _sportsAlertGoals.value
+        set(value) { prefs.edit().putBoolean(sk("sports_alert_goals"), value).apply(); _sportsAlertGoals.value = value }
+
+    private val _sportsAlertHalftime = MutableStateFlow(prefs.getBoolean(sk("sports_alert_halftime"), false))
+    /** Avisar no intervalo (só a ESPN declara; 1x por jogo). */
+    val sportsAlertHalftimeFlow: StateFlow<Boolean> = _sportsAlertHalftime.asStateFlow()
+    var sportsAlertHalftime: Boolean
+        get() = _sportsAlertHalftime.value
+        set(value) { prefs.edit().putBoolean(sk("sports_alert_halftime"), value).apply(); _sportsAlertHalftime.value = value }
+
+    private val _sportsAlertFulltime = MutableStateFlow(prefs.getBoolean(sk("sports_alert_fulltime"), true))
+    /** Avisar o fim de jogo. */
+    val sportsAlertFulltimeFlow: StateFlow<Boolean> = _sportsAlertFulltime.asStateFlow()
+    var sportsAlertFulltime: Boolean
+        get() = _sportsAlertFulltime.value
+        set(value) { prefs.edit().putBoolean(sk("sports_alert_fulltime"), value).apply(); _sportsAlertFulltime.value = value }
+
     // Lote 2 item 8 (v1.47.0) — ids de jogos já avisados do lembrete "vai
     // jogar" (kickoff), p/ o GameScoreWorker não notificar 2x. Do aparelho
     // (não é dado de perfil) e NÃO entra em SCOPED_KEYS. Sem fluxo: só o
@@ -2133,6 +2666,43 @@ class PlatformPrefs @Inject constructor(
     var recordRunLateMin: Int
         get() = _recordRunLateMin.value
         set(value) { prefs.edit().putInt(sk("record_run_late_min"), value.coerceIn(0, 60)).apply(); _recordRunLateMin.value = value.coerceIn(0, 60) }
+
+    // OwnTV item 14 (lote v1.54.0) — reserva de conexão: quando o provedor
+    // Xtream declara limite de conexões, uma gravação não pode tomar a última
+    // conexão livre (o usuário fica sem assistir). Antes de gravar, o serviço
+    // pergunta ao player_api quantas conexões estão em uso; acima do limite,
+    // a gravação falha com o motivo. Fail-open: se o provedor não responder,
+    // grava do mesmo jeito (gravar errado é melhor que não gravar — e a
+    // gravação é re-agendável). Desligado = gravar em todas as conexões.
+    private val _recordingReserveConnection = MutableStateFlow(prefs.getBoolean(sk("recording_reserve_connection"), true))
+    /** Manter uma conexão livre para assistir (gravações não tomam a última conexão do provedor). */
+    val recordingReserveConnectionFlow: StateFlow<Boolean> = _recordingReserveConnection.asStateFlow()
+    var recordingReserveConnection: Boolean
+        get() = _recordingReserveConnection.value
+        set(value) { prefs.edit().putBoolean(sk("recording_reserve_connection"), value).apply(); _recordingReserveConnection.value = value }
+
+    // OwnTV item 15 (lote v1.54.0) — lembretes de programa: antecedência
+    // configurável (antes era fixo 1 min, REMINDER_MS) e o que acontece na
+    // hora: só avisar (notificação), perguntar/mudar (notificação que abre o
+    // canal — o Android não deixa o app tocar sozinho em 2º plano, então o
+    // "mudar" vale quando o usuário toca no lembrete). O modo é lido NA HORA
+    // do disparo — mudar de ideia não exige recriar o lembrete.
+    private val _reminderLeadMin = MutableStateFlow(prefs.getInt(sk("reminder_lead_min"), 1))
+    /** Quanto tempo antes do início do programa o lembrete aparece, em minutos. */
+    val reminderLeadMinFlow: StateFlow<Int> = _reminderLeadMin.asStateFlow()
+    var reminderLeadMin: Int
+        get() = _reminderLeadMin.value
+        set(value) { prefs.edit().putInt(sk("reminder_lead_min"), value.coerceIn(1, 60)).apply(); _reminderLeadMin.value = value.coerceIn(1, 60) }
+
+    private val _reminderMode = MutableStateFlow(prefs.getString(sk("reminder_mode"), "notify") ?: "notify")
+    /** O que o lembrete faz na hora: "notify" (só avisar), "ask" (abre o canal ao tocar — pergunta antes de mudar) ou "switch" (abre o canal ao tocar). */
+    val reminderModeFlow: StateFlow<String> = _reminderMode.asStateFlow()
+    var reminderMode: String
+        get() = _reminderMode.value
+        set(value) {
+            val v = if (value in setOf("notify", "ask", "switch")) value else "notify"
+            prefs.edit().putString(sk("reminder_mode"), v).apply(); _reminderMode.value = v
+        }
 
     private val _recordKeepEpisodes = MutableStateFlow(prefs.getInt(sk("record_keep_episodes"), 5))
     /** Nº de gravações a manter; acima disso apaga a mais antiga. */
@@ -2648,8 +3218,11 @@ class PlatformPrefs @Inject constructor(
     // backup). Os segredos viajam só com o toggle de segredos ligado
     // (SECRET_GLOBAL_KEYS do AotvBackup — mesmo precedente do OMDb/MDBList).
     var usenetHost: String
-        get() = prefs.getString("usenet_host", "")?.trim().orEmpty()
-        set(value) { prefs.edit().putString("usenet_host", value.trim()).apply() }
+        // JOTV 1.0.33 (lote 10): guarda SÓ o domínio — e a leitura normaliza
+        // o valor já salvo, p/ quem colou com `https://` antes da mudança
+        // migrar sem precisar salvar de novo (ver [NntpHost.normalizar]).
+        get() = NntpHost.normalizar(prefs.getString("usenet_host", "") ?: "")
+        set(value) { prefs.edit().putString("usenet_host", NntpHost.normalizar(value)).apply() }
     var usenetPort: Int
         get() = prefs.getInt("usenet_port", 563)
         set(value) { prefs.edit().putInt("usenet_port", value.coerceIn(1, 65535)).apply() }
@@ -2662,12 +3235,41 @@ class PlatformPrefs @Inject constructor(
     var usenetPass: String
         get() = secGetGlobal("usenet_pass")
         set(value) { secPutGlobal("usenet_pass", value.trim()) }
+    // U2 (JOTV 1.0.31 item 6, lote v1.54.0): PROVEDOR DE RESERVA — artigo que
+    // faltou, veio com CRC errado ou truncado no provedor principal é pedido
+    // a este segundo provedor antes de a fonte falhar. Opcional (em branco =
+    // sem reserva, comportamento de antes). Mesmo tratamento do principal:
+    // usuário/senha cifrados no cofre (SECRET_GLOBAL_KEYS do AotvBackup),
+    // host/porta/SSL globais.
+    var usenetBackupHost: String
+        // Mesma normalização do provedor principal (JOTV 1.0.33, lote 10).
+        get() = NntpHost.normalizar(prefs.getString("usenet_host_backup", "") ?: "")
+        set(value) { prefs.edit().putString("usenet_host_backup", NntpHost.normalizar(value)).apply() }
+    var usenetBackupPort: Int
+        get() = prefs.getInt("usenet_port_backup", 563)
+        set(value) { prefs.edit().putInt("usenet_port_backup", value.coerceIn(1, 65535)).apply() }
+    var usenetBackupSsl: Boolean
+        get() = prefs.getBoolean("usenet_ssl_backup", true)
+        set(value) { prefs.edit().putBoolean("usenet_ssl_backup", value).apply() }
+    var usenetBackupUser: String
+        get() = secGetGlobal("usenet_user_backup")
+        set(value) { secPutGlobal("usenet_user_backup", value.trim()) }
+    var usenetBackupPass: String
+        get() = secGetGlobal("usenet_pass_backup")
+        set(value) { secPutGlobal("usenet_pass_backup", value.trim()) }
     var newznabBase: String
         get() = prefs.getString("newznab_base", "")?.trim().orEmpty()
         set(value) { prefs.edit().putString("newznab_base", value.trim().trimEnd('/')).apply() }
     var newznabApiKey: String
         get() = secGetGlobal("newznab_apikey")
         set(value) { secPutGlobal("newznab_apikey", value.trim()) }
+    // U1 (JOTV 1.0.31, lote v1.54.0): VÁRIOS indexadores Newznab — a lista
+    // serializada (uma linha por indexador; campos URL-encodados separados
+    // por |) vai no COFRE, com a mesma proteção da chave singular antiga.
+    // Sintaxe/ migração em [UsenetIndexers.load]/[UsenetIndexers.save].
+    var usenetIndexersJson: String
+        get() = secGetGlobal("usenet_indexers_v1")
+        set(value) { secPutGlobal("usenet_indexers_v1", value) }
     /** User agent do cliente NNTP/Newznab — editável, como o JOTV 1.0.28 pede. */
     var usenetUserAgent: String
         get() = prefs.getString("usenet_ua", "")?.trim().takeUnless { it.isNullOrBlank() }
@@ -3329,6 +3931,64 @@ class PlatformPrefs @Inject constructor(
         get() = _playerEngine.value
         set(value) { prefs.edit().putString(sk("pref_player_engine"), value).apply(); _playerEngine.value = value }
 
+    // CinemaOS 11 (lote v1.54.0, correção do review) — prova do Fix A,
+    // GLOBAL (é do APARELHO, não do perfil): o `mpv.create()` do Libmpv
+    // sobreviveu pelo menos uma vez aqui. O crash nativo do relato (6× no
+    // mesmo passo, v1.53.0/99) acontece DENTRO do create, então sobreviver
+    // a ele é a prova — o [com.aotv.app.ui.movies.MpvPlayer] seta a flag
+    // logo após o passo "init: mpv.create() ok" do MpvStepLog. Enquanto
+    // falsa, o modo Automático ([PlayerEngineMode.AUTO]) NUNCA roteia
+    // anime p/ o Libmpv (cai no ExoPlayer) — o mpv fica "desabilitado na
+    // prática" p/ o Auto, como a spec do item 11 exige até o Fix A passar
+    // no aparelho.
+    private val _mpvCreateProven = MutableStateFlow(prefs.getBoolean("pref_mpv_create_proven_v1", false))
+    /** O `mpv.create()` já sobreviveu neste aparelho (prova do Fix A). */
+    val mpvCreateProvenFlow: StateFlow<Boolean> = _mpvCreateProven.asStateFlow()
+    var mpvCreateProven: Boolean
+        // Correção do review do lote 8: o getter lê do DISCO a cada acesso —
+        // a flag é escrita por OUTRA instância (o PlatformPrefs descartável
+        // do MpvPlayer), e o fluxo do singleton nasce uma vez só na
+        // construção; ler do fluxo deixava o call site preso em `false` até
+        // o processo morrer (o destrave só valeria depois de reiniciar o
+        // app). Mesmo padrão das prefs "lidas do disco a cada acesso, sem
+        // fluxo" que o arquivo já usa (subtitleOn etc.). O fluxo continua
+        // sendo atualizado no set, p/ quem observar.
+        get() = prefs.getBoolean("pref_mpv_create_proven_v1", false)
+        set(value) { prefs.edit().putBoolean("pref_mpv_create_proven_v1", value).apply(); _mpvCreateProven.value = value }
+
+    // ── CinemaOS 9 (lote v1.54.0): cache de VOD em disco — GLOBAL (é do
+    // APARELHO, não do perfil). "off" (padrão) | "auto" (25% do espaço
+    // livre, teto 2 GB) | "manual" (o valor de pref_vod_cache_manual_bytes).
+    // Tamanho entre 100 MB e 64 GB, sempre respeitando a reserva de 1 GB
+    // livre ([com.aotv.app.ui.movies.VodCacheSizing]). O cache só vale no
+    // ExoPlayer (VOD; não vale p/ TV ao vivo, torrent nem Libmpv) e o
+    // tamanho muda só na próxima abertura do app (o evictor LRU nasce com
+    // o tamanho da 1ª criação no processo).
+    private val _vodCacheMode = MutableStateFlow(prefs.getString("pref_vod_cache_mode", "off") ?: "off")
+    /** Modo do cache de VOD ("off" | "auto" | "manual"). */
+    val vodCacheModeFlow: StateFlow<String> = _vodCacheMode.asStateFlow()
+    var vodCacheMode: String
+        get() = _vodCacheMode.value
+        set(value) { prefs.edit().putString("pref_vod_cache_mode", value).apply(); _vodCacheMode.value = value }
+
+    private val _vodCacheManualBytes = MutableStateFlow(prefs.getLong("pref_vod_cache_manual_bytes", 2L * 1024 * 1024 * 1024))
+    /** Tamanho escolhido no modo manual (bytes; clamps em VodCacheSizing). */
+    val vodCacheManualBytesFlow: StateFlow<Long> = _vodCacheManualBytes.asStateFlow()
+    var vodCacheManualBytes: Long
+        get() = _vodCacheManualBytes.value
+        set(value) { prefs.edit().putLong("pref_vod_cache_manual_bytes", value).apply(); _vodCacheManualBytes.value = value }
+
+    // ── CinemaOS 14 (lote v1.54.0): modelo do nome da fonte debrid — GLOBAL
+    // (é do APARELHO, não do perfil). Modelo com {placeholders} que a folha
+    // de fontes usa para montar o nome exibido das fontes de torrent (que o
+    // debrid resolve). Vazio (padrão) = o nome de sempre, sem reescrever
+    // nada. Lido do DISCO a cada acesso (mesmo padrão de mpvCreateProven):
+    // é editado na tela de Debrid e consumido nos ViewModels — sem fluxo
+    // preso a uma instância só.
+    var debridNameTemplate: String
+        get() = prefs.getString("pref_debrid_name_template", "").orEmpty()
+        set(value) { prefs.edit().putString("pref_debrid_name_template", value).apply() }
+
     // Decoder de vídeo: "hw" (só hardware) ou "hw_fallback" (tenta outro
     // decoder de plataforma se o de hardware falhar ao iniciar). NÃO há
     // modo SW: exigiria a extensão FFmpeg do Media3, não incluída
@@ -3385,6 +4045,18 @@ class PlatformPrefs @Inject constructor(
     var playerAutoSkip: Boolean
         get() = _playerAutoSkip.value
         set(value) { prefs.edit().putBoolean(sk("pref_player_auto_skip"), value).apply(); _playerAutoSkip.value = value }
+
+    // CinemaOS item 26 (lote 10): QUAIS segmentos o pulo automático pode
+    // pular ("intro,outro" = os dois, como antes; "" = nenhum). Branco na
+    // PREF é "nenhum" — o default de quem nunca mexeu é "intro,outro".
+    private val _playerAutoSkipTypes = MutableStateFlow(
+        prefs.getString(sk("pref_player_auto_skip_types"), "intro,outro") ?: "intro,outro",
+    )
+    /** CSV dos segmentos que o pulo automático pode pular (ver [com.aotv.app.ui.movies.AutoSkipTypes]). */
+    val playerAutoSkipTypesFlow: StateFlow<String> = _playerAutoSkipTypes.asStateFlow()
+    var playerAutoSkipTypes: String
+        get() = _playerAutoSkipTypes.value
+        set(value) { prefs.edit().putString(sk("pref_player_auto_skip_types"), value).apply(); _playerAutoSkipTypes.value = value }
 
     private val _playerUpNext = MutableStateFlow(prefs.getBoolean(sk("pref_player_up_next"), true))
     /** Cartão "A seguir" no fim do episódio (o avanço automático continua sendo `pref_player_auto_next`). */
@@ -4409,6 +5081,33 @@ class PlatformPrefs @Inject constructor(
         saveLayout(cur.map { if (it.key in keys) it.copy(enabled = on) else it })
     }
 
+    /** Fixa (ou solta) a fileira no TOPO da Início (OwnTV/CinemaOS item 27, lote v1.54.0). */
+    fun setHomeRowPinned(key: String, pinned: Boolean) {
+        // Gêneros nunca fixa (item 27): carrega sem fim, com ela no topo as
+        // fileiras de baixo nunca apareceriam (a tela nem mostra o botão nela).
+        if (key == SystemRow.GENRES.key) return
+        val cur = homeLayout
+        if (cur.none { it.key == key }) return
+        saveLayout(cur.map { if (it.key == key) it.copy(pinned = pinned) else it })
+    }
+
+    // OwnTV item 32 (lote v1.54.0): estilo da fileira de tendências e modo da
+    // fileira de esportes ao vivo — por perfil, como o layout da Início.
+
+    /** Como a fileira Em alta aparece: 0 pôsteres (fileira de sempre), 1 SÓ no destaque (as fileiras saem da Início). */
+    private val _homeTrendingStyle = MutableStateFlow(prefs.getInt(sk("home_trending_style"), 0))
+    val homeTrendingStyleFlow: StateFlow<Int> = _homeTrendingStyle.asStateFlow()
+    var homeTrendingStyle: Int
+        get() = _homeTrendingStyle.value
+        set(value) { val v = value.coerceIn(0, 1); prefs.edit().putInt(sk("home_trending_style"), v).apply(); _homeTrendingStyle.value = v }
+
+    /** Fileira de esportes ao vivo: 0 cartões (agora + próximos), 1 só o que está rolando agora. */
+    private val _homeLiveRowMode = MutableStateFlow(prefs.getInt(sk("home_live_row_mode"), 0))
+    val homeLiveRowModeFlow: StateFlow<Int> = _homeLiveRowMode.asStateFlow()
+    var homeLiveRowMode: Int
+        get() = _homeLiveRowMode.value
+        set(value) { val v = value.coerceIn(0, 1); prefs.edit().putInt(sk("home_live_row_mode"), v).apply(); _homeLiveRowMode.value = v }
+
     /** Dá outro nome à fileira. Vazio volta ao nome original. */
     fun renameHomeRow(key: String, title: String) =
         saveLayout(homeLayout.map { if (it.key == key) it.copy(title = title.trim().take(60)) else it })
@@ -4438,6 +5137,12 @@ class PlatformPrefs @Inject constructor(
         @Suppress("SENSELESS_COMPARISON")
         if (_homeLayout == null) return
         migratePlayerButtonsV127()
+        // OwnTV item 21 (lote v1.54.0): troca de perfil RE-TRAVA os PINs de
+        // sessão — "um PIN correto as libera até você sair do aplicativo ou
+        // trocar de perfil". selectProfile passa por aqui; o init também (o
+        // app abrindo já começa travado).
+        _settingsPinUnlocked.value = false
+        _categoryPinUnlocked.value = false
         // Coleções são do perfil. Troca de perfil passa por aqui e recarrega as dele.
         _collections.value = readCollections()
         _homeLayout.value = computeLayout()
@@ -4543,6 +5248,7 @@ class PlatformPrefs @Inject constructor(
         _playerBuffer.value = prefs.getString(sk("pref_player_buffer"), "normal") ?: "normal"
         _playerAutoSync.value = prefs.getBoolean(sk("pref_player_autosync"), false)
         _playerAutoSkip.value = prefs.getBoolean(sk("pref_player_auto_skip"), false)
+        _playerAutoSkipTypes.value = prefs.getString(sk("pref_player_auto_skip_types"), "intro,outro") ?: "intro,outro"
         _playerUpNext.value = prefs.getBoolean(sk("pref_player_up_next"), true)
         _playerEqualizer.value = prefs.getBoolean(sk("pref_player_equalizer"), false)
         _playerEqPreset.value = prefs.getString(sk("pref_player_eq_preset"), "flat") ?: "flat"
@@ -4597,6 +5303,8 @@ class PlatformPrefs @Inject constructor(
         _liveGuideHoursBack.value = prefs.getInt(sk("live_guide_hours_back"), 1).coerceIn(0, 24)
         _liveRefreshListsHours.value = prefs.getInt(sk("live_refresh_lists_hours"), 24).coerceIn(1, 168)
         _liveRefreshEpgHours.value = prefs.getInt(sk("live_refresh_epg_hours"), 12).coerceIn(1, 168)
+        _liveRefreshEpgMode.value = prefs.getInt(sk("live_refresh_epg_mode"), 0).coerceIn(0, 4)
+        _liveEpgUseFeedLogos.value = prefs.getBoolean(sk("live_epg_use_feed_logos"), false)
         _liveShowLogos.value = prefs.getBoolean(sk("live_show_logos"), true)
         _liveShowNames.value = prefs.getBoolean(sk("live_show_names"), true)
         _liveShowNumbers.value = prefs.getBoolean(sk("live_show_numbers"), false)
@@ -4605,6 +5313,9 @@ class PlatformPrefs @Inject constructor(
         _liveInContinue.value = prefs.getBoolean(sk("live_in_continue"), true)
         _liveRememberAudio.value = prefs.getBoolean(sk("live_remember_audio"), true)
         _liveCatchupHls.value = prefs.getBoolean(sk("live_catchup_hls"), false)
+        // OwnTV 9/10 (lote v1.54.0): timeshift local (0 = desligado, 0-60) e prévia.
+        _liveTimeshiftMin.value = prefs.getInt(sk("live_timeshift_min"), 0).coerceIn(0, 60)
+        _liveListPreview.value = prefs.getBoolean(sk("live_list_preview"), false)
         // Lote 9 — Hub da Live TV (v1.19.0): grupos favoritos, por perfil.
         _liveGroupFavorites.value = readStringList("live_group_favorites_v1")
         // Lote 11 (v1.21.0): grupos trancados com o PIN dos pais, por perfil.

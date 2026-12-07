@@ -2,6 +2,7 @@ package com.aotv.app.data.local
 
 import com.aotv.app.data.collections.MediaCollection
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Test
 
 class HomeLayoutCollectionsTest {
@@ -28,6 +29,18 @@ class HomeLayoutCollectionsTest {
         assertEquals("a", a.collectionId)
         assertEquals("Meu nome", a.displayTitle)
         assertEquals("Estúdios", a.defaultTitle)
+    }
+
+    @Test
+    fun generosNuncaFixa() {
+        // Correção do review do lote 16+17: "Gêneros" fixada ia para o TOPO
+        // (normalize aplica genresLast antes de separar as fixadas) e as
+        // fileiras de baixo nunca apareciam — a marca é ignorada e limpa.
+        val saved = HomeLayout.default(emptyList())
+            .map { if (it.key == SystemRow.GENRES.key) it.copy(pinned = true) else it }
+        val out = HomeLayout.normalize(saved, emptySet(), emptyList(), emptySet(), emptyList())
+        assertEquals(SystemRow.GENRES.key, out.last().key)
+        assertFalse(out.first { it.key == SystemRow.GENRES.key }.pinned)
     }
 
     @Test

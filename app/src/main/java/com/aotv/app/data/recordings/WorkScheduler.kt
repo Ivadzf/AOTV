@@ -107,6 +107,14 @@ object WorkScheduler {
     const val REMINDER_GAME = "game"
 
     /**
+     * Lembrete MANUAL de programa (OwnTV item 15, lote v1.54.0) — o "Lembrar"
+     * do guia. O id do [ManualReminder] vai no [KEY_REMINDER_ID]; a antecedência
+     * e o modo são lidos NA HORA do disparo (mudar de ideia não recria o lembrete).
+     */
+    const val REMINDER_PROGRAM = "program"
+    const val KEY_REMINDER_ID = "reminder_id"
+
+    /**
      * Agenda o disparo de uma gravação p/ o início da janela (programa −
      * antecedência da pref). Único por gravação, KEEP = agendar 2x não duplica.
      * false = não conseguiu enfileirar (o caminho com-o-app-aberto continua valendo).
@@ -153,11 +161,13 @@ object WorkScheduler {
 
     /**
      * Agenda os lembretes dos episódios e os alertas dos jogos que ainda vão
-     * começar (1 min antes). Um trabalho único por episódio/jogo, KEEP. O
-     * texto é recalculado pelo worker na hora de avisar. Episódios fora da
-     * janela (±1 min do início) não são agendados — o in-app também não
-     * avisaria. [gameAlerts] desliga só os alertas de jogo (a pref
-     * `sports_game_alerts`); o lembrete de episódio não tem toggle.
+     * começar (antecedência da pref `reminder_lead_min`, OwnTV item 15 — era
+     * fixo em 1 min). Um trabalho único por episódio/jogo, KEEP. O texto é
+     * recalculado pelo worker na hora de avisar (com a MESMA antecedência,
+     * lida das prefs de novo). Episódios fora da janela (±antecedência) não
+     * são agendados — o in-app também não avisaria. [gameAlerts] desliga só
+     * os alertas de jogo (a pref `sports_game_alerts`); o lembrete de
+     * episódio não tem toggle.
      */
     fun scheduleReminders(
         context: Context,
@@ -166,12 +176,13 @@ object WorkScheduler {
         gameAlerts: Boolean,
     ): Boolean = runCatching {
         val appContext = context.applicationContext
+        val lead = PlatformPrefs(appContext).reminderLeadMin * 60_000L
         val now = System.currentTimeMillis()
         val wm = WorkManager.getInstance(appContext)
         episodes.forEach { entry ->
             if (entry.isLastAired) return@forEach
-            val fireAt = entry.atMs - RecordingReminders.REMINDER_MS
-            if (entry.atMs < now - RecordingReminders.REMINDER_MS) return@forEach
+            val fireAt = entry.atMs - lead
+            if (entry.atMs < now - lead) return@forEach
             val req = OneTimeWorkRequestBuilder<ReminderWorker>()
                 .setInitialDelay((fireAt - now).coerceAtLeast(0L), TimeUnit.MILLISECONDS)
                 .setInputData(
@@ -195,8 +206,8 @@ object WorkScheduler {
         }
         if (!gameAlerts) return@runCatching true
         games.forEach { game ->
-            val fireAt = game.startMs - RecordingReminders.REMINDER_MS
-            if (game.startMs < now - RecordingReminders.REMINDER_MS) return@forEach
+            val fireAt = game.startMs - lead
+            if (game.startMs < now - lead) return@forEach
             val req = OneTimeWorkRequestBuilder<ReminderWorker>()
                 .setInitialDelay((fireAt - now).coerceAtLeast(0L), TimeUnit.MILLISECONDS)
                 .setInputData(
@@ -217,6 +228,53 @@ object WorkScheduler {
                 ExistingWorkPolicy.KEEP, req,
             )
         }
+        true
+    }.getOrDefault(false)
+
+    /**
+     * Agenda os lembretes MANUAIS de programa (OwnTV item 15, lote v1.54.0):
+     * um trabalho único por lembrete do guia ("Lembrar"), p/ disparar na
+     * antecedência da pref. A antecedência e o modo são lidos NA HORA do
+     * disparo pelo worker — mudar de ideia nas Configurações não recria o
+     * lembrete. Lembrete cuja janela já passou não é agendado.
+     */
+    fun scheduleProgramReminders(context: Context): Boolean = runCatching {
+        val appContext = context.applicationContext
+        val prefs = PlatformPrefs(appContext)
+        val lead = prefs.reminderLeadMin * 60_000L
+        val now = System.currentTimeMillis()
+        val wm = WorkManager.getInstance(appContext)
+        RecordingStore(appContext).manualReminders().forEach { r ->
+            if (r.startMs + lead <= now) return@forEach
+            val fireAt = r.startMs - lead
+            val req = OneTimeWorkRequestBuilder<ReminderWorker>()
+                .setInitialDelay((fireAt - now).coerceAtLeast(0L), TimeUnit.MILLISECONDS)
+                .setInputData(
+                    workDataOf(
+                        KEY_REMINDER_TYPE to REMINDER_PROGRAM,
+                        KEY_REMINDER_KEY to RecordingReminders.reminderKeyForManual(r),
+                        KEY_REMINDER_ID to r.id,
+                        KEY_REMINDER_TITLE to r.programTitle,
+                        KEY_REMINDER_CHANNEL_ID to r.channelId,
+                        KEY_REMINDER_CHANNEL_NAME to r.channelName,
+                        KEY_REMINDER_START_MS to r.startMs,
+                        KEY_REMINDER_STOP_MS to r.stopMs,
+                    ),
+                )
+                .addTag("aotv-reminder")
+                .build()
+            wm.enqueueUniqueWork(programReminderName(r.id), ExistingWorkPolicy.KEEP, req)
+        }
+        true
+    }.getOrDefault(false)
+
+    /** Nome do trabalho único do lembrete manual de id [id]. */
+    fun programReminderName(id: String) = "${UNIQUE_REMINDER_PREFIX}program:$id"
+
+    /** Cancela um trabalho único de lembrete ("Esquecer" do guia). Sem efeito sem trabalho. */
+    fun cancelReminder(context: Context, uniqueName: String): Boolean = runCatching {
+        if (uniqueName.isBlank()) return@runCatching false
+        WorkManager.getInstance(context.applicationContext).cancelUniqueWork(uniqueName)
         true
     }.getOrDefault(false)
 
@@ -351,6 +409,22 @@ object WorkScheduler {
         runCatching {
             context.getSharedPreferences(GAME_SCORES_PREFS, Context.MODE_PRIVATE).edit()
                 .putStringSet(KEY_GAME_LIVE, live).apply()
+        }
+    }
+
+    // OwnTV item 16 (lote v1.54.0) — intervalo avisado (ESPN declara
+    // GameStatus.HALFTIME; 1x por jogo). Mesmo arquivo do estado do vigia.
+    private const val KEY_GAME_HALFTIME = "halftime_v1"
+
+    internal fun readGameHalftime(context: Context): Set<String> = runCatching {
+        context.getSharedPreferences(GAME_SCORES_PREFS, Context.MODE_PRIVATE)
+            .getStringSet(KEY_GAME_HALFTIME, emptySet()).orEmpty()
+    }.getOrDefault(emptySet())
+
+    internal fun writeGameHalftime(context: Context, seen: Set<String>) {
+        runCatching {
+            context.getSharedPreferences(GAME_SCORES_PREFS, Context.MODE_PRIVATE).edit()
+                .putStringSet(KEY_GAME_HALFTIME, seen).apply()
         }
     }
 }
