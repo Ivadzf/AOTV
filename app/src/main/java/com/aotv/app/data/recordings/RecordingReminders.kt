@@ -54,6 +54,9 @@ object RecordingReminders {
     /** "em 1 minuto" / "em 5 minutos" — arredonda p/ cima (0,5 min vira "1"). */
     fun minutosAte(atrasoMs: Long): Int = ((atrasoMs + 59_999) / 60_000L).toInt().coerceAtLeast(1)
 
+    /** "1 minuto" / "N minutos" — singular no 1 (R1 do review do lote 15). */
+    fun minutosTexto(minutos: Int): String = if (minutos == 1) "1 minuto" else "$minutos minutos"
+
     /**
      * Texto do lembrete do episódio no instante [now]. null = fora da janela
      * (±[leadMs], default 1 min) — não há o que avisar.
@@ -63,9 +66,9 @@ object RecordingReminders {
         val startedAgo = now - entry.atMs
         return when {
             untilStart in 0..leadMs -> if (hideSpoilers) {
-                "Um episódio de ${entry.title} começa em ${minutosAte(untilStart)} minutos"
+                "Um episódio de ${entry.title} começa em ${minutosTexto(minutosAte(untilStart))}"
             } else {
-                "${entry.title} — ${entry.seLabel} começa em ${minutosAte(untilStart)} minutos"
+                "${entry.title} — ${entry.seLabel} começa em ${minutosTexto(minutosAte(untilStart))}"
             }
             startedAgo in 0..leadMs -> if (hideSpoilers) {
                 "Um episódio de ${entry.title} começou agora"
@@ -81,7 +84,7 @@ object RecordingReminders {
         val untilStart = game.startMs - now
         val startedAgo = now - game.startMs
         return when {
-            untilStart in 0..leadMs -> "Jogo começa em ${minutosAte(untilStart)} minutos: ${game.title} (${game.channelName})"
+            untilStart in 0..leadMs -> "Jogo começa em ${minutosTexto(minutosAte(untilStart))}: ${game.title} (${game.channelName})"
             startedAgo in 0..leadMs -> "Jogo começou agora: ${game.title} (${game.channelName})"
             else -> null
         }
@@ -100,7 +103,7 @@ object RecordingReminders {
         val untilStart = r.startMs - now
         val startedAgo = now - r.startMs
         val base = when {
-            untilStart in 0..leadMs -> "${r.programTitle} começa em ${minutosAte(untilStart)} minutos"
+            untilStart in 0..leadMs -> "${r.programTitle} começa em ${minutosTexto(minutosAte(untilStart))}"
             startedAgo in 0..leadMs -> "${r.programTitle} começou agora"
             else -> return null
         }

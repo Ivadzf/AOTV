@@ -188,6 +188,10 @@ internal val SCOPED_KEYS = listOf(
     // Lote 8 — Esportes, Gravações e Calendário (v1.18.0).
     "sports_show", "sports_hide_scores", "sports_score_delay_sec",
     "sports_live_scores", "sports_game_alerts",
+    // Lote v1.54.0 (OwnTV item 16): tipo de evento do alerta de jogo —
+    // por perfil, como o master "sports_game_alerts" (viajam no backup e
+    // morrem com o perfil).
+    "sports_alert_goals", "sports_alert_halftime", "sports_alert_fulltime",
     // Lote 13 — Esportes parte 2 (v1.23.0): Fix Channel — override
     // jogo/rede/time → canal (mapa JSON, por perfil, no padrão de
     // "live_audio_v1"). Só ids de canal das listas do usuário.
@@ -200,6 +204,9 @@ internal val SCOPED_KEYS = listOf(
     "sports_tab_leagues_known_v1",
     "record_start_early_min", "record_run_late_min", "record_keep_episodes",
     "record_low_space_mb", "record_notifications",
+    // Lote v1.54.0 (OwnTV itens 14/15): reserva de conexão das gravações e
+    // antecedência/modo dos lembretes — por perfil, como as irmãs acima.
+    "recording_reserve_connection", "reminder_lead_min", "reminder_mode",
     // Lote 20 (v1.30.0): mover p/ o destino ao concluir (grava local e move)
     // e os times cujos jogos são gravados sozinhos.
     "record_move_to_destination", "record_team_games_v1",

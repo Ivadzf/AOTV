@@ -1529,7 +1529,9 @@ private fun LayoutPage(
             com.aotv.app.ui.common.SettingsRow(
                 icon = Icons.Default.SportsSoccer,
                 title = "Avisar gol (placar mudou)",
-                sub = if (sportsGoals) "Avisa quando o placar muda nos jogos que você acompanha"
+                // R12 do review: os três avisos de baixo SÓ valem com o master
+                // "Alertas de jogo" ligado (sem ele o vigia nem roda).
+                sub = if (sportsGoals) "Avisa quando o placar muda nos jogos que você acompanha (os três avisos só valem com \"Alertas de jogo\" ligado)"
                     else "Sem aviso de placar",
                 trailing = { Switch(checked = sportsGoals, onCheckedChange = { viewModel.setSportsAlertGoals(it) }, modifier = Modifier.focusProperties { canFocus = false }) },
                 onClick = { viewModel.setSportsAlertGoals(!sportsGoals) },

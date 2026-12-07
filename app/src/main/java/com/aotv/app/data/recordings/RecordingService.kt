@@ -147,9 +147,11 @@ class RecordingService : Service() {
             }
             // OwnTV item 14 (lote v1.54.0) — os motivos de falha que NÃO são
             // da rede do stream: conflito (outra gravação no mesmo horário),
-            // rede medida (dados móveis) e reserva de conexão (o provedor no
-            // limite). Todos falham ANTES de abrir o arquivo — sem arquivo
-            // parcial, sem download perdido.
+            // rede medida (Wi-Fi medido também conta) e reserva de conexão
+            // (o provedor no limite). Conflito/reserva/rede medido falham
+            // ANTES de abrir o arquivo; DRM e espaço falham DEPOIS (o arquivo
+            // já existe) — o deletePartial de cada caminho de erro garante o
+            // resultado final: sem arquivo parcial ao fim.
             checarConflito(rec)
             checarRedeMedida()
             checarReservaDeConexao(rec)
@@ -206,27 +208,33 @@ class RecordingService : Service() {
      * gravação gravando — falha com o motivo em vez de gravar por cima.
      */
     private fun checarConflito(rec: ScheduledRecording) {
+        // R4 do review: a comparação usa a JANELA completa (com pré/pós-rolagem),
+        // não [startMs, stopMs) — duas gravações com intervalo folgado mas pré-
+        // rolagem longa colidem de verdade.
+        val myStart = rec.windowStart(prefs.recordStartEarlyMin)
         val myEnd = rec.windowEnd(prefs.recordRunLateMin)
         val outra = store.list().firstOrNull {
             it.id != rec.id &&
                 it.status == ScheduledRecording.STATUS_RECORDING &&
-                it.startMs < myEnd && rec.startMs < it.windowEnd(prefs.recordRunLateMin)
+                it.windowStart(prefs.recordStartEarlyMin) < myEnd &&
+                myStart < it.windowEnd(prefs.recordRunLateMin)
         } ?: return
         throw IOException("Conflito: outra gravação (\"${outra.programTitle}\") está no mesmo horário")
     }
 
     /**
      * REDE MEDIDA (OwnTV item 14): gravar consome ~1–3 GB/h — com o aparelho
-     * em dados móveis a gravação não começa, com o motivo claro. Sem rede
-     * nenhuma o check passa (a rede volta? o download falha com o motivo
-     * próprio de conexão, como sempre).
+     * numa rede medida a gravação não começa, com o motivo claro. Rede medida
+     * NÃO é só dados móveis: Wi-Fi com limite/captive também conta (é o que
+     * o NET_CAPABILITY_NOT_METERED declara — R5 do review). Sem rede nenhuma
+     * o check passa: o download falha com o motivo próprio de conexão.
      */
     private fun checarRedeMedida() {
         val cm = getSystemService(ConnectivityManager::class.java) ?: return
         val net = cm.activeNetwork ?: return
         val caps = cm.getNetworkCapabilities(net) ?: return
         if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)) {
-            throw IOException("Rede medida (dados móveis) — a gravação não começa para não consumir dados sem Wi-Fi")
+            throw IOException("Rede medida (sem Wi-Fi livre) — a gravação não começa para não consumir dados")
         }
     }
 

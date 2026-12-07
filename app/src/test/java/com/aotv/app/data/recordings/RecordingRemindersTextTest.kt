@@ -54,10 +54,11 @@ class RecordingRemindersTextTest {
     }
 
     @Test
-    fun `lead de 1 min (padrão) mantém o comportamento antigo`() {
+    fun `lead de 1 min (padrão) mantém o comportamento antigo — no SINGULAR`() {
         val start = 100_000L
         val text = RecordingReminders.reminderTextForEpisode(episodio(start), false, start - 60_000L, RecordingReminders.REMINDER_MS)
-        assertTrue(text!!.contains("começa em 1 minutos"))
+        assertTrue(text!!.contains("começa em 1 minuto"))
+        assertTrue(!text!!.contains("1 minutos"))
     }
 
     @Test
@@ -76,6 +77,13 @@ class RecordingRemindersTextTest {
         val text = RecordingReminders.reminderTextForGame(jogo(start), now = start - 15 * 60_000L, leadMs = 15 * 60_000L)
         assertTrue(text!!.contains("começa em 15 minutos"))
         assertTrue(text.contains("Time A x Time B"))
+    }
+
+    @Test
+    fun `minutosTexto singulariza o 1`() {
+        assertEquals("1 minuto", RecordingReminders.minutosTexto(1))
+        assertEquals("2 minutos", RecordingReminders.minutosTexto(2))
+        assertEquals("15 minutos", RecordingReminders.minutosTexto(15))
     }
 
     // ---------- lembrete manual e modo ----------
