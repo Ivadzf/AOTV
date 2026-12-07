@@ -121,9 +121,13 @@ fun LiveTvScreen(
     var pendingUnlockGroup by remember { mutableStateOf<String?>(null) }
     var pendingUnlockRemovesLock by remember { mutableStateOf(false) }
     var pendingPlayChannel by remember { mutableStateOf<String?>(null) }
-    // Grupo esperando a CRIAÇÃO do PIN (trancar sem PIN definido ainda).
+    // Grupo esperando o PIN (trancar sem PIN definido ainda).
     var pendingLockGroup by remember { mutableStateOf<String?>(null) }
     var showSetPinForLock by remember { mutableStateOf(false) }
+    // OwnTV item 21 (lote v1.54.0): com "Pedir o PIN nas alterações do toque
+    // longo" ligado, o cadeado do grupo (bloquear categoria) pede o PIN das
+    // Configurações ANTES — um PIN correto libera a sessão.
+    var pendingMenusAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     // Lote 23 item 14 (JOTV 1.0.22 §4.6): filtro por fonte de canal — estado
     // local da tela (sem pref). A fonte é a lista M3U/conta Xtream de origem
     // (LiveChannel.sourceId); o nome vem do JSON de fontes do repo ("aotv_live",
@@ -173,10 +177,19 @@ fun LiveTvScreen(
         if (sourceFilter.isNotBlank() && sourceOptions.none { it.first == sourceFilter }) sourceFilter = ""
     }
 
-    /** Tocar um canal respeitando o cadeado do grupo (só no celular). */
+    /** Tocar um canal respeitando o cadeado do grupo (só no celular).
+     *  OwnTV item 22 (lote v1.54.0): o cadeado casa o nome EXIBIDO do grupo
+     *  (custom da tela Personalizar, limpeza de prefixo) além do cru — o
+     *  grupo trancado continua trancado mesmo renomeado. */
+    val customNamesNow = prefs.liveGroupCustomNames
+    fun gruposDoCanal(c: com.aotv.app.data.live.LiveChannel): List<String> =
+        (LiveTvViewModel.groupNames(c, v.cleanGroupNames).map { BulkRename.nomeExibido(it, customNamesNow) } + c.group).distinct()
+    fun canalTrancado(c: com.aotv.app.data.live.LiveChannel): Boolean = gruposDoCanal(c).any { prefs.isLiveGroupLocked(it) }
+    fun canalLiberado(c: com.aotv.app.data.live.LiveChannel): Boolean = gruposDoCanal(c).any { it in unlockedGroups }
+
     fun playChannel(channel: com.aotv.app.data.live.LiveChannel) {
-        if (!isTv && prefs.isLiveGroupLocked(channel.group) && channel.group !in unlockedGroups) {
-            pendingUnlockGroup = channel.group
+        if (!isTv && canalTrancado(channel) && !canalLiberado(channel)) {
+            pendingUnlockGroup = gruposDoCanal(channel).firstOrNull { prefs.isLiveGroupLocked(it) } ?: channel.group
             pendingUnlockRemovesLock = false
             pendingPlayChannel = channel.id
         } else if (com.aotv.app.data.remote.AddonTvCatalogs.isAddonTvChannelId(channel.id)) {
@@ -227,13 +240,17 @@ fun LiveTvScreen(
             )
         } else {
             com.aotv.app.ui.settings.VerifyPinDialog(
-                title = "PIN dos pais",
+                // OwnTV item 21 (lote v1.54.0): "cada bloqueio tem o seu próprio
+                // PIN" — o grupo trancado pede o PIN das CATEGORIAS quando
+                // definido; sem PIN de categoria, cai no PIN dos pais (os
+                // grupos trancados do Lote 11 continuam abrindo com ele).
+                title = if (prefs.hasCategoryPin) "PIN das categorias" else "PIN dos pais",
                 onConfirm = { pin ->
-                    if (prefs.isParentalLockedOut) {
+                    if (prefs.isParentalLockedOut && !prefs.hasCategoryPin) {
                         pinLockedUntilMs = prefs.parentalLockoutUntilMs
                         false
-                    } else if (prefs.checkParentalPin(pin)) {
-                        prefs.resetParentalPinFailures()
+                    } else if (prefs.checkCategoryAccessPin(pin)) {
+                        prefs.unlockCategoryForSession()
                         if (pendingUnlockRemovesLock) prefs.unlockLiveGroup(group)
                         else unlockedGroups = unlockedGroups + group
                         pendingPlayChannel?.let { playChannelById(it) }
@@ -241,7 +258,7 @@ fun LiveTvScreen(
                         pendingUnlockGroup = null
                         true
                     } else {
-                        prefs.recordParentalPinFailure()
+                        if (!prefs.hasCategoryPin) prefs.recordParentalPinFailure()
                         pinLockedUntilMs = prefs.parentalLockoutUntilMs
                         false
                     }
@@ -252,14 +269,33 @@ fun LiveTvScreen(
     }
     if (showSetPinForLock) {
         com.aotv.app.ui.settings.SetPinDialog(
-            title = "Criar PIN dos pais",
+            // OwnTV item 21: trancar categoria sem PIN nenhum cria o PIN das
+            // CATEGORIAS (o bloqueio de categoria tem o PIN dele — não o dos
+            // pais, que continua só p/ sair do infantil e Addons/TMDB/Aparelho).
+            title = "Criar PIN das categorias",
             onSet = { pin ->
-                prefs.setParentalPin(pin)
+                prefs.setCategoryPin(pin)
+                prefs.unlockCategoryForSession()
                 pendingLockGroup?.let { prefs.toggleLiveGroupLocked(it) }
                 pendingLockGroup = null
                 showSetPinForLock = false
             },
             onDismiss = { pendingLockGroup = null; showSetPinForLock = false },
+        )
+    }
+    // OwnTV item 21: o PIN das Configurações antes da alteração do toque longo.
+    pendingMenusAction?.let { acao ->
+        com.aotv.app.ui.settings.VerifyPinDialog(
+            title = "PIN das Configurações",
+            onConfirm = { pin ->
+                if (prefs.checkSettingsPin(pin)) {
+                    prefs.unlockSettingsForSession()
+                    acao()
+                    pendingMenusAction = null
+                    true
+                } else false
+            },
+            onDismiss = { pendingMenusAction = null },
         )
     }
 
@@ -530,15 +566,18 @@ fun LiveTvScreen(
                 lockedGroups = lockedGroups,
                 unlockedGroups = unlockedGroups,
                 onToggleGroupLock = { group ->
-                    if (prefs.isLiveGroupLocked(group)) {
-                        pendingUnlockGroup = group
-                        pendingUnlockRemovesLock = true
-                    } else if (!prefs.hasParentalPin) {
-                        pendingLockGroup = group
-                        showSetPinForLock = true
-                    } else {
-                        prefs.toggleLiveGroupLocked(group)
+                    fun fazer() {
+                        if (prefs.isLiveGroupLocked(group)) {
+                            pendingUnlockGroup = group
+                            pendingUnlockRemovesLock = true
+                        } else if (!prefs.hasCategoryAccessPin) {
+                            pendingLockGroup = group
+                            showSetPinForLock = true
+                        } else {
+                            prefs.toggleLiveGroupLocked(group)
+                        }
                     }
+                    if (prefs.menusPedemPin()) pendingMenusAction = { fazer() } else fazer()
                 },
                 onRequestUnlock = { group ->
                     pendingUnlockGroup = group

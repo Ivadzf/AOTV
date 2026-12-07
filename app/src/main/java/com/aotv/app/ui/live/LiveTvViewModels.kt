@@ -147,10 +147,19 @@ class LiveTvViewModel @Inject constructor(
         val epgById = display.associate { it.id to repo.epgForChannel(it.id) }
         val byId = display.associateBy { it.id }
         val clean = prefs.liveCleanGroupNames
+        // OwnTV item 22 (lote v1.54.0) — categorias personalizadas: nome
+        // custom (mapa original → exibido), grupos ocultos (fora dos cartões
+        // e da grade de grupos — os CANAIS seguem na lista "Todos" e na
+        // busca: ocultar categoria não é ocultar canal) e a ordem manual
+        // (tela Personalizar). Tudo por perfil.
+        val customNames = prefs.liveGroupCustomNames
+        val hiddenGroups = prefs.liveHiddenGroups.toSet()
+        fun nomesExibidos(c: LiveChannel): List<String> =
+            groupNames(c, clean).map { BulkRename.nomeExibido(it, customNames) }.distinct()
         val base = when {
             f == FAV -> display.filter { it.id in favs }
             f == RECENT -> st.recents.mapNotNull { byId[it] }
-            f.startsWith("g:") -> f.removePrefix("g:").let { g -> display.filter { g in groupNames(it, clean) } }
+            f.startsWith("g:") -> f.removePrefix("g:").let { g -> display.filter { g in nomesExibidos(it) } }
             else -> display
         }
         val needle = q.trim().lowercase()
@@ -162,9 +171,13 @@ class LiveTvViewModel @Inject constructor(
                 (epgById[it.id].orEmpty()).any { p -> p.title.lowercase().contains(needle) }
         }
         // Grupos na ordem em que aparecem na lista, com a contagem (uma passada só).
+        // OwnTV item 22: nome custom, ocultos fora e a ordem manual da tela
+        // Personalizar (quem não está na ordem gravada segue a natural).
         val counts = LinkedHashMap<String, Int>()
-        display.forEach { c -> groupNames(c, clean).forEach { g -> counts[g] = (counts[g] ?: 0) + 1 } }
-        val groups = counts.toList()
+        display.forEach { c -> nomesExibidos(c).forEach { g -> counts[g] = (counts[g] ?: 0) + 1 } }
+        val groups = BulkRename.ordenarGrupos(counts.keys.toList(), prefs.liveGroupOrder)
+            .filter { it !in hiddenGroups }
+            .map { it to (counts[it] ?: 0) }
         // Lote 9 (v1.19.0): canais por grupo p/ os cartões do hub — a lista
         // inteira, sem o filtro nem a busca (o hub só aparece sem filtro e
         // sem busca; com filtro/busca a tela segue com a grade plana).
@@ -174,8 +187,8 @@ class LiveTvViewModel @Inject constructor(
         }
         val groupedRows = LinkedHashMap<String, MutableList<LiveRow>>()
         allRows.forEach { row ->
-            groupNames(row.channel, clean).forEach { g ->
-                groupedRows.getOrPut(g) { mutableListOf() }.add(row)
+            nomesExibidos(row.channel).forEach { g ->
+                if (g !in hiddenGroups) groupedRows.getOrPut(g) { mutableListOf() }.add(row)
             }
         }
         View(

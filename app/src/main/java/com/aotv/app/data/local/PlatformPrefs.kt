@@ -168,6 +168,11 @@ internal val SCOPED_KEYS = listOf(
     // Lote 12 — Frente 2 (Player e fontes, v1.22.0): modo de tela padrão,
     // vista em ranking da folha de fontes e gravações marcadas como vistas.
     "pref_player_screen_mode", "pref_player_sources_ranked", "recordings_seen_v1",
+    // OwnTV itens 21 e 22 (lote v1.54.0) — PINs separados + categorias. Os
+    // hashes dos PINs novos vão também p/ SECRET_SCOPED_KEYS (segredo, como
+    // o parental_pin_hash); as personalizações de grupo são custo do perfil.
+    "settings_pin_hash_v1", "category_pin_hash_v1", "settings_lock_menus_v1",
+    "live_hidden_groups_v1", "live_group_names_v1", "live_group_order_v1",
     // Lote 3 — Página de detalhes: título em idioma original (v1.11.0).
     "pref_detail_original_title",
     // Lote 8 — Tela de detalhe (v1.18.0): toggles das seções novas.
@@ -1080,6 +1085,134 @@ class PlatformPrefs @Inject constructor(
         if (clean.isBlank()) return
         liveLockedGroups = liveLockedGroups - clean
     }
+
+    // ── OwnTV itens 21 e 22 (lote v1.54.0) — PINs separados + categorias ─────
+    // Três PINs, não um (evidência OwnTV: "cada bloqueio tem o seu próprio
+    // PIN, e nenhum abre outro"): PIN do perfil (pinHash, Lote 3), PIN das
+    // Configurações (config/backup/sync e alterações de toque longo) e PIN
+    // das categorias (grupos trancados e as alterações da tela Personalizar).
+    // Os dois novos ficam POR PERFIL, como hash (mesmo padrão do pinHash:
+    // SHA-256 com sal próprio — sais DIFERENTES p/ um hash não abrir outro).
+    // "" = PIN não definido (gate desligado).
+
+    private fun hashScopedPin(salt: String, pin: String): String {
+        val bytes = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(("$salt:$pin").toByteArray(Charsets.UTF_8))
+        return bytes.joinToString("") { "%02x".format(it) }
+    }
+
+    /** Hash do PIN das Configurações do perfil ativo. "" = não definido. */
+    var settingsPinHash: String
+        get() = prefs.getString(sk("settings_pin_hash_v1"), "").orEmpty()
+        private set(value) { prefs.edit().putString(sk("settings_pin_hash_v1"), value).apply() }
+
+    val hasSettingsPin: Boolean get() = settingsPinHash.isNotBlank()
+
+    fun setSettingsPin(pin: String) { settingsPinHash = hashScopedPin("aotv-settings-pin", pin) }
+
+    fun clearSettingsPin() { settingsPinHash = "" }
+
+    fun checkSettingsPin(pin: String): Boolean =
+        settingsPinHash.isNotBlank() && settingsPinHash == hashScopedPin("aotv-settings-pin", pin)
+
+    /** Hash do PIN das categorias do perfil ativo. "" = não definido. */
+    var categoryPinHash: String
+        get() = prefs.getString(sk("category_pin_hash_v1"), "").orEmpty()
+        private set(value) { prefs.edit().putString(sk("category_pin_hash_v1"), value).apply() }
+
+    val hasCategoryPin: Boolean get() = categoryPinHash.isNotBlank()
+
+    fun setCategoryPin(pin: String) { categoryPinHash = hashScopedPin("aotv-category-pin", pin) }
+
+    fun clearCategoryPin() { categoryPinHash = "" }
+
+    fun checkCategoryPin(pin: String): Boolean =
+        categoryPinHash.isNotBlank() && categoryPinHash == hashScopedPin("aotv-category-pin", pin)
+
+    /**
+     * PIN p/ grupos trancados: o das categorias quando definido (o bloqueio
+     * de categoria tem o PIN dele); SEM PIN de categoria, cai no PIN dos
+     * pais (compatibilidade com os grupos trancados do Lote 11, que usavam
+     * o PIN global).
+     */
+    fun checkCategoryAccessPin(pin: String): Boolean =
+        if (hasCategoryPin) checkCategoryPin(pin) else checkParentalPin(pin)
+
+    val hasCategoryAccessPin: Boolean get() = hasCategoryPin || hasParentalPin
+
+    // Liberação de sessão (OwnTV: "Um PIN correto as libera até você sair do
+    // aplicativo ou trocar de perfil"): flag EM MEMÓRIA — morre ao fechar o
+    // app e o selectProfile zera (troca de perfil re-trava).
+    private val _settingsPinUnlocked = MutableStateFlow(false)
+    val settingsPinUnlockedFlow: StateFlow<Boolean> = _settingsPinUnlocked.asStateFlow()
+    val settingsPinUnlocked: Boolean get() = _settingsPinUnlocked.value
+    fun unlockSettingsForSession() { _settingsPinUnlocked.value = true }
+
+    /** Mesma liberação de sessão p/ o PIN das categorias (tela Personalizar e destranco de grupo). */
+    private val _categoryPinUnlocked = MutableStateFlow(false)
+    val categoryPinUnlockedFlow: StateFlow<Boolean> = _categoryPinUnlocked.asStateFlow()
+    val categoryPinUnlocked: Boolean get() = _categoryPinUnlocked.value
+    fun unlockCategoryForSession() { _categoryPinUnlocked.value = true }
+
+    /**
+     * Toggle "Pedir o PIN das Configurações nas alterações do toque longo"
+     * (OwnTV settings_lock_menus): com isto ligado E o PIN das Configurações
+     * definido, as alterações de personalização que NÃO passam pelo hub
+     * (cadeado do grupo na aba Ao vivo, tela Personalizar, Gerenciar canais,
+     * Personalizar Início) pedem o PIN antes — um PIN correto libera a
+     * sessão. Favoritar e reproduzir nunca pedem.
+     */
+    private val _settingsLockMenus = MutableStateFlow(prefs.getBoolean(sk("settings_lock_menus_v1"), false))
+    val settingsLockMenusFlow: StateFlow<Boolean> = _settingsLockMenus.asStateFlow()
+    var settingsLockMenus: Boolean
+        get() = _settingsLockMenus.value
+        set(value) { prefs.edit().putBoolean(sk("settings_lock_menus_v1"), value).apply(); _settingsLockMenus.value = value }
+
+    /** O toque longo/personalização pede o PIN das Configurações agora? (ligado + PIN definido + sessão não liberada). */
+    fun menusPedemPin(): Boolean = settingsLockMenus && hasSettingsPin && !settingsPinUnlocked
+
+    // OwnTV item 22 — personalização de CATEGORIAS (grupos de canais), por
+    // perfil: ocultar, renomear (mapa nome original → nome exibido) e
+    // reordenar (lista de nomes na ordem escolhida; quem não está nela segue
+    // a ordem natural depois). Bloquear usa a lista liveLockedGroups de cima.
+    // A aba Ao vivo aplica na montagem da vista (LiveTvViewModel).
+
+    private val _liveHiddenGroups = MutableStateFlow(readStringList("live_hidden_groups_v1"))
+    /** Grupos ocultos na aba Ao vivo (some o cartão/grupo, não os canais da lista "Todos"). */
+    val liveHiddenGroupsFlow: StateFlow<List<String>> = _liveHiddenGroups.asStateFlow()
+    var liveHiddenGroups: List<String>
+        get() = _liveHiddenGroups.value
+        set(value) { writeStringList("live_hidden_groups_v1", value); _liveHiddenGroups.value = value }
+
+    fun toggleLiveGroupHidden(group: String) {
+        val clean = group.trim()
+        if (clean.isBlank()) return
+        liveHiddenGroups = if (clean in liveHiddenGroups) liveHiddenGroups - clean else liveHiddenGroups + clean
+    }
+
+    /** Mapa grupo original → nome exibido. Quem não está no mapa mostra o original. */
+    var liveGroupCustomNames: Map<String, String>
+        get() = readStringMap("live_group_names_v1")
+        set(value) { writeStringMap("live_group_names_v1", value) }
+
+    fun setLiveGroupName(original: String, custom: String) {
+        val m = liveGroupCustomNames.toMutableMap()
+        val clean = custom.trim()
+        if (clean.isBlank() || clean == original.trim()) m.remove(original.trim()) else m[original.trim()] = clean
+        liveGroupCustomNames = m
+    }
+
+    /**
+     * Ordem manual dos grupos (nomes originais). A tela Personalizar monta a
+     * lista COMPLETA na ordem exibida (com a troca ▲▼ aplicada) e grava aqui;
+     * quem não está na lista vem depois, na ordem natural
+     * ([com.aotv.app.ui.live.BulkRename.ordenarGrupos]).
+     */
+    private val _liveGroupOrder = MutableStateFlow(readStringList("live_group_order_v1"))
+    val liveGroupOrderFlow: StateFlow<List<String>> = _liveGroupOrder.asStateFlow()
+    var liveGroupOrder: List<String>
+        get() = _liveGroupOrder.value
+        set(value) { writeStringList("live_group_order_v1", value); _liveGroupOrder.value = value }
 
     // ── Lote 12 — Live TV parte 2 (v1.22.0, Frente 1) ─────────────────────
     // Multiview, gerenciar canais, Assign EPG + time shift e logo próprio
@@ -4659,6 +4792,12 @@ class PlatformPrefs @Inject constructor(
         @Suppress("SENSELESS_COMPARISON")
         if (_homeLayout == null) return
         migratePlayerButtonsV127()
+        // OwnTV item 21 (lote v1.54.0): troca de perfil RE-TRAVA os PINs de
+        // sessão — "um PIN correto as libera até você sair do aplicativo ou
+        // trocar de perfil". selectProfile passa por aqui; o init também (o
+        // app abrindo já começa travado).
+        _settingsPinUnlocked.value = false
+        _categoryPinUnlocked.value = false
         // Coleções são do perfil. Troca de perfil passa por aqui e recarrega as dele.
         _collections.value = readCollections()
         _homeLayout.value = computeLayout()

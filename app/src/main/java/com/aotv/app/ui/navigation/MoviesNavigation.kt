@@ -132,6 +132,10 @@ private sealed class MoviesRoute(val route: String) {
         fun create(channelId: String) = "movies_live_guide/" + android.net.Uri.encode(channelId)
     }
     object LiveChannelsManage : MoviesRoute("live_channels_manage")
+    // OwnTV item 22 (lote v1.54.0): Personalizar categorias — ocultar/mover/
+    // renomear/bloquear GRUPOS de canais + renomeação em massa. As alterações
+    // passam pelo gate do PIN (item 21) na rota.
+    object GroupsCustomize : MoviesRoute("live_groups_customize")
     // Esportes parte 2 (Lote 13, v1.23.0 — Frente 1): tabelas de ligas +
     // League Networks e a página do jogo (placar, gols, estatísticas,
     // escalações). A página do jogo leva liga + id do evento da ESPN.
@@ -722,6 +726,11 @@ fun MoviesNavigation(
             // Hub das Configurações (Fase A, Frente 2) — as páginas são movies_settings/{page}.
             composable(MoviesRoute.Settings.route) {
                 tvScale(isTV) {
+                    // OwnTV item 21 (lote v1.54.0): abrir as Configurações pede
+                    // o PIN delas quando definido — um PIN correto libera a
+                    // sessão (até sair do app ou trocar de perfil), então as
+                    // páginas seguintes abrem direto.
+                    com.aotv.app.ui.settings.SettingsPinGate(onBack = { navController.popBackStack() }) {
                     SettingsScreen(
                         onBack = { navController.popBackStack() },
                         onOpenPage = { navController.navigate(MoviesRoute.SettingsPage.create(it)) },
@@ -730,6 +739,7 @@ fun MoviesNavigation(
                             navController.navigate(MoviesRoute.SettingsPage.create(page, anchor))
                         },
                     )
+                    }
                 }
             }
 
@@ -759,6 +769,9 @@ fun MoviesNavigation(
                         // Lote 12 (v1.22.0 — Frente 1): gerenciar canais, a
                         // partir de Integrações → Multiview e canais.
                         onOpenLiveChannels = { navController.navigate(MoviesRoute.LiveChannelsManage.route) },
+                        // OwnTV item 22 (lote v1.54.0): Personalizar categorias,
+                        // a partir de Acompanhamento (junto dos PINs).
+                        onOpenGroupsCustomize = { navController.navigate(MoviesRoute.GroupsCustomize.route) },
                         // v1.45.0 (item 9): "Chaves pelo celular", a partir de Integrações.
                         onOpenKeysQr = { navController.navigate(MoviesRoute.SettingsPage.create(com.aotv.app.ui.settings.SettingsPageIds.KeysQr)) },
                         onOpenCollections = { navController.navigate(MoviesRoute.Collections.route) },
@@ -963,6 +976,21 @@ fun MoviesNavigation(
             }
             // Gerenciar canais (Lote 12, v1.22.0 — Frente 1): ocultar,
             // reordenar, renomear, Assign EPG, time shift e logo.
+            // OwnTV item 22 (lote v1.54.0): Personalizar categorias logo depois
+            // — com o gate do PIN (item 21) ANTES da tela: com o toggle "Pedir o
+            // PIN nas alterações do toque longo" ligado, pede o PIN das
+            // Configurações; senão, o PIN das categorias quando definido.
+            composable(MoviesRoute.GroupsCustomize.route) {
+                tvScale(isTV) {
+                    com.aotv.app.ui.settings.CategoryEditPinGate(
+                        onBack = { navController.popBackStack() },
+                    ) {
+                        com.aotv.app.ui.live.GroupsCustomizeScreen(
+                            onBack = { navController.popBackStack() },
+                        )
+                    }
+                }
+            }
             composable(MoviesRoute.LiveChannelsManage.route) {
                 tvScale(isTV) {
                     com.aotv.app.ui.live.LiveChannelManagerScreen(

@@ -65,6 +65,11 @@ object AotvBackup {
         // WireGuard/OpenVPN): segredo, como os tokens. A Frente 3 (VPN) é
         // dona de quem escreve a chave; o backup/sync só a carrega.
         "vpn_profiles_v1",
+        // OwnTV item 21 (lote v1.54.0) — hashes dos PINs por perfil (PIN das
+        // Configurações e PIN das categorias): segredo, como o hash do PIN
+        // dos pais (global). O backup sem segredos sai sem eles — restaurar
+        // pede configurar os PINs de novo, como as sessões.
+        "settings_pin_hash_v1", "category_pin_hash_v1",
     )
 
     /** Chaves do aparelho que são segredo: só entram com o toggle ligado. */

@@ -266,6 +266,9 @@ fun SettingsPageScreen(
     onOpenAccounts: () -> Unit = {},
     onOpenLive: () -> Unit = {},
     onOpenLiveChannels: () -> Unit = {},
+    // OwnTV item 22 (lote v1.54.0): "Personalizar categorias", a partir do
+    // Perfil (abaixo dos PINs). O gate do PIN entra na rota (MoviesNavigation).
+    onOpenGroupsCustomize: () -> Unit = {},
     onOpenCollections: () -> Unit = {},
     onOpenWatchParty: () -> Unit = {},
     // v1.45.0 (item 9): "Chaves pelo celular", a partir de Integrações.
@@ -290,19 +293,24 @@ fun SettingsPageScreen(
         SettingsPageIds.Streams -> StreamsPage(onBack, highlightAnchor = highlightAnchor)
         SettingsPageIds.Conteudo -> ConteudoPage(onOpenAddons, onOpenPlugins, onOpenKodiAddons, onOpenDebrid, onOpenMediaServers, onOpenAddonHealth, onBack, viewModel, highlightAnchor)
         SettingsPageIds.Integracoes -> IntegracoesPage(onOpenAccounts, onOpenLive, onBack, viewModel, highlightAnchor, onOpenLiveChannels, onOpenKeysQr = onOpenKeysQr)
-        SettingsPageIds.Acompanhamento -> AcompanhamentoPage(me.name, me.kids, onOpenProfiles, onBack, viewModel, highlightAnchor)
+        SettingsPageIds.Acompanhamento -> AcompanhamentoPage(me.name, me.kids, onOpenProfiles, onBack, viewModel, highlightAnchor, onOpenGroupsCustomize)
         SettingsPageIds.Aparencia -> AparenciaPage(onBack, onPlatformChanged, viewModel, highlightAnchor, onOpenReportProblem = onOpenReportProblem)
         SettingsPageIds.Reproducao -> ReproducaoPage(onBack, viewModel, highlightAnchor = highlightAnchor)
         SettingsPageIds.Mpv -> MpvPage(onBack, highlightAnchor = highlightAnchor)
         SettingsPageIds.Downloads -> DownloadsPage(onBack, viewModel, highlightAnchor)
-        SettingsPageIds.Backup -> BackupScreen(onBack, highlightAnchor = highlightAnchor)
+        // OwnTV item 21 (lote v1.54.0): "Cópia de segurança e restauração" e a
+        // sincronização local (aqui, "Chaves pelo celular") pedem o PIN das
+        // Configurações antes de abrir — cada bloqueio tem o seu próprio PIN.
+        // Com PIN definido e a sessão liberada (um OK no hub ou aqui), o gate
+        // entrega o conteúdo direto.
+        SettingsPageIds.Backup -> SettingsPinGate(onBack) { BackupScreen(onBack, highlightAnchor = highlightAnchor) }
         SettingsPageIds.Trackers -> TrackersScreen(onBack)
         SettingsPageIds.Vpn -> VpnScreen(onBack, highlightAnchor)
         SettingsPageIds.WatchParty -> WatchPartyScreen(onBack, highlightAnchor)
         SettingsPageIds.SocialHub -> SocialHubScreen(onBack, highlightAnchor, onOpenWatchParty = onOpenWatchParty)
         SettingsPageIds.Diagnostico -> DiagnosticsScreen(onBack, highlightAnchor, onOpenReportProblem = onOpenReportProblem, onOpenAddonHealth = onOpenAddonHealth)
         SettingsPageIds.RemoteTv -> RemoteTvScreen(onBack, highlightAnchor)
-        SettingsPageIds.KeysQr -> KeysQrScreen(onBack, highlightAnchor)
+        SettingsPageIds.KeysQr -> SettingsPinGate(onBack) { KeysQrScreen(onBack, highlightAnchor) }
         else -> PlaceholderPage(
             title = "Configurações",
             sub = null,
@@ -2828,6 +2836,8 @@ private fun AcompanhamentoPage(
     onBack: () -> Unit,
     viewModel: SettingsViewModel,
     highlightAnchor: String? = null,
+    // OwnTV item 22 (lote v1.54.0): abre a tela "Personalizar categorias".
+    onOpenGroupsCustomize: () -> Unit = {},
 ) {
     var showSetPin by remember { mutableStateOf(false) }
     val hasPin = viewModel.hasParentalPin
@@ -2838,6 +2848,18 @@ private fun AcompanhamentoPage(
     val lockedGroups by viewModel.liveLockedGroups.collectAsStateWithLifecycle()
     var showLockedGroups by remember { mutableStateOf(false) }
     var pendingRemoveLock by remember { mutableStateOf<String?>(null) }
+    // OwnTV item 21 (lote v1.54.0) — PINs separados: Configurações e categorias.
+    // Trocar/Desativar pedem o PIN atual DELE (evidência OwnTV: "Alterar PIN e
+    // Desativar pedem o PIN atual das configurações"); um PIN não abre outro.
+    val hasSettingsPin = viewModel.hasSettingsPin
+    val hasCategoryPin = viewModel.hasCategoryPin
+    val settingsLockMenus by viewModel.settingsLockMenus.collectAsStateWithLifecycle()
+    var pendingOldSettingsPin by remember { mutableStateOf(false) }
+    var showSetSettingsPin by remember { mutableStateOf(false) }
+    var pendingDisableSettingsPin by remember { mutableStateOf(false) }
+    var pendingOldCategoryPin by remember { mutableStateOf(false) }
+    var showSetCategoryPin by remember { mutableStateOf(false) }
+    var pendingDisableCategoryPin by remember { mutableStateOf(false) }
     // Chave TMDB (Lote 6, v1.15.0): saiu de Integrações p/ cá, junto dos
     // trackers. Escondida no infantil — a chave continua atrás do PIN dos pais.
     val customTmdbKey by viewModel.customTmdbApiKey.collectAsStateWithLifecycle()
@@ -2887,6 +2909,72 @@ private fun AcompanhamentoPage(
                         else if (lockedGroups.size == 1) "1 grupo trancado — toque para gerenciar"
                         else "${lockedGroups.size} grupos trancados — toque para gerenciar",
                     onClick = { showLockedGroups = true },
+                    grouped = true,
+                    divider = true,
+                )
+                // OwnTV item 21 (lote v1.54.0) — PIN das Configurações: um PIN
+                // DESTE perfil que Configurações, Cópia de segurança e
+                // restauração e Chaves pelo celular pedem antes de abrir. Não é
+                // o PIN do perfil nem o de bloqueio de categorias: cada
+                // bloqueio tem o seu próprio PIN, e nenhum abre outro.
+                com.aotv.app.ui.common.SettingsRow(
+                    icon = Icons.Default.Lock,
+                    title = if (hasSettingsPin) "Trocar PIN das Configurações" else "Criar PIN das Configurações",
+                    sub = if (hasSettingsPin) "Configurações, backup e Chaves pelo celular pedem este PIN antes de abrir — trocar ou desativar pede o PIN atual"
+                        else "Configurações, backup e Chaves pelo celular passam a pedir este PIN antes de abrir. Não é o PIN do perfil nem o PIN de categorias",
+                    onClick = { if (hasSettingsPin) pendingOldSettingsPin = true else showSetSettingsPin = true },
+                    grouped = true,
+                    divider = true,
+                )
+                if (hasSettingsPin) com.aotv.app.ui.common.SettingsRow(
+                    icon = Icons.Default.Delete,
+                    title = "Desativar PIN das Configurações",
+                    sub = "Configurações, backup e Chaves pelo celular voltam a abrir sem PIN — pede o PIN atual para desativar",
+                    onClick = { pendingDisableSettingsPin = true },
+                    grouped = true,
+                    divider = true,
+                )
+                // Toggle (OwnTV settings_lock_menus): as alterações do toque
+                // longo pedem primeiro o PIN das Configurações; um PIN correto
+                // as libera até sair do aplicativo ou trocar de perfil.
+                // Favoritar e reproduzir nunca pedem.
+                com.aotv.app.ui.common.SettingsRow(
+                    icon = Icons.Default.Edit,
+                    title = "Pedir o PIN nas alterações do toque longo",
+                    sub = "Ocultar, Mover, Renomear e Bloquear categoria (cadeado do grupo e telas de personalização) pedem primeiro o PIN das Configurações. Adicionar aos favoritos e reproduzir nunca pedem",
+                    onClick = { viewModel.setSettingsLockMenus(!settingsLockMenus) },
+                    grouped = true,
+                    divider = true,
+                    trailing = { Switch(checked = settingsLockMenus, onCheckedChange = { viewModel.setSettingsLockMenus(it) }, modifier = Modifier.focusProperties { canFocus = false }) },
+                )
+                // OwnTV item 21 — PIN das categorias: guarda as alterações da
+                // tela Personalizar e abre os grupos trancados (sem PIN de
+                // categoria, os grupos do Lote 11 continuam abrindo com o PIN
+                // dos pais — compatibilidade, não mistura: os PINs continuam
+                // separados).
+                com.aotv.app.ui.common.SettingsRow(
+                    icon = Icons.Default.Lock,
+                    title = if (hasCategoryPin) "Trocar PIN das categorias" else "Criar PIN das categorias",
+                    sub = if (hasCategoryPin) "Abre grupos trancados e guarda as alterações de Personalizar categorias — trocar ou desativar pede o PIN atual"
+                        else "Abre grupos trancados e guarda as alterações de Personalizar categorias. Não é o PIN do perfil nem o PIN das Configurações",
+                    onClick = { if (hasCategoryPin) pendingOldCategoryPin = true else showSetCategoryPin = true },
+                    grouped = true,
+                    divider = true,
+                )
+                if (hasCategoryPin) com.aotv.app.ui.common.SettingsRow(
+                    icon = Icons.Default.Delete,
+                    title = "Desativar PIN das categorias",
+                    sub = "Todas as categorias bloqueadas com este PIN também serão desbloqueadas — pede o PIN atual para desativar",
+                    onClick = { pendingDisableCategoryPin = true },
+                    grouped = true,
+                    divider = true,
+                )
+                // OwnTV item 22 (lote v1.54.0) — Personalizar categorias.
+                com.aotv.app.ui.common.SettingsRow(
+                    icon = Icons.Default.Edit,
+                    title = "Personalizar categorias",
+                    sub = "Ocultar, mover, renomear e bloquear grupos de canais da aba Ao vivo, com renomeação em massa e limpeza automática",
+                    onClick = onOpenGroupsCustomize,
                     grouped = true,
                     divider = true,
                 )
@@ -2965,6 +3053,53 @@ private fun AcompanhamentoPage(
                 onDismiss = { pendingRemoveLock = null },
             )
         }
+
+        // OwnTV item 21 (lote v1.54.0) — fluxo dos PINs novos. Trocar pede o
+        // PIN atual primeiro; Desativar idem (e, nas categorias, destranca
+        // todas as categorias bloqueadas — settings_customize_remove_pin_locks).
+        if (pendingOldSettingsPin || pendingDisableSettingsPin) {
+            VerifyPinDialog(
+                title = "PIN das Configurações",
+                onConfirm = { pin ->
+                    if (viewModel.checkSettingsPin(pin)) {
+                        val trocar = pendingOldSettingsPin
+                        pendingOldSettingsPin = false
+                        pendingDisableSettingsPin = false
+                        if (trocar) showSetSettingsPin = true else viewModel.clearSettingsPin()
+                        true
+                    } else false
+                },
+                onDismiss = { pendingOldSettingsPin = false; pendingDisableSettingsPin = false },
+            )
+        }
+        if (showSetSettingsPin) SetPinDialog(
+            title = if (hasSettingsPin) "Trocar PIN das Configurações" else "Criar PIN das Configurações",
+            onSet = { pin -> viewModel.setSettingsPin(pin); showSetSettingsPin = false },
+            onDismiss = { showSetSettingsPin = false },
+        )
+        if (pendingOldCategoryPin || pendingDisableCategoryPin) {
+            VerifyPinDialog(
+                title = "PIN das categorias",
+                onConfirm = { pin ->
+                    if (viewModel.checkCategoryAccessPin(pin)) {
+                        val trocar = pendingOldCategoryPin
+                        pendingOldCategoryPin = false
+                        pendingDisableCategoryPin = false
+                        if (trocar) showSetCategoryPin = true else {
+                            viewModel.clearCategoryPin()
+                            lockedGroups.forEach { viewModel.unlockLiveGroup(it) }
+                        }
+                        true
+                    } else false
+                },
+                onDismiss = { pendingOldCategoryPin = false; pendingDisableCategoryPin = false },
+            )
+        }
+        if (showSetCategoryPin) SetPinDialog(
+            title = if (hasCategoryPin) "Trocar PIN das categorias" else "Criar PIN das categorias",
+            onSet = { pin -> viewModel.setCategoryPin(pin); showSetCategoryPin = false },
+            onDismiss = { showSetCategoryPin = false },
+        )
 
         // TMDB (veio de Integrações). A chave é do perfil ativo e libera o
         // catálogo, a busca e as fileiras; sem ela, vale a chave padrão do app.

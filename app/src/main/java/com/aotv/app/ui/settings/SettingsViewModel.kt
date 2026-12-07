@@ -263,6 +263,20 @@ class SettingsViewModel @Inject constructor(
     fun setParentalPin(pin: String) = platformPrefs.setParentalPin(pin)
     fun checkParentalPin(pin: String): Boolean = platformPrefs.checkParentalPin(pin)
 
+    // OwnTV item 21 (lote v1.54.0) — PINs separados: Configurações e categorias.
+    val hasSettingsPin: Boolean get() = platformPrefs.hasSettingsPin
+    fun setSettingsPin(pin: String) = platformPrefs.setSettingsPin(pin)
+    fun clearSettingsPin() = platformPrefs.clearSettingsPin()
+    fun checkSettingsPin(pin: String): Boolean = platformPrefs.checkSettingsPin(pin)
+    val hasCategoryPin: Boolean get() = platformPrefs.hasCategoryPin
+    fun setCategoryPin(pin: String) = platformPrefs.setCategoryPin(pin)
+    fun clearCategoryPin() = platformPrefs.clearCategoryPin()
+    fun checkCategoryAccessPin(pin: String): Boolean = platformPrefs.checkCategoryAccessPin(pin)
+
+    // Toggle "Pedir o PIN nas alterações do toque longo" (settings_lock_menus).
+    val settingsLockMenus: StateFlow<Boolean> = platformPrefs.settingsLockMenusFlow
+    fun setSettingsLockMenus(v: Boolean) { platformPrefs.settingsLockMenus = v }
+
     // Lote 11 (v1.21.0): grupos de canais trancados com o PIN dos pais.
     val liveLockedGroups: StateFlow<List<String>> = platformPrefs.liveLockedGroupsFlow
     fun unlockLiveGroup(group: String) = platformPrefs.unlockLiveGroup(group)
