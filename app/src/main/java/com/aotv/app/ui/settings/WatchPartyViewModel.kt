@@ -11,7 +11,9 @@ import com.aotv.app.data.party.PartyPauseRequest
 import com.aotv.app.data.party.PartyPeer
 import com.aotv.app.data.party.PartyReactionEvent
 import com.aotv.app.data.party.PartyRole
+import com.aotv.app.data.party.PartyBoxClient
 import com.aotv.app.data.party.PartyChatMessage
+import com.aotv.app.data.party.PartyInternetServer
 import com.aotv.app.data.party.PartySession
 import com.aotv.app.data.party.PartySyncInfo
 import com.aotv.app.data.party.PartySyncState
@@ -262,7 +264,7 @@ class WatchPartyViewModel @Inject constructor(
         _ui.update { it.copy(message = "Pedido de pausa enviado ao anfitrião.", error = null) }
     }
 
-    /** Anfitrião: responde a um pedido de pausa. */
+    /** Anfitrião: responde a um pedido de pausa (aprovar = pausa p/ todos). */
     fun respondPause(requestId: String, approved: Boolean) {
         runtime.respondPause(requestId, approved)
     }
@@ -352,5 +354,80 @@ class WatchPartyViewModel @Inject constructor(
                 error = null,
             )
         }
+    }
+
+    // ─── Pela internet (servidor próprio do usuário — CinemaOS 18) ────────
+
+    private val _internetServer = MutableStateFlow(prefs.partyInternetServer)
+    val internetServer: StateFlow<String> = _internetServer.asStateFlow()
+
+    private val _testingServer = MutableStateFlow(false)
+    val testingServer: StateFlow<Boolean> = _testingServer.asStateFlow()
+
+    /**
+     * Salva o endereço do servidor de sinalização do usuário (normalizado
+     * por [PartyInternetServer.normalizeUrl]; inválido NÃO salva — o motivo
+     * volta na tela). O endereço fica no aparelho, FORA do backup: é
+     * infraestrutura, como o TURN.
+     */
+    fun saveInternetServer(raw: String) {
+        val normalized = PartyInternetServer.normalizeUrl(raw)
+        if (normalized == null) {
+            _ui.update {
+                it.copy(
+                    error = "Endereço inválido: use algo como http://192.168.1.10:8095 ou https://seu-servidor.com.",
+                    message = null,
+                )
+            }
+            return
+        }
+        prefs.partyInternetServer = normalized
+        _internetServer.value = normalized
+        _ui.update { it.copy(message = "Servidor salvo: $normalized", error = null) }
+    }
+
+    /** Testa se o servidor está no ar (GET / — o teste não abre sala). */
+    fun testInternetServer(raw: String) {
+        val normalized = PartyInternetServer.normalizeUrl(raw)
+        if (normalized == null) {
+            _ui.update { it.copy(error = "Endereço inválido: confira o que digitou.", message = null) }
+            return
+        }
+        _testingServer.value = true
+        viewModelScope.launch {
+            val result = PartyBoxClient.ping(normalized)
+            _testingServer.value = false
+            _ui.update {
+                result.fold(
+                    onSuccess = { state -> state.copy(message = "Servidor respondendo em $normalized.", error = null) },
+                    onFailure = { error -> state.copy(error = error.message ?: "O servidor não respondeu.", message = null) },
+                )
+            }
+        }
+    }
+
+    /** Anfitrião: abre a sala pelo servidor próprio (o título vem do player depois). */
+    fun startHostingInternet(title: String) {
+        viewModelScope.launch {
+            val ok = runtime.startHostingInternet(_internetServer.value, title, tmdbId = 0)
+            _ui.update {
+                it.copy(
+                    message = if (ok) "Sala aberta pelo seu servidor. Convidados entram com o código, de qualquer rede."
+                    else null,
+                    error = if (ok) null else runtime.failureReason.value,
+                )
+            }
+        }
+    }
+
+    /** Convidado: entra com SÓ o código, pela internet (o endereço vem das prefs). */
+    fun joinInternet(code: String, companion: Boolean) {
+        val cleanCode = WatchParty.normalizeCode(code)
+        if (!WatchParty.isValidCode(cleanCode)) {
+            _ui.update { it.copy(error = "Código inválido: esperado 6 caracteres.", message = null) }
+            return
+        }
+        runtime.joinInternet(cleanCode, companion)
+        _ui.update { it.copy(message = "Conectando com o anfitrião pela internet…", error = null) }
     }
 }
