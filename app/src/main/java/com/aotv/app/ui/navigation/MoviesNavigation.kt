@@ -1296,6 +1296,17 @@ fun MoviesNavigation(
     val updateNeedsPermission by settingsVm.updateNeedsPermission.collectAsStateWithLifecycle()
     val whatsNewText by settingsVm.whatsNewText.collectAsStateWithLifecycle()
     val whatsNewDotVisible by settingsVm.whatsNewDotVisible.collectAsStateWithLifecycle()
+    // Lote 18 (v1.54.1) — Aparência (OwnTV itens 31/35): estilo/tamanho/
+    // comprimento da pílula, menu dinâmico/estático e mini player. A
+    // navegação da TV NÃO lê nada daqui (modelo de foco do D-pad — ver
+    // TvSideMenu): tudo abaixo só vale fora de hideBar (celular).
+    val navStyleKey by settingsVm.navStyle.collectAsStateWithLifecycle()
+    val navSizeKey by settingsVm.navSize.collectAsStateWithLifecycle()
+    val navLengthKey by settingsVm.navLength.collectAsStateWithLifecycle()
+    val navMenuModeKey by settingsVm.navMenuMode.collectAsStateWithLifecycle()
+    val miniStyleKey by settingsVm.miniStyle.collectAsStateWithLifecycle()
+    val miniSizeKey by settingsVm.miniSize.collectAsStateWithLifecycle()
+    val miniCornerKey by settingsVm.miniCorner.collectAsStateWithLifecycle()
     var updateCheckedThisSession by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         if (!updateCheckedThisSession) {
@@ -1440,11 +1451,31 @@ fun MoviesNavigation(
         // última linha do grid não ficar escondida atrás da pílula. Com o
         // mini player ativo (Fase C), soma a altura da barra compacta
         // (~64dp) que fica acima da pílula.
+        //
+        // Lote 18 (v1.54.1, OwnTV item 31): a reserva segue a escolha do
+        // usuário. Fixa = como sempre (altura do tamanho escolhido + os
+        // mesmos ~28dp de paddings/borda). Flutuante = SEM reserva: a pílula
+        // cobre a borda de baixo do conteúdo (só o inset do sistema
+        // continua, p/ a última linha não colar na borda do gesto).
         val miniActive = com.aotv.app.ui.movies.MiniPlayerState.minimized.value
-        val barReserve = (84.dp + if (miniActive) 64.dp else 0.dp) + WindowInsets.navigationBars.asPaddingValues()
-            .calculateBottomPadding()
+        val navStyleCfg = com.aotv.app.ui.settings.NavStyle.fromKey(navStyleKey)
+        val navSizeCfg = com.aotv.app.ui.settings.NavSize.fromKey(navSizeKey)
+        val miniStyleCfg = com.aotv.app.ui.settings.MiniStyle.fromKey(miniStyleKey)
+        val navBarsInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+        val barReserve = when {
+            navStyleCfg == com.aotv.app.ui.settings.NavStyle.FLOATING -> navBarsInset
+            else -> (navSizeCfg.itemHeightDp.dp + 28.dp +
+                if (miniActive && miniStyleCfg == com.aotv.app.ui.settings.MiniStyle.DOCKED) 64.dp else 0.dp) +
+                navBarsInset
+        }
         // Na TV a barra vira o menu lateral próprio (TvSideMenu).
-        val hideBar = isFullscreen || isTV || showTabletRail
+        // Lote 18: menu dinâmico some com o teclado aberto (o comportamento
+        // de sempre); estático fica (o player em tela cheia continua
+        // escondendo tudo, como antes — nada sobrevive lá).
+        val imeVisible = WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current) > 0
+        val hideBar = isFullscreen || isTV || showTabletRail ||
+            (com.aotv.app.ui.settings.NavMenuMode.fromKey(navMenuModeKey) ==
+                com.aotv.app.ui.settings.NavMenuMode.DYNAMIC && imeVisible)
         Box(
             Modifier
                 .fillMaxSize()
@@ -1535,6 +1566,33 @@ fun MoviesNavigation(
             )
         }
         if (!hideBar) {
+            // Lote 18 (v1.54.1, OwnTV item 35): mini player FLUTUANTE —
+            // janela pequena num canto da tela, por cima do conteúdo (o
+            // canto e o tamanho vêm das Configurações). "Desligado" não
+            // desenha nada: minimizar volta pelo Continuar assistindo.
+            if (miniActive && miniStyleCfg == com.aotv.app.ui.settings.MiniStyle.FLOATING) {
+                val corner = com.aotv.app.ui.settings.MiniCorner.fromKey(miniCornerKey)
+                val align = when {
+                    corner.top && corner.alignEnd -> Alignment.TopEnd
+                    corner.top -> Alignment.TopStart
+                    corner.alignEnd -> Alignment.BottomEnd
+                    else -> Alignment.BottomStart
+                }
+                com.aotv.app.ui.movies.MiniPlayerBar(
+                    onExpand = {
+                        val id = com.aotv.app.ui.movies.MiniPlayerState.playId
+                        if (id >= 0) navController.navigate(MoviesRoute.Player.create(id))
+                    },
+                    frosted = panelBlurOn,
+                    size = com.aotv.app.ui.settings.MiniSize.fromKey(miniSizeKey),
+                    floating = true,
+                    // Lote 18 (item 35): os botões da própria barra persistem
+                    // nas prefs (ciclo do tamanho e giro horário do canto).
+                    onResize = { settingsVm.setMiniSize(com.aotv.app.ui.settings.MiniSize.next(miniSizeKey).key) },
+                    onMoveCorner = { settingsVm.setMiniCorner(com.aotv.app.ui.settings.MiniCorner.next(miniCornerKey).key) },
+                    modifier = Modifier.align(align).padding(12.dp),
+                )
+            }
             // Mini player (Fase C) acima da pílula: título + play/pause +
             // expandir + fechar. Só no celular (hideBar cobre TV/tablet) e só
             // fora da rota do player (lá o player cheio está na tela).
@@ -1553,7 +1611,7 @@ fun MoviesNavigation(
                     )
                     Spacer(Modifier.height(8.dp))
                 }
-                if (miniActive) {
+                if (miniActive && miniStyleCfg == com.aotv.app.ui.settings.MiniStyle.DOCKED) {
                     com.aotv.app.ui.movies.MiniPlayerBar(
                         onExpand = {
                             val id = com.aotv.app.ui.movies.MiniPlayerState.playId
@@ -1574,6 +1632,9 @@ fun MoviesNavigation(
                     showProfile = showProfileTab,
                     frosted = panelBlurOn,
                     showWhatsNewDot = whatsNewDotVisible,
+                    // Lote 18 (item 31): tamanho e comprimento da pílula.
+                    navSize = navSizeCfg,
+                    navLength = com.aotv.app.ui.settings.NavLength.fromKey(navLengthKey),
                 )
             }
         }
@@ -1841,6 +1902,10 @@ private fun MoviesBottomBar(
     frosted: Boolean = false,
     /** Bolinha "What's new" no avatar do Perfil (Lote 18, v1.28.0). */
     showWhatsNewDot: Boolean = false,
+    /** Lote 18 (item 31): tamanho da pílula (altura do item/ícone). */
+    navSize: com.aotv.app.ui.settings.NavSize = com.aotv.app.ui.settings.NavSize.NORMAL,
+    /** Lote 18 (item 31): comprimento da pílula na largura da tela. */
+    navLength: com.aotv.app.ui.settings.NavLength = com.aotv.app.ui.settings.NavLength.FULL,
 ) {
     // Pílula flutuante estilo Nuvio: vidro translúcido + sombra, ícones com rótulo.
     // O blur de fundo vem da translucência do GlassBg: o blur do Compose desfoca o
@@ -1849,12 +1914,14 @@ private fun MoviesBottomBar(
     // esticada na largura toda (94% da largura, máx. 560dp) — com itens
     // maiores (ver MoviesBottomBarItem). Só existe no celular: hideBar
     // cobre TV/tablet, e esses usam TvSideMenu / MoviesTabletRail.
+    // Lote 18 (item 31): largura e item seguem a escolha (Toda a largura +
+    // Normal = exatamente o comportamento de antes).
     Box(
         Modifier.fillMaxWidth().navigationBarsPadding().padding(vertical = 6.dp),
         contentAlignment = Alignment.Center,
     ) {
         Row(
-            Modifier.fillMaxWidth(0.94f).widthIn(max = 560.dp)
+            Modifier.fillMaxWidth(navLength.widthFraction).widthIn(max = navLength.maxWidthDp.dp)
                 .shadow(10.dp, MaterialTheme.shapes.extraLarge)
                 .clip(MaterialTheme.shapes.extraLarge).background(if (frosted) com.aotv.app.ui.theme.GlassBg.copy(alpha = 0.50f) else com.aotv.app.ui.theme.GlassBg)
                 .border(1.dp, com.aotv.app.ui.theme.BorderSubtle, MaterialTheme.shapes.extraLarge)
@@ -1862,12 +1929,12 @@ private fun MoviesBottomBar(
             horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically,
         ) {
             items.forEach { item ->
-                MoviesBottomBarItem(item.icon, item.label, currentRoute == item.route, item.onClick, Modifier.weight(1f))
+                MoviesBottomBarItem(item.icon, item.label, currentRoute == item.route, item.onClick, Modifier.weight(1f), navSize = navSize)
             }
             if (showProfile) MoviesBottomBarItem(
                 icon = null, label = "Perfil", selected = currentRoute == profilesRoute,
                 onClick = onProfile, modifier = Modifier.weight(1f), profile = profile,
-                showWhatsNewDot = showWhatsNewDot,
+                showWhatsNewDot = showWhatsNewDot, navSize = navSize,
             )
         }
     }
@@ -1882,21 +1949,24 @@ private fun MoviesBottomBarItem(
     modifier: Modifier = Modifier,
     profile: com.aotv.app.data.local.Profile? = null,
     showWhatsNewDot: Boolean = false,
+    navSize: com.aotv.app.ui.settings.NavSize = com.aotv.app.ui.settings.NavSize.NORMAL,
 ) {
     // Remodel v1.44.0 (Frente 3): itens maiores e mais confortáveis —
     // 56dp de altura (antes 46dp), ícones/avatar de 24dp (antes 20dp).
     // Lote v1.47.2 item 11: sem rótulo visível (a pílula ficava apertada) —
     // o nome vira contentDescription do item, e o Icon fica sem o dele
     // (para de anunciar duas vezes).
-    Column(modifier.heightIn(min = 56.dp).clip(MaterialTheme.shapes.large)
+    // Lote 18 (item 31): altura e ícone seguem o tamanho escolhido
+    // (Normal = 56/24dp, exatamente o comportamento de antes).
+    Column(modifier.heightIn(min = navSize.itemHeightDp.dp).clip(MaterialTheme.shapes.large)
         .background(if (selected) com.aotv.app.ui.theme.Accent else androidx.compose.ui.graphics.Color.Transparent)
         .semantics { this.selected = selected; contentDescription = label }
         .clickable(role = androidx.compose.ui.semantics.Role.Tab, onClick = onClick)
         .padding(horizontal = 2.dp, vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
         val fg = if (selected) com.aotv.app.ui.theme.TextOnLight else com.aotv.app.ui.theme.TextSecondary
-        if (profile != null) com.aotv.app.ui.settings.ProfileAvatar(profile, 24.dp, showDot = showWhatsNewDot)
-        else if (icon != null) Icon(icon, null, tint = fg, modifier = Modifier.size(24.dp))
+        if (profile != null) com.aotv.app.ui.settings.ProfileAvatar(profile, navSize.iconDp.dp, showDot = showWhatsNewDot)
+        else if (icon != null) Icon(icon, null, tint = fg, modifier = Modifier.size(navSize.iconDp.dp))
     }
 }
 

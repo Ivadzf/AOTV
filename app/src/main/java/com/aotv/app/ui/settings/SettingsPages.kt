@@ -3423,6 +3423,21 @@ private fun AparenciaPage(
     val homeAmoled by viewModel.homeAmoled.collectAsStateWithLifecycle()
     // Escala global da interface (Lote 19, item 5).
     val uiScale by viewModel.uiScale.collectAsStateWithLifecycle()
+    // Lote 18 (v1.54.1) — Aparência (OwnTV itens 30/31/33/34/35).
+    val uiFontId by viewModel.uiFontId.collectAsStateWithLifecycle()
+    val uiFontPercent by viewModel.uiFontPercent.collectAsStateWithLifecycle()
+    val navStyleK by viewModel.navStyle.collectAsStateWithLifecycle()
+    val navSizeK by viewModel.navSize.collectAsStateWithLifecycle()
+    val navLengthK by viewModel.navLength.collectAsStateWithLifecycle()
+    val navMenuModeK by viewModel.navMenuMode.collectAsStateWithLifecycle()
+    val focusRingHex by viewModel.focusRingHex.collectAsStateWithLifecycle()
+    val focusRingDp by viewModel.focusRingDp.collectAsStateWithLifecycle()
+    val glassOpacityK by viewModel.glassOpacity.collectAsStateWithLifecycle()
+    val ambientGlowK by viewModel.ambientGlow.collectAsStateWithLifecycle()
+    val miniStyleK by viewModel.miniStyle.collectAsStateWithLifecycle()
+    val miniSizeK by viewModel.miniSize.collectAsStateWithLifecycle()
+    val miniCornerK by viewModel.miniCorner.collectAsStateWithLifecycle()
+    val pipSizeK by viewModel.pipSize.collectAsStateWithLifecycle()
     SettingsPageScaffold("Aparência", "Tema e aparelho", onBack, highlightAnchor = highlightAnchor) {
         SettingsSection("Tema", anchor = SettingsAnchors.APPEAR_THEME)
         // Única setting nova da Fase A. O composable vem de ui/theme/ThemePicker.kt
@@ -3478,6 +3493,180 @@ private fun AparenciaPage(
                 trailing = { Switch(checked = frameMeter, onCheckedChange = { viewModel.setFrameMeter(it) }, modifier = Modifier.focusProperties { canFocus = false }) },
                 onClick = { viewModel.setFrameMeter(!frameMeter) },
                 grouped = true,
+            )
+        }
+        // ── Lote 18 (v1.54.1) — Aparência: OwnTV itens 30/31/33/34/35 ──
+        // Fonte da interface (item 30): família + tamanho em %. As do
+        // Google Fonts são downloadables (peso zero no APK); se o download
+        // falhar, o aparelho cai na fonte do sistema sozinho.
+        SettingsSection("Fonte da interface", anchor = SettingsAnchors.APPEAR_FONT)
+        SettingsCard {
+            PrefRow(
+                "Fonte",
+                com.aotv.app.ui.settings.UiFontChoice.ALL.map { it.id to it.label },
+                uiFontId, viewModel::setUiFontId,
+            )
+            Spacer(Modifier.height(10.dp))
+            PrefRow(
+                "Tamanho",
+                com.aotv.app.ui.settings.UiFontPercent.ALL.map { it to "$it%" },
+                uiFontPercent, viewModel::setUiFontPercent,
+            )
+            Spacer(Modifier.height(10.dp))
+            val sampleFont = remember(uiFontId) {
+                com.aotv.app.ui.theme.uiFontFamily(com.aotv.app.ui.settings.UiFontChoice.fromId(uiFontId))
+            }
+            Text(
+                "As fontes do Google Fonts são baixadas na hora (nada é embutido no APK); se o download falhar, o aparelho usa a fonte do sistema.",
+                fontSize = 13.sp, color = TextSecondary, lineHeight = 18.sp,
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "Assim fica o texto do app com esta fonte.",
+                fontFamily = sampleFont, fontSize = 16.sp, color = TextPrimary,
+            )
+        }
+        // Navegação do celular (item 31): a pílula. Na TV o menu lateral
+        // NÃO muda — o modelo de foco do D-pad da TvSideMenu quebraria
+        // (limitação registrada também lá e na PR).
+        SettingsSection("Navegação (celular)", anchor = SettingsAnchors.APPEAR_NAV)
+        SettingsCard {
+            PrefRow(
+                "Estilo",
+                com.aotv.app.ui.settings.NavStyle.entries.map { it.key to it.label },
+                navStyleK, viewModel::setNavStyle,
+            )
+            Text(
+                com.aotv.app.ui.settings.NavStyle.fromKey(navStyleK).description,
+                fontSize = 13.sp, color = TextSecondary, lineHeight = 18.sp,
+                modifier = Modifier.padding(top = 6.dp),
+            )
+        }
+        SettingsCard {
+            PrefRow(
+                "Tamanho",
+                com.aotv.app.ui.settings.NavSize.entries.map { it.key to it.label },
+                navSizeK, viewModel::setNavSize,
+            )
+            Spacer(Modifier.height(10.dp))
+            PrefRow(
+                "Comprimento",
+                com.aotv.app.ui.settings.NavLength.entries.map { it.key to it.label },
+                navLengthK, viewModel::setNavLength,
+            )
+            Spacer(Modifier.height(10.dp))
+            PrefRow(
+                "Menu",
+                com.aotv.app.ui.settings.NavMenuMode.entries.map { it.key to it.label },
+                navMenuModeK, viewModel::setNavMenuMode,
+            )
+            Text(
+                com.aotv.app.ui.settings.NavMenuMode.fromKey(navMenuModeK).description +
+                    " Na TV o menu lateral segue o modelo de foco do controle e não é alterado.",
+                fontSize = 13.sp, color = TextSecondary, lineHeight = 18.sp,
+                modifier = Modifier.padding(top = 6.dp),
+            )
+        }
+        // Destaque de foco (item 33): anel do D-pad no player ao vivo.
+        SettingsSection("Destaque de foco", anchor = SettingsAnchors.APPEAR_FOCUS)
+        SettingsCard {
+            PrefRow(
+                "Cor do anel",
+                com.aotv.app.ui.settings.FocusRingStyle.PRESETS,
+                focusRingHex, viewModel::setFocusRingHex,
+            )
+            Spacer(Modifier.height(10.dp))
+            PrefRow(
+                "Espessura",
+                (com.aotv.app.ui.settings.FocusRingStyle.MIN_DP..com.aotv.app.ui.settings.FocusRingStyle.MAX_DP)
+                    .map { it to "$it dp" },
+                focusRingDp, viewModel::setFocusRingDp,
+            )
+            Spacer(Modifier.height(10.dp))
+            val ringColor = if (focusRingHex.isBlank()) com.aotv.app.ui.theme.FocusRing
+            else runCatching { Color(android.graphics.Color.parseColor(focusRingHex)) }
+                .getOrDefault(com.aotv.app.ui.theme.FocusRing)
+            Row {
+                Box(
+                    Modifier.border(focusRingDp.dp, ringColor, RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color.White.copy(alpha = 0.06f))
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                ) {
+                    Text("Em foco", color = TextPrimary, fontSize = 14.sp)
+                }
+            }
+            Text(
+                "Vale nos controles do player ao vivo, navegando com o controle (D-pad). \"Do tema\" usa a cor de destaque do tema escolhido.",
+                fontSize = 13.sp, color = TextSecondary, lineHeight = 18.sp,
+                modifier = Modifier.padding(top = 8.dp),
+            )
+        }
+        // Vidro (item 34): opacidade do vidro fosco + brilho ambiente.
+        SettingsSection("Vidro", anchor = SettingsAnchors.APPEAR_GLASS)
+        SettingsCard {
+            PrefRow(
+                "Opacidade do vidro",
+                com.aotv.app.ui.settings.GlassOpacity.ALL.map { it to "${(it * 100).roundToInt()}%" },
+                glassOpacityK, viewModel::setGlassOpacity,
+            )
+            Text(
+                "Quanto menor, mais transparente ficam a pílula, o mini player e os painéis de vidro (com o \"Blur nos painéis\" ligado). Muda na hora.",
+                fontSize = 13.sp, color = TextSecondary, lineHeight = 18.sp,
+                modifier = Modifier.padding(top = 8.dp),
+            )
+        }
+        SettingsCard {
+            PrefRow(
+                "Brilho ambiente",
+                com.aotv.app.ui.settings.AmbientGlow.entries.map { it.key to it.label },
+                ambientGlowK, viewModel::setAmbientGlow,
+            )
+            Text(
+                com.aotv.app.ui.settings.AmbientGlow.fromKey(ambientGlowK).description,
+                fontSize = 13.sp, color = TextSecondary, lineHeight = 18.sp,
+                modifier = Modifier.padding(top = 6.dp),
+            )
+        }
+        // Minirreprodutor e PiP (item 35).
+        SettingsSection("Minirreprodutor", anchor = SettingsAnchors.APPEAR_MINI)
+        SettingsCard {
+            PrefRow(
+                "Estilo",
+                com.aotv.app.ui.settings.MiniStyle.entries.map { it.key to it.label },
+                miniStyleK, viewModel::setMiniStyle,
+            )
+            Text(
+                com.aotv.app.ui.settings.MiniStyle.fromKey(miniStyleK).description,
+                fontSize = 13.sp, color = TextSecondary, lineHeight = 18.sp,
+                modifier = Modifier.padding(top = 6.dp),
+            )
+        }
+        SettingsCard {
+            PrefRow(
+                "Tamanho",
+                com.aotv.app.ui.settings.MiniSize.entries.map { it.key to it.label },
+                miniSizeK, viewModel::setMiniSize,
+            )
+            Spacer(Modifier.height(10.dp))
+            if (com.aotv.app.ui.settings.MiniStyle.fromKey(miniStyleK) ==
+                com.aotv.app.ui.settings.MiniStyle.FLOATING) {
+                PrefRow(
+                    "Canto",
+                    com.aotv.app.ui.settings.MiniCorner.entries.map { it.key to it.label },
+                    miniCornerK, viewModel::setMiniCorner,
+                )
+                Spacer(Modifier.height(10.dp))
+            }
+            PrefRow(
+                "Janela do PiP",
+                com.aotv.app.ui.settings.PipSize.entries.map { it.key to it.label },
+                pipSizeK, viewModel::setPipSize,
+            )
+            Text(
+                "No flutuante, os botões de tamanho e canto também ficam na própria barra do minirreprodutor. O PiP do sistema é do Android; aqui só a proporção da janela muda.",
+                fontSize = 13.sp, color = TextSecondary, lineHeight = 18.sp,
+                modifier = Modifier.padding(top = 8.dp),
             )
         }
         // Ícone do app (Lote 11, v1.21.0): 7 variantes coloridas por

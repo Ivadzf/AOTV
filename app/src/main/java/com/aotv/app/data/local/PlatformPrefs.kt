@@ -6,6 +6,19 @@ import com.aotv.app.data.sports.normalizeSportsName
 import com.aotv.app.data.torrent.TorrentTempCap
 import com.aotv.app.data.usenet.NntpHost
 import com.aotv.app.data.remote.UpdateChannels
+import com.aotv.app.ui.settings.AmbientGlow
+import com.aotv.app.ui.settings.FocusRingStyle
+import com.aotv.app.ui.settings.GlassOpacity
+import com.aotv.app.ui.settings.MiniCorner
+import com.aotv.app.ui.settings.MiniSize
+import com.aotv.app.ui.settings.MiniStyle
+import com.aotv.app.ui.settings.NavLength
+import com.aotv.app.ui.settings.NavMenuMode
+import com.aotv.app.ui.settings.NavSize
+import com.aotv.app.ui.settings.NavStyle
+import com.aotv.app.ui.settings.PipSize
+import com.aotv.app.ui.settings.UiFontChoice
+import com.aotv.app.ui.settings.UiFontPercent
 import com.aotv.app.ui.theme.CustomThemeColors
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -470,6 +483,38 @@ class PlatformPrefs @Inject constructor(
         private const val KEY_PANEL_BLUR = "pref_panel_blur"
         /** Fator da escala global da interface (Lote 19, item 5). 1 = padrão. */
         private const val KEY_UI_SCALE = "ui_scale"
+
+        // ── Lote 18 (v1.54.1) — Aparência: OwnTV itens 30/31/33/34/35. ──
+        // Tudo DO APARELHO (a tela é do aparelho, não do perfil), como o
+        // ui_scale e o blur. Entram no backup/sync (AotvBackup.GLOBAL_KEYS).
+        /** Fonte da interface: id de [UiFontChoice]. "padrao" = a fonte de sempre. */
+        private const val KEY_UI_FONT = "ui_font_v1"
+        /** Tamanho da fonte da interface, em % (80–130; 100 = padrão). */
+        private const val KEY_UI_FONT_PERCENT = "ui_font_percent"
+        /** Estilo da pílula de navegação do celular: "docked"/"floating". */
+        private const val KEY_NAV_STYLE = "nav_style_v1"
+        /** Tamanho da pílula: "compact"/"normal"/"wide". */
+        private const val KEY_NAV_SIZE = "nav_size_v1"
+        /** Comprimento da pílula: "fit"/"full". */
+        private const val KEY_NAV_LENGTH = "nav_length_v1"
+        /** Menu dinâmico/estático: "dynamic"/"static". */
+        private const val KEY_NAV_MENU_MODE = "nav_menu_mode_v1"
+        /** Cor do anel de foco: "#RRGGBB" ou "" = a cor do tema. */
+        private const val KEY_FOCUS_RING_HEX = "focus_ring_hex_v1"
+        /** Espessura do anel de foco, em dp (1–8; 2 = o de sempre). */
+        private const val KEY_FOCUS_RING_DP = "focus_ring_dp_v1"
+        /** Opacidade do vidro fosco (0,30–0,95; 0,78 = o de sempre). */
+        private const val KEY_GLASS_OPACITY = "glass_opacity_v1"
+        /** Brilho ambiente: "off"/"on"/"pulse". */
+        private const val KEY_AMBIENT_GLOW = "ambient_glow_v1"
+        /** Mini player: "docked"/"floating"/"off". */
+        private const val KEY_MINI_STYLE = "mini_style_v1"
+        /** Tamanho do mini player: "small"/"medium"/"large". */
+        private const val KEY_MINI_SIZE = "mini_size_v1"
+        /** Canto do mini player flutuante: bottom_left…top_right. */
+        private const val KEY_MINI_CORNER = "mini_corner_v1"
+        /** Tamanho da janela do PiP: "large"/"medium"/"small". */
+        private const val KEY_PIP_SIZE = "pip_size_v1"
         /** Modelo de link do pôster personalizado (Lote 19, item 3). "" = desligado. */
         private const val KEY_CUSTOM_POSTER_TEMPLATE = "custom_poster_template"
 
@@ -1673,6 +1718,15 @@ class PlatformPrefs @Inject constructor(
         get() = prefs.getString("party_turn_password_v1", "") ?: ""
         set(value) { prefs.edit().putString("party_turn_password_v1", value).apply() }
 
+    // CinemaOS 18 (Lote 19, v1.54.1) — servidor de sinalização "pela
+    // internet" (self-hosted, do usuário). Global do APARELHO e FORA do
+    // backup/sync de propósito (como o endereço do TURN): é infraestrutura
+    // do aparelho, não preferência de tela.
+    /** Endereço do servidor de sinalização do usuário ("" = não configurado). */
+    var partyInternetServer: String
+        get() = prefs.getString("party_internet_server_v1", "") ?: ""
+        set(value) { prefs.edit().putString("party_internet_server_v1", value.trim()).apply() }
+
     // ── Lote 19 — Social Hub (v1.29.0, item 2) ───────────────────────────
     // Amigos locais, "quer assistir" e film nights (JSON arrays, por
     // perfil — ver SocialHubStore). Sem segredo: só nomes e títulos.
@@ -1843,6 +1897,133 @@ class PlatformPrefs @Inject constructor(
     var panelBlur: Boolean
         get() = _panelBlur.value
         set(value) { prefs.edit().putBoolean(KEY_PANEL_BLUR, value).apply(); _panelBlur.value = value }
+
+    // ─── Lote 18 (v1.54.1) — Aparência: OwnTV 30/31/33/34/35 ───────────
+    // Do APARELHO (mesmo critério do ui_scale e do blur): a tela é do
+    // aparelho. Todos os leitores tolerantes voltam ao comportamento de
+    // sempre quando a chave é desconhecida (ver AppearanceStyle.kt). Viajam
+    // no backup/sync como o tema (AotvBackup.GLOBAL_KEYS).
+
+    // Item 30 — Fonte da interface (família + tamanho em %). O tamanho entra
+    // no MESMO fator de densidade do ui_scale no MainActivity, como o porte
+    // do item pede ("aplicado como o uiScale — fator de densidade").
+    private val _uiFontId = MutableStateFlow(prefs.getString(KEY_UI_FONT, UiFontChoice.PADRAO.id) ?: UiFontChoice.PADRAO.id)
+    /** Fonte da interface escolhida, que avisa quem observa. */
+    val uiFontIdFlow: StateFlow<String> = _uiFontId.asStateFlow()
+
+    var uiFontId: String
+        get() = _uiFontId.value
+        set(value) { prefs.edit().putString(KEY_UI_FONT, value).apply(); _uiFontId.value = value }
+
+    private val _uiFontPercent = MutableStateFlow(UiFontPercent.clamp(prefs.getInt(KEY_UI_FONT_PERCENT, UiFontPercent.DEFAULT)))
+    /** Tamanho da fonte da interface (%), que avisa quem observa. */
+    val uiFontPercentFlow: StateFlow<Int> = _uiFontPercent.asStateFlow()
+
+    var uiFontPercent: Int
+        get() = _uiFontPercent.value
+        set(value) { prefs.edit().putInt(KEY_UI_FONT_PERCENT, UiFontPercent.clamp(value)).apply(); _uiFontPercent.value = UiFontPercent.clamp(value) }
+
+    // Item 31 — Navegação do celular (fixa/flutuante + tamanho + comprimento
+    // + menu dinâmico/estático). A navegação da TV NÃO mexe: o modelo de
+    // foco do D-pad da TvSideMenu quebraria (registrado na TvSideMenu).
+    private val _navStyle = MutableStateFlow(NavStyle.fromKey(prefs.getString(KEY_NAV_STYLE, null)).key)
+    /** Estilo da pílula (fixa/flutuante), que avisa quem observa. */
+    val navStyleFlow: StateFlow<String> = _navStyle.asStateFlow()
+
+    var navStyle: String
+        get() = _navStyle.value
+        set(value) { prefs.edit().putString(KEY_NAV_STYLE, NavStyle.fromKey(value).key).apply(); _navStyle.value = NavStyle.fromKey(value).key }
+
+    private val _navSize = MutableStateFlow(NavSize.fromKey(prefs.getString(KEY_NAV_SIZE, null)).key)
+    /** Tamanho da pílula, que avisa quem observa. */
+    val navSizeFlow: StateFlow<String> = _navSize.asStateFlow()
+
+    var navSize: String
+        get() = _navSize.value
+        set(value) { prefs.edit().putString(KEY_NAV_SIZE, NavSize.fromKey(value).key).apply(); _navSize.value = NavSize.fromKey(value).key }
+
+    private val _navLength = MutableStateFlow(NavLength.fromKey(prefs.getString(KEY_NAV_LENGTH, null)).key)
+    /** Comprimento da pílula, que avisa quem observa. */
+    val navLengthFlow: StateFlow<String> = _navLength.asStateFlow()
+
+    var navLength: String
+        get() = _navLength.value
+        set(value) { prefs.edit().putString(KEY_NAV_LENGTH, NavLength.fromKey(value).key).apply(); _navLength.value = NavLength.fromKey(value).key }
+
+    private val _navMenuMode = MutableStateFlow(NavMenuMode.fromKey(prefs.getString(KEY_NAV_MENU_MODE, null)).key)
+    /** Menu dinâmico/estático, que avisa quem observa. */
+    val navMenuModeFlow: StateFlow<String> = _navMenuMode.asStateFlow()
+
+    var navMenuMode: String
+        get() = _navMenuMode.value
+        set(value) { prefs.edit().putString(KEY_NAV_MENU_MODE, NavMenuMode.fromKey(value).key).apply(); _navMenuMode.value = NavMenuMode.fromKey(value).key }
+
+    // Item 33 — Destaque de foco (cor + espessura do anel do D-pad).
+    private val _focusRingHex = MutableStateFlow(prefs.getString(KEY_FOCUS_RING_HEX, "") ?: "")
+    /** Cor do anel de foco ("" = cor do tema), que avisa quem observa. */
+    val focusRingHexFlow: StateFlow<String> = _focusRingHex.asStateFlow()
+
+    var focusRingHex: String
+        get() = _focusRingHex.value
+        set(value) { prefs.edit().putString(KEY_FOCUS_RING_HEX, value).apply(); _focusRingHex.value = value }
+
+    private val _focusRingDp = MutableStateFlow(FocusRingStyle.clampThickness(prefs.getInt(KEY_FOCUS_RING_DP, FocusRingStyle.DEFAULT_DP)))
+    /** Espessura do anel de foco (dp), que avisa quem observa. */
+    val focusRingDpFlow: StateFlow<Int> = _focusRingDp.asStateFlow()
+
+    var focusRingDp: Int
+        get() = _focusRingDp.value
+        set(value) { prefs.edit().putInt(KEY_FOCUS_RING_DP, FocusRingStyle.clampThickness(value)).apply(); _focusRingDp.value = FocusRingStyle.clampThickness(value) }
+
+    // Item 34 — Vidro: opacidade + brilho ambiente.
+    private val _glassOpacity = MutableStateFlow(GlassOpacity.clamp(prefs.getFloat(KEY_GLASS_OPACITY, GlassOpacity.DEFAULT)))
+    /** Opacidade do vidro fosco, que avisa quem observa. */
+    val glassOpacityFlow: StateFlow<Float> = _glassOpacity.asStateFlow()
+
+    var glassOpacity: Float
+        get() = _glassOpacity.value
+        set(value) { prefs.edit().putFloat(KEY_GLASS_OPACITY, GlassOpacity.clamp(value)).apply(); _glassOpacity.value = GlassOpacity.clamp(value) }
+
+    private val _ambientGlow = MutableStateFlow(AmbientGlow.fromKey(prefs.getString(KEY_AMBIENT_GLOW, null)).key)
+    /** Modo do brilho ambiente, que avisa quem observa. */
+    val ambientGlowFlow: StateFlow<String> = _ambientGlow.asStateFlow()
+
+    var ambientGlow: String
+        get() = _ambientGlow.value
+        set(value) { prefs.edit().putString(KEY_AMBIENT_GLOW, AmbientGlow.fromKey(value).key).apply(); _ambientGlow.value = AmbientGlow.fromKey(value).key }
+
+    // Item 35 — Minirreprodutor e PiP.
+    private val _miniStyle = MutableStateFlow(MiniStyle.fromKey(prefs.getString(KEY_MINI_STYLE, null)).key)
+    /** Estilo do mini player, que avisa quem observa. */
+    val miniStyleFlow: StateFlow<String> = _miniStyle.asStateFlow()
+
+    var miniStyle: String
+        get() = _miniStyle.value
+        set(value) { prefs.edit().putString(KEY_MINI_STYLE, MiniStyle.fromKey(value).key).apply(); _miniStyle.value = MiniStyle.fromKey(value).key }
+
+    private val _miniSize = MutableStateFlow(MiniSize.fromKey(prefs.getString(KEY_MINI_SIZE, null)).key)
+    /** Tamanho do mini player, que avisa quem observa. */
+    val miniSizeFlow: StateFlow<String> = _miniSize.asStateFlow()
+
+    var miniSize: String
+        get() = _miniSize.value
+        set(value) { prefs.edit().putString(KEY_MINI_SIZE, MiniSize.fromKey(value).key).apply(); _miniSize.value = MiniSize.fromKey(value).key }
+
+    private val _miniCorner = MutableStateFlow(MiniCorner.fromKey(prefs.getString(KEY_MINI_CORNER, null)).key)
+    /** Canto do mini player flutuante, que avisa quem observa. */
+    val miniCornerFlow: StateFlow<String> = _miniCorner.asStateFlow()
+
+    var miniCorner: String
+        get() = _miniCorner.value
+        set(value) { prefs.edit().putString(KEY_MINI_CORNER, MiniCorner.fromKey(value).key).apply(); _miniCorner.value = MiniCorner.fromKey(value).key }
+
+    private val _pipSize = MutableStateFlow(PipSize.fromKey(prefs.getString(KEY_PIP_SIZE, null)).key)
+    /** Tamanho da janela do PiP, que avisa quem observa. */
+    val pipSizeFlow: StateFlow<String> = _pipSize.asStateFlow()
+
+    var pipSize: String
+        get() = _pipSize.value
+        set(value) { prefs.edit().putString(KEY_PIP_SIZE, PipSize.fromKey(value).key).apply(); _pipSize.value = PipSize.fromKey(value).key }
 
     // ─── Pôster personalizado por modelo de link (Lote 19, item 3) ──
     // O usuário cola um modelo (ex.: PublicMetaDB) e os marcadores viram o id

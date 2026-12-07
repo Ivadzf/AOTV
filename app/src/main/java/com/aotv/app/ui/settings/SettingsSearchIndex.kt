@@ -63,6 +63,12 @@ object SettingsAnchors {
     const val APPEAR_THEME = "aparencia-tema"
     const val APPEAR_CUSTOM = "aparencia-tema-personalizado"
     const val APPEAR_PANELS = "aparencia-paineis"
+    // Lote 18 (v1.54.1) — OwnTV itens 30/31/33/34/35.
+    const val APPEAR_FONT = "aparencia-fonte"
+    const val APPEAR_NAV = "aparencia-navegacao"
+    const val APPEAR_FOCUS = "aparencia-foco"
+    const val APPEAR_GLASS = "aparencia-vidro"
+    const val APPEAR_MINI = "aparencia-minirreprodutor"
     const val APPEAR_ICON = "aparencia-icone"
     const val APPEAR_DEVICE = "aparencia-aparelho"
     // Atualizações do app (Lote 12 — Frente 3, v1.22.0).
@@ -1045,6 +1051,47 @@ val settingsOptionIndex: List<SettingOptionEntry> = listOf(
         keywords = listOf("medidor", "quadros", "fps", "p90", "overlay", "desempenho"),
         pageId = SettingsPageIds.Aparencia,
         anchor = SettingsAnchors.APPEAR_PANELS,
+        kidsHidden = true,
+    ),
+    // ── Lote 18 (v1.54.1) — Aparência (OwnTV itens 30/31/33/34/35) ──
+    SettingOptionEntry(
+        title = "Fonte da interface",
+        sub = "Fonte do app (Padrão, Lora, Playfair, Poppins, Dancing Script, Mono) e tamanho em %",
+        keywords = listOf("fonte", "tipografia", "texto", "letra", "tamanho", "lora", "poppins"),
+        pageId = SettingsPageIds.Aparencia,
+        anchor = SettingsAnchors.APPEAR_FONT,
+        kidsHidden = true,
+    ),
+    SettingOptionEntry(
+        title = "Navegação (celular)",
+        sub = "Estilo, tamanho, comprimento e menu da pílula inferior",
+        keywords = listOf("navegação", "pílula", "barra", "inferior", "fixa", "flutuante", "menu"),
+        pageId = SettingsPageIds.Aparencia,
+        anchor = SettingsAnchors.APPEAR_NAV,
+        kidsHidden = true,
+    ),
+    SettingOptionEntry(
+        title = "Destaque de foco",
+        sub = "Cor e espessura do anel de foco do controle (D-pad)",
+        keywords = listOf("foco", "anel", "controle", "d-pad", "destaque", "cor"),
+        pageId = SettingsPageIds.Aparencia,
+        anchor = SettingsAnchors.APPEAR_FOCUS,
+        kidsHidden = true,
+    ),
+    SettingOptionEntry(
+        title = "Vidro",
+        sub = "Opacidade do vidro fosco e brilho ambiente",
+        keywords = listOf("vidro", "opacidade", "transparência", "brilho", "ambiente", "fosco"),
+        pageId = SettingsPageIds.Aparencia,
+        anchor = SettingsAnchors.APPEAR_GLASS,
+        kidsHidden = true,
+    ),
+    SettingOptionEntry(
+        title = "Minirreprodutor",
+        sub = "Estilo, tamanho, canto do mini player e proporção do PiP",
+        keywords = listOf("mini player", "minirreprodutor", "pip", "canto", "flutuante", "tamanho"),
+        pageId = SettingsPageIds.Aparencia,
+        anchor = SettingsAnchors.APPEAR_MINI,
         kidsHidden = true,
     ),
     SettingOptionEntry(
