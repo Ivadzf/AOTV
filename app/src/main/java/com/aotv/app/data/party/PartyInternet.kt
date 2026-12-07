@@ -154,7 +154,7 @@ object PartyBoxClient {
                 val text = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) throw IllegalStateException(
                     if (resp.code == 403) "Código inválido para o servidor."
-                    else "O servidor respondeu ${resp.code}.",
+                    else text.ifBlank { "O servidor respondeu ${resp.code}." },
                 )
                 val json = JSONObject(text)
                 json.optString("secret").takeIf { it.isNotBlank() }
