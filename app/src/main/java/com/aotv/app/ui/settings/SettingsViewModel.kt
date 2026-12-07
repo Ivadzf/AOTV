@@ -680,6 +680,17 @@ class SettingsViewModel @Inject constructor(
     val liveBackupChannel: StateFlow<Boolean> = platformPrefs.liveBackupChannelFlow
     fun setLiveBackupChannel(v: Boolean) { platformPrefs.liveBackupChannel = v }
 
+    // OwnTV item 26 (lote v1.54.0): o que cada tecla faz NO PLAYER AO VIVO
+    // (D-pad Cima/Baixo, OK curto, OK longo) e a inversão CH+/CH− e Cima/Baixo.
+    val liveDpadUpDown: StateFlow<Int> = platformPrefs.liveDpadUpDownFlow
+    fun setLiveDpadUpDown(v: Int) { platformPrefs.liveDpadUpDown = v }
+    val liveOkShort: StateFlow<Int> = platformPrefs.liveOkShortFlow
+    fun setLiveOkShort(v: Int) { platformPrefs.liveOkShort = v }
+    val liveOkLong: StateFlow<Int> = platformPrefs.liveOkLongFlow
+    fun setLiveOkLong(v: Int) { platformPrefs.liveOkLong = v }
+    val liveChPagingSwap: StateFlow<Boolean> = platformPrefs.liveChPagingSwapFlow
+    fun setLiveChPagingSwap(v: Boolean) { platformPrefs.liveChPagingSwap = v }
+
     val liveInContinue: StateFlow<Boolean> = platformPrefs.liveInContinueFlow
     fun setLiveInContinue(v: Boolean) { platformPrefs.liveInContinue = v }
 

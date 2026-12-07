@@ -110,6 +110,10 @@ internal val SCOPED_KEYS = listOf(
     "trakt_access_token_v1", "trakt_refresh_token_v1", "trakt_expires_at_v1",
     "trakt_enabled_v1", "trakt_user_v1",
     "home_layout_v1", "home_hero_v1", "pref_subtitle_on", "pref_sub_lang", "collections_v1",
+    // Lote v1.54.0 (OwnTV item 32): estilo da fileira Em alta (pôsteres/só
+    // destaque) e modo da fileira de esportes ao vivo (cartões/agora) — por
+    // perfil, como as irmãs home_* (viajam no backup e morrem com o perfil).
+    "home_trending_style", "home_live_row_mode",
     "pref_hero_on", "pref_hero_type_suffix", "pref_hide_unreleased", "home_hero_catalogs_v1",
     "pref_poster_size", "pref_poster_radius", "pref_home_density", "pref_poster_badges",
     "pref_poster_quality_badges",
@@ -245,6 +249,10 @@ internal val SCOPED_KEYS = listOf(
     "live_backup_channel", "live_in_continue", "live_remember_audio", "live_catchup_hls",
     // OwnTV 9/10 (lote v1.54.0): timeshift local e prévia na lista, por perfil.
     "live_timeshift_min", "live_list_preview",
+    // Lote v1.54.0 (OwnTV item 26): o que o D-pad e o OK (curto/longo) fazem
+    // no player ao vivo e a inversão CH+/CH− e Cima/Baixo — por perfil, como
+    // as irmãs live_* (viajam no backup e morrem com o perfil).
+    "live_dpad_updown", "live_ok_short", "live_ok_long", "live_ch_paging_swap",
     // FIDAL 5/6/7/8 (lote v1.54.0): prioridade/logos do guia, modo de
     // atualização do EPG, memória de navegação por seção e dispensas de
     // sugestão de Assign EPG — tudo por perfil.
@@ -975,6 +983,37 @@ class PlatformPrefs @Inject constructor(
         get() = _liveListPreview.value
         set(value) { prefs.edit().putBoolean(sk("live_list_preview"), value).apply(); _liveListPreview.value = value }
 
+    // ── OwnTV item 26 (lote v1.54.0): o que cada tecla faz NO PLAYER AO VIVO ──
+    // Por perfil, como as irmãs live_* (as 4 entram no SCOPED_KEYS).
+
+    /** D-pad Cima/Baixo no player: 0 zapa, 1 abre controles + histórico do canal, 2 desligado. */
+    private val _liveDpadUpDown = MutableStateFlow(prefs.getInt(sk("live_dpad_updown"), 0))
+    val liveDpadUpDownFlow: StateFlow<Int> = _liveDpadUpDown.asStateFlow()
+    var liveDpadUpDown: Int
+        get() = _liveDpadUpDown.value
+        set(value) { val v = value.coerceIn(0, 2); prefs.edit().putInt(sk("live_dpad_updown"), v).apply(); _liveDpadUpDown.value = v }
+
+    /** OK curto no player (com overlay fechado): 0 lista de canais, 1 guia, 2 mostrar controles (comportamento de antes). */
+    private val _liveOkShort = MutableStateFlow(prefs.getInt(sk("live_ok_short"), 2))
+    val liveOkShortFlow: StateFlow<Int> = _liveOkShort.asStateFlow()
+    var liveOkShort: Int
+        get() = _liveOkShort.value
+        set(value) { val v = value.coerceIn(0, 2); prefs.edit().putInt(sk("live_ok_short"), v).apply(); _liveOkShort.value = v }
+
+    /** OK longo (segurar) no player: 0 desligado, 1 lista de canais, 2 guia, 3 informações do programa. */
+    private val _liveOkLong = MutableStateFlow(prefs.getInt(sk("live_ok_long"), 0))
+    val liveOkLongFlow: StateFlow<Int> = _liveOkLong.asStateFlow()
+    var liveOkLong: Int
+        get() = _liveOkLong.value
+        set(value) { val v = value.coerceIn(0, 3); prefs.edit().putInt(sk("live_ok_long"), v).apply(); _liveOkLong.value = v }
+
+    /** Inverter CH+/CH− e Cima/Baixo no player (settings_ch_paging do OwnTV). */
+    private val _liveChPagingSwap = MutableStateFlow(prefs.getBoolean(sk("live_ch_paging_swap"), false))
+    val liveChPagingSwapFlow: StateFlow<Boolean> = _liveChPagingSwap.asStateFlow()
+    var liveChPagingSwap: Boolean
+        get() = _liveChPagingSwap.value
+        set(value) { prefs.edit().putBoolean(sk("live_ch_paging_swap"), value).apply(); _liveChPagingSwap.value = value }
+
     private val _liveBackupChannel = MutableStateFlow(prefs.getBoolean(sk("live_backup_channel"), true))
     /** Canal reserva ligado: se o canal falhar, tenta outro com o mesmo nome de outra fonte (1 vez). */
     val liveBackupChannelFlow: StateFlow<Boolean> = _liveBackupChannel.asStateFlow()
@@ -1487,6 +1526,16 @@ class PlatformPrefs @Inject constructor(
     var gamepadMappingJson: String
         get() = _gamepadMappingJson.value
         set(value) { prefs.edit().putString("gamepad_mapping_v1", value).apply(); _gamepadMappingJson.value = value }
+
+    // OwnTV item 26 (lote v1.54.0): atalhos do controle remoto atribuííveis —
+    // GLOBAIS como o gamepad (o controle é do aparelho, não do perfil).
+    // Modelo/persistência em RemoteShortcuts.kt; a MainActivity despacha e
+    // MoviesNavigation/LivePlayerScreen executam.
+    private val _remoteShortcutsJson = MutableStateFlow(prefs.getString(RemoteShortcuts.KEY, "") ?: "")
+    val remoteShortcutsJsonFlow: StateFlow<String> = _remoteShortcutsJson.asStateFlow()
+    var remoteShortcutsJson: String
+        get() = _remoteShortcutsJson.value
+        set(value) { prefs.edit().putString(RemoteShortcuts.KEY, value).apply(); _remoteShortcutsJson.value = value }
 
     private val _externalPlayerDefaultMovie = MutableStateFlow(prefs.getString(sk("external_player_default_movie"), "") ?: "")
     /** Pacote do player externo padrão p/ filmes ("" = sem padrão: pergunta ou usa o primeiro instalado). */
@@ -4850,6 +4899,30 @@ class PlatformPrefs @Inject constructor(
         val cur = homeLayout
         saveLayout(cur.map { if (it.key in keys) it.copy(enabled = on) else it })
     }
+
+    /** Fixa (ou solta) a fileira no TOPO da Início (OwnTV/CinemaOS item 27, lote v1.54.0). */
+    fun setHomeRowPinned(key: String, pinned: Boolean) {
+        val cur = homeLayout
+        if (cur.none { it.key == key }) return
+        saveLayout(cur.map { if (it.key == key) it.copy(pinned = pinned) else it })
+    }
+
+    // OwnTV item 32 (lote v1.54.0): estilo da fileira de tendências e modo da
+    // fileira de esportes ao vivo — por perfil, como o layout da Início.
+
+    /** Como a fileira Em alta aparece: 0 pôsteres (fileira de sempre), 1 SÓ no destaque (as fileiras saem da Início). */
+    private val _homeTrendingStyle = MutableStateFlow(prefs.getInt(sk("home_trending_style"), 0))
+    val homeTrendingStyleFlow: StateFlow<Int> = _homeTrendingStyle.asStateFlow()
+    var homeTrendingStyle: Int
+        get() = _homeTrendingStyle.value
+        set(value) { val v = value.coerceIn(0, 1); prefs.edit().putInt(sk("home_trending_style"), v).apply(); _homeTrendingStyle.value = v }
+
+    /** Fileira de esportes ao vivo: 0 cartões (agora + próximos), 1 só o que está rolando agora. */
+    private val _homeLiveRowMode = MutableStateFlow(prefs.getInt(sk("home_live_row_mode"), 0))
+    val homeLiveRowModeFlow: StateFlow<Int> = _homeLiveRowMode.asStateFlow()
+    var homeLiveRowMode: Int
+        get() = _homeLiveRowMode.value
+        set(value) { val v = value.coerceIn(0, 1); prefs.edit().putInt(sk("home_live_row_mode"), v).apply(); _homeLiveRowMode.value = v }
 
     /** Dá outro nome à fileira. Vazio volta ao nome original. */
     fun renameHomeRow(key: String, title: String) =

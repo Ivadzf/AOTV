@@ -1024,13 +1024,42 @@ private fun HomeSectionsTab(
                 SystemRow.TRAILERS -> if (state.trailersLoading || state.latestTrailers.isNotEmpty()) item(key = row.key) {
                     LatestTrailersRow(state, viewModel, onPlay = onPlayTrailer, title = row.displayTitle, display = display, onSeeMore = { viewModel.openTrailersGrid() })
                 }
-                SystemRow.TRENDING_MOVIES -> if (trendingMovies.isNotEmpty()) item(key = row.key) {
+                // OwnTV item 32 (lote v1.54.0): estilo da Em alta — "Só no
+                // destaque" tira as fileiras da Início (os títulos já são o
+                // destaque no automático); com o destaque apontado p/ outra
+                // fileira, os títulos de tendência não aparecem em lugar
+                // nenhum — o texto da opção avisa.
+                SystemRow.TRENDING_MOVIES -> if (trendingMovies.isNotEmpty() && state.homeTrendingStyle == 0) item(key = row.key) {
                     val more = remember(row.key, row.displayTitle, onSeeMore) { { onSeeMore(MoviesHomeViewModel.CatalogQuery(row.displayTitle, MoviesHomeViewModel.CatalogType.MOVIE, MoviesHomeViewModel.CatalogEndpoint.TRENDING)) } }
                     SectionRow(row.displayTitle, trendingMovies, onItemClick, display = display, onSeeMore = more)
                 }
-                SystemRow.TRENDING_TV -> if (trendingTv.isNotEmpty()) item(key = row.key) {
+                SystemRow.TRENDING_TV -> if (trendingTv.isNotEmpty() && state.homeTrendingStyle == 0) item(key = row.key) {
                     val more = remember(row.key, row.displayTitle, onSeeMore) { { onSeeMore(MoviesHomeViewModel.CatalogQuery(row.displayTitle, MoviesHomeViewModel.CatalogType.SERIES, MoviesHomeViewModel.CatalogEndpoint.TRENDING)) } }
                     SectionRow(row.displayTitle, trendingTv, onItemClick, display = display, onSeeMore = more)
+                }
+                // OwnTV item 32 (lote v1.54.0): fileiras de CANAL (favoritos e
+                // recentes — as MESMAS listas da aba Ao vivo) e de ESPORTES AO
+                // VIVO (os jogos da fileira "Próximos"). O toque abre o player
+                // do canal, como nas fileiras de TV dos addons.
+                SystemRow.FAVORITE_CHANNELS -> if (state.favoriteChannels.isNotEmpty()) item(key = row.key) {
+                    TvAddonChannelRow(row.displayTitle, state.favoriteChannels, display, onPlayLive)
+                }
+                SystemRow.RECENT_CHANNELS -> if (state.recentChannels.isNotEmpty()) item(key = row.key) {
+                    TvAddonChannelRow(row.displayTitle, state.recentChannels, display, onPlayLive)
+                }
+                SystemRow.LIVE_SPORTS -> {
+                    // Modo "só agora": só os jogos que estão passando NESTE instante.
+                    val agora = System.currentTimeMillis()
+                    val jogos = if (state.homeLiveRowMode == 1) state.upcomingGames.filter { it.isNow(agora) } else state.upcomingGames
+                    if (jogos.isNotEmpty()) item(key = row.key) {
+                        LiveSportsRow(
+                            title = row.displayTitle, games = jogos, now = System.currentTimeMillis(),
+                            hideScores = state.sportsHideScores, scoreDelaySec = state.sportsScoreDelaySec,
+                            display = display,
+                            onPlayGame = { game -> onPlayLive(game.channelId) },
+                            onRecordGame = onRecordGame,
+                        )
+                    }
                 }
                 SystemRow.NOW_PLAYING -> if (nowPlaying.isNotEmpty()) item(key = row.key) {
                     val more = remember(row.key, row.displayTitle, onSeeMore) { { onSeeMore(MoviesHomeViewModel.CatalogQuery(row.displayTitle, MoviesHomeViewModel.CatalogType.MOVIE, MoviesHomeViewModel.CatalogEndpoint.NOW_PLAYING)) } }
@@ -1601,6 +1630,45 @@ private fun TvAddonChannelRow(
         ) {
             items(channels, key = { it.id }) { c ->
                 TvChannelCard(c, onPlayLive)
+            }
+        }
+    }
+}
+
+/**
+ * Fileira de ESPORTES AO VIVO (OwnTV item 32, lote v1.54.0): os MESMOS jogos
+ * da fileira "Próximos" (varredura do EPG — nada de fonte nova), numa fileira
+ * própria. O modo (cartões = agora + próximos / só o que está rolando) já
+ * chegou filtrado; o toque em "Assistir" abre o ao vivo, como na Próximos.
+ */
+@Composable
+private fun LiveSportsRow(
+    title: String,
+    games: List<SportsGame>,
+    now: Long,
+    hideScores: Boolean,
+    scoreDelaySec: Int,
+    display: HomeDisplayPrefs,
+    onPlayGame: (SportsGame) -> Unit,
+    onRecordGame: (SportsGame) -> Unit,
+) {
+    val pad = com.aotv.app.ui.common.pagePadding()
+    Column {
+        com.aotv.app.ui.common.SectionHeader(
+            title = title,
+            action = null,
+            underline = display.sectionUnderline,
+            compact = display.compact,
+        )
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = pad),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            items(games, key = { "${it.channelId}:${it.startMs}" }) { game ->
+                UpcomingGameCard(
+                    game = game, now = now, hideScores = hideScores, scoreDelaySec = scoreDelaySec,
+                    onPlayGame = onPlayGame, onRecordGame = onRecordGame,
+                )
             }
         }
     }

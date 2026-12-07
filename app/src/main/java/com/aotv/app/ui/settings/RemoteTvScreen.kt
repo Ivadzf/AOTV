@@ -23,10 +23,12 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -692,6 +694,128 @@ fun RemoteTvScreen(
                 gamepadManager.clearAllManualMapping()
                 mappingVersion++
             }, tone = ButtonTone.DANGER)
+        }
+
+        // ── Atalhos do controle remoto (OwnTV item 26, lote v1.54.0) ──
+        VpnPartySection("Atalhos do controle remoto")
+        RemoteTvCard {
+            Text(
+                "Atribua botões livres do controle remoto a ações do app — aperte ou segure um botão livre e depois escolha a ação. Teclas de navegação, volume e dígitos não são livres; as coloridas já têm uso no player de filmes. Um botão + toque só tem uma ação (atribuir de novo troca a ação). Funcionam em qualquer tela; as ações de player só no player ao vivo.",
+                fontSize = 14.sp, color = TextSecondary, lineHeight = 20.sp,
+            )
+            Spacer(Modifier.height(12.dp))
+            var capturingShortcut by remember { mutableStateOf(false) }
+            var shortcutMsg by remember { mutableStateOf("") }
+            var shortcutsVersion by remember { mutableIntStateOf(0) }
+            var pickingActionFor by remember { mutableStateOf<com.aotv.app.data.local.RemoteShortcutCapture?>(null) }
+            val capturedRemote by com.aotv.app.data.local.RemoteShortcuts.Capture.captured.collectAsStateWithLifecycle()
+            val shortcuts = remember(shortcutsVersion) {
+                com.aotv.app.data.local.RemoteShortcuts.parse(prefs.remoteShortcutsJson)
+            }
+            LaunchedEffect(capturedRemote) {
+                val cap = capturedRemote ?: return@LaunchedEffect
+                capturingShortcut = false
+                val motivo = com.aotv.app.data.local.RemoteShortcuts.reservedReason(cap.keyCode)
+                if (motivo != null) {
+                    shortcutMsg = "O botão “${com.aotv.app.data.local.RemoteShortcuts.keyCodeLabel(cap.keyCode)}” não é livre — $motivo."
+                } else {
+                    pickingActionFor = cap
+                }
+                com.aotv.app.data.local.RemoteShortcuts.Capture.consume()
+            }
+            if (capturingShortcut) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "Aperte ou segure um botão do controle…",
+                        fontSize = 14.sp, color = Accent, modifier = Modifier.weight(1f),
+                    )
+                    AotvButton("Cancelar", onClick = {
+                        com.aotv.app.data.local.RemoteShortcuts.Capture.stop()
+                        capturingShortcut = false
+                    }, compact = true)
+                }
+            } else {
+                AotvButton("Capturar botão", onClick = {
+                    shortcutMsg = ""
+                    capturingShortcut = true
+                    com.aotv.app.data.local.RemoteShortcuts.Capture.start()
+                })
+            }
+            if (shortcutMsg.isNotBlank()) {
+                Spacer(Modifier.height(8.dp))
+                Text(shortcutMsg, fontSize = 13.sp, color = TextSecondary)
+            }
+            if (shortcuts.isNotEmpty()) {
+                Spacer(Modifier.height(12.dp))
+                Text("Atalhos", fontSize = 14.sp, color = TextPrimary, fontWeight = FontWeight.Bold)
+                shortcuts.forEach { s ->
+                    Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "${com.aotv.app.data.local.RemoteShortcuts.keyCodeLabel(s.keyCode)} — " +
+                                (if (s.press == com.aotv.app.data.local.RemoteShortcutPress.LONG) "segurar" else "toque") +
+                                " → ${s.action.label}",
+                            fontSize = 14.sp, color = TextPrimary, modifier = Modifier.weight(1f),
+                        )
+                        IconButton(onClick = {
+                            prefs.remoteShortcutsJson = com.aotv.app.data.local.RemoteShortcuts.encode(
+                                shortcuts.filterNot { it.keyCode == s.keyCode && it.press == s.press },
+                            )
+                            shortcutsVersion++
+                        }) { Icon(Icons.Default.Delete, "Remover atalho", tint = TextSecondary) }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                AotvButton("Limpar todos os atalhos", onClick = {
+                    prefs.remoteShortcutsJson = ""
+                    shortcutsVersion++
+                }, tone = ButtonTone.DANGER)
+            }
+            // Escolha da ação p/ o botão capturado.
+            pickingActionFor?.let { cap ->
+                var chosen by remember(cap) {
+                    mutableStateOf(com.aotv.app.data.local.RemoteShortcutAction.OPEN_HOME)
+                }
+                androidx.compose.material3.AlertDialog(
+                    onDismissRequest = { pickingActionFor = null },
+                    containerColor = BackgroundCard2,
+                    title = {
+                        Text(
+                            "Ação p/ ${com.aotv.app.data.local.RemoteShortcuts.keyCodeLabel(cap.keyCode)} " +
+                                (if (cap.press == com.aotv.app.data.local.RemoteShortcutPress.LONG) "(segurar)" else "(toque)"),
+                            color = TextPrimary,
+                        )
+                    },
+                    text = {
+                        Column {
+                            com.aotv.app.data.local.RemoteShortcutAction.entries.forEach { a ->
+                                Row(
+                                    Modifier.fillMaxWidth().padding(top = 4.dp)
+                                        .selectable(selected = chosen == a, onClick = { chosen = a }),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    RadioButton(selected = chosen == a, onClick = null)
+                                    Text(a.label, fontSize = 14.sp, color = TextPrimary, modifier = Modifier.padding(start = 8.dp))
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            prefs.remoteShortcutsJson = com.aotv.app.data.local.RemoteShortcuts.encode(
+                                com.aotv.app.data.local.RemoteShortcuts.upsert(
+                                    shortcuts,
+                                    com.aotv.app.data.local.RemoteShortcut(cap.keyCode, cap.press, chosen),
+                                ),
+                            )
+                            shortcutsVersion++
+                            pickingActionFor = null
+                        }) { Text("Salvar", color = Accent) }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { pickingActionFor = null }) { Text("Cancelar", color = TextSecondary) }
+                    },
+                )
+            }
         }
 
         // ── Player externo ──

@@ -289,6 +289,25 @@ fun MoviesNavigation(
         com.aotv.app.data.live.PlayChannelDeepLink.consume()
     }
 
+    // Atalhos do controle remoto (OwnTV item 26, lote v1.54.0): as ações
+    // GLOBAIS despachadas pela MainActivity (botão livre do controle) chegam
+    // pelo barramento e navegam daqui — só a navegação conhece as rotas. As
+    // ações do player (lista de canais, zap…) são coletadas no
+    // LivePlayerScreen; as globais coletadas aqui não fazem nada lá.
+    LaunchedEffect(Unit) {
+        com.aotv.app.data.local.RemoteShortcutBus.events.collect { a ->
+            // navigate direto (e não navTab): esta função local só é declarada
+            // mais abaixo — igual aos deep links logo acima.
+            val alvo = when (a) {
+                com.aotv.app.data.local.RemoteShortcutAction.OPEN_HOME -> MoviesRoute.Home.route
+                com.aotv.app.data.local.RemoteShortcutAction.OPEN_LIVE -> MoviesRoute.Live.route
+                com.aotv.app.data.local.RemoteShortcutAction.OPEN_SEARCH -> MoviesRoute.Search.route
+                else -> null
+            }
+            if (alvo != null) navController.navigate(alvo) { launchSingleTop = true }
+        }
+    }
+
     // Navegação da barra inferior (mantém único topo e restaura estado).
     // Declarada AQUI (antes dos LaunchedEffect abaixo): função local só é
     // visível depois da declaração, e os registros do controle remoto a usam.
@@ -427,6 +446,9 @@ fun MoviesNavigation(
                 if (isTV) com.aotv.app.ui.tv.TvHomeScreen(
                     onItemClick = openDetail, navigationOpen = menuOpen,
                     onFolderClick = { c, f -> navController.navigate(MoviesRoute.CollectionFolder.create(c, f)) },
+                    // OwnTV item 32 (lote v1.54.0): fileiras de canal/esporte da
+                    // Início do webOS abrem o player ao vivo, como no celular.
+                    onPlayLive = { channelId -> navController.navigate(MoviesRoute.LivePlayer.create(channelId)) },
                 )
                 else MoviesHomeScreen(
                     onItemClick     = openDetail,

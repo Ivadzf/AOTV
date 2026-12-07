@@ -2653,6 +2653,11 @@ private fun IntegracoesPage(
     val liveBackupChannel by viewModel.liveBackupChannel.collectAsStateWithLifecycle()
     val liveInContinue by viewModel.liveInContinue.collectAsStateWithLifecycle()
     val liveRememberAudio by viewModel.liveRememberAudio.collectAsStateWithLifecycle()
+    // OwnTV item 26 (lote v1.54.0): D-pad/OK/CH no player ao vivo.
+    val liveDpadUpDown by viewModel.liveDpadUpDown.collectAsStateWithLifecycle()
+    val liveOkShort by viewModel.liveOkShort.collectAsStateWithLifecycle()
+    val liveOkLong by viewModel.liveOkLong.collectAsStateWithLifecycle()
+    val liveChPagingSwap by viewModel.liveChPagingSwap.collectAsStateWithLifecycle()
     val liveCatchupHls by viewModel.liveCatchupHls.collectAsStateWithLifecycle()
     // Lote 12 (v1.22.0): Multiview — a pref vive no PlatformPrefs direto
     // (o SettingsViewModel não ganhou setter novo nesta frente).
@@ -2930,6 +2935,41 @@ private fun IntegracoesPage(
                 onClick = { viewModel.setLiveRememberAudio(!liveRememberAudio) },
                 grouped = true,
                 divider = true,
+            )
+        }
+        // OwnTV item 26 (lote v1.54.0): o que cada tecla faz NO PLAYER AO VIVO.
+        // Os atalhos atribuíveis (botões livres do controle) ficam em
+        // "Controle remoto e TV" — aqui são as teclas fixas do player.
+        SettingsSection("Controle no player (ao vivo)")
+        SettingsCard {
+            PrefRow(
+                "D-pad Cima/Baixo",
+                listOf(0 to "Trocar de canal", 1 to "Controles + histórico do canal", 2 to "Desligado"),
+                liveDpadUpDown, viewModel::setLiveDpadUpDown,
+            )
+            PrefRow(
+                "OK (toque)",
+                listOf(0 to "Lista de canais", 1 to "Guia de programação", 2 to "Mostrar os controles"),
+                liveOkShort, viewModel::setLiveOkShort,
+            )
+            PrefRow(
+                "OK (segurar)",
+                listOf(0 to "Nada", 1 to "Lista de canais", 2 to "Guia de programação", 3 to "Informações do programa"),
+                liveOkLong, viewModel::setLiveOkLong,
+            )
+            Text(
+                "Digitar o número do canal no player também sintoniza: os dígitos acumulam no canto, OK sintoniza e Voltar cancela. Botões livres do controle podem executar ações em \"Controle remoto e TV\".",
+                fontSize = 14.sp, color = TextSecondary, lineHeight = 20.sp, modifier = Modifier.padding(top = 8.dp),
+            )
+        }
+        com.aotv.app.ui.common.SettingsGroup {
+            com.aotv.app.ui.common.SettingsRow(
+                icon = Icons.Default.Refresh,
+                title = "Inverter CH+/CH− e Cima/Baixo",
+                sub = if (liveChPagingSwap) "Invertido: CH+ e Cima vão para o canal anterior" else "Normal: CH+ é o próximo canal e Cima é o anterior (como a seta de cima do player)",
+                trailing = { Switch(checked = liveChPagingSwap, onCheckedChange = { viewModel.setLiveChPagingSwap(it) }, modifier = Modifier.focusProperties { canFocus = false }) },
+                onClick = { viewModel.setLiveChPagingSwap(!liveChPagingSwap) },
+                grouped = true,
             )
         }
     }

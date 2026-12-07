@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.foundation.border
+import androidx.compose.foundation.focusable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
@@ -35,6 +36,9 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
+import android.view.KeyEvent
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
@@ -687,8 +691,161 @@ fun LivePlayerScreen(
     // grupo — o rememberUpdatedState lê sempre a versão atual.
     val latestStep = rememberUpdatedState({ d: Int -> step(d) })
 
+    // ── OwnTV item 26 (lote v1.54.0): o que cada tecla faz NO PLAYER AO VIVO ──
+    // Prefs por perfil (D-pad Cima/Baixo, OK curto, OK longo, inversão CH+/CH−
+    // e Cima/Baixo) + SINTONIA POR NÚMERO (digitar + OK sintoniza, Voltar
+    // cancela). Os atalhos atribuííveis chegam pela MainActivity (barramento
+    // RemoteShortcutBus — coletado abaixo); o que é tecla FIXA do player
+    // (dígitos, D-pad, OK) é decidido aqui pela pref, não por atalho.
+    val dpadMode by recordPrefs.liveDpadUpDownFlow.collectAsStateWithLifecycle()
+    val okShortMode by recordPrefs.liveOkShortFlow.collectAsStateWithLifecycle()
+    val okLongMode by recordPrefs.liveOkLongFlow.collectAsStateWithLifecycle()
+    val chSwap by recordPrefs.liveChPagingSwapFlow.collectAsStateWithLifecycle()
+    // Sintonia por número: dígitos acumulam; OK sintoniza; Voltar cancela.
+    var channelEntry by remember { mutableStateOf("") }
+    var channelEntryError by remember { mutableStateOf("") }
+    // OK curto/longo: DOWN arma (quando o longo está configurado), a repetição
+    // do sistema dispara o longo e o UP dispara o curto.
+    var okArmed by remember { mutableStateOf(false) }
+    var okLongDone by remember { mutableStateOf(false) }
+    // O root precisa do foco p/ receber teclas com o overlay fechado (com o
+    // overlay aberto, o foco está nos botões — e a tecla chega igual pelo
+    // onPreviewKeyEvent, que é de túnel).
+    val playerFocus = remember { FocusRequester() }
+    LaunchedEffect(overlay, panel, showEpg, showColorPanel, showAudioPicker, showRecordDialog, showManualDuration) {
+        if (!overlay && !panel && !showEpg && !showColorPanel && !showAudioPicker && !showRecordDialog && !showManualDuration) {
+            withFrameNanos { }
+            runCatching { playerFocus.requestFocus() }
+        }
+    }
+    // Número digitado some sozinho (3 s sem teclar = desistiu).
+    LaunchedEffect(channelEntry) {
+        if (channelEntry.isNotEmpty()) { delay(3_000); if (channelEntry.isNotEmpty()) channelEntry = "" }
+    }
+    // Ações dos atalhos atribuííveis que só fazem sentido aqui (a MainActivity
+    // despacha; as globais são da navegação e não chegam a fazer nada neste
+    // when de propósito).
+    LaunchedEffect(Unit) {
+        com.aotv.app.data.local.RemoteShortcutBus.events.collect { a ->
+            when (a) {
+                com.aotv.app.data.local.RemoteShortcutAction.CHANNEL_LIST -> { panel = true; overlay = true }
+                com.aotv.app.data.local.RemoteShortcutAction.SHOW_CONTROLS -> overlay = true
+                com.aotv.app.data.local.RemoteShortcutAction.PROGRAMME_INFO -> { overlay = true; showEpg = true }
+                com.aotv.app.data.local.RemoteShortcutAction.GUIDE -> channel?.let { onOpenGuide(it.id) }
+                com.aotv.app.data.local.RemoteShortcutAction.ZAP_UP -> step(1)
+                com.aotv.app.data.local.RemoteShortcutAction.ZAP_DOWN -> step(-1)
+                else -> {}
+            }
+        }
+    }
+
     Box(
         Modifier.fillMaxSize().background(Color.Black)
+            .focusRequester(playerFocus).focusable()
+            .onPreviewKeyEvent { ev ->
+                val kc = ev.nativeKeyEvent.keyCode
+                val isDown = ev.nativeKeyEvent.action == KeyEvent.ACTION_DOWN
+                val isUp = ev.nativeKeyEvent.action == KeyEvent.ACTION_UP
+                if (!isDown && !isUp) return@onPreviewKeyEvent false
+                // ── Sintonia por número: vale sempre (dígitos não conflitam
+                // com nada focado; com overlay aberto também funciona). ──
+                val digit = com.aotv.app.data.local.RemoteShortcuts.digitOf(kc)
+                if (digit != null && isDown) {
+                    if (ev.nativeKeyEvent.repeatCount > 0) return@onPreviewKeyEvent true
+                    if (channelEntry.length < 4) channelEntry += digit
+                    channelEntryError = ""
+                    return@onPreviewKeyEvent true
+                }
+                if (channelEntry.isNotEmpty()) {
+                    if (isDown && (kc == KeyEvent.KEYCODE_DPAD_CENTER || kc == KeyEvent.KEYCODE_ENTER)) {
+                        if (ev.nativeKeyEvent.repeatCount > 0) return@onPreviewKeyEvent true
+                        val n = channelEntry.toIntOrNull() ?: 0
+                        val alvo = st.channels.firstOrNull { it.number == n }
+                        channelEntry = ""
+                        if (alvo != null) {
+                            if (alvo.id != currentId) { backupId = null; currentId = alvo.id; overlay = true }
+                        } else {
+                            channelEntryError = "Sem canal $n"
+                        }
+                        return@onPreviewKeyEvent true
+                    }
+                    if (isDown && (kc == KeyEvent.KEYCODE_BACK || kc == KeyEvent.KEYCODE_ESCAPE)) {
+                        channelEntry = ""; channelEntryError = ""
+                        return@onPreviewKeyEvent true // cancela a digitação; não sai do player
+                    }
+                }
+                // Com overlay/painel aberto, as teclas abaixo são da navegação
+                // de foco — o player não as rouba (a captura consumiu o que era
+                // dela lá em cima).
+                val bloqueado = overlay || panel || showEpg || showColorPanel || showAudioPicker || showRecordDialog || showManualDuration
+                if (bloqueado) return@onPreviewKeyEvent false
+                // ── CH+/CH− (e Próximo/Anterior de controle que só manda
+                // tecla de mídia) — com a inversão da pref. CH+ = próximo.
+                // Sem repetição: segurar zapa 1 vez (não em cascata). ──
+                if (isDown && (kc == KeyEvent.KEYCODE_CHANNEL_UP || kc == KeyEvent.KEYCODE_CHANNEL_DOWN ||
+                        kc == KeyEvent.KEYCODE_MEDIA_NEXT || kc == KeyEvent.KEYCODE_MEDIA_PREVIOUS)) {
+                    if (ev.nativeKeyEvent.repeatCount > 0) return@onPreviewKeyEvent true
+                    var dir = if (kc == KeyEvent.KEYCODE_CHANNEL_UP || kc == KeyEvent.KEYCODE_MEDIA_NEXT) 1 else -1
+                    if (chSwap) dir = -dir
+                    step(dir)
+                    return@onPreviewKeyEvent true
+                }
+                // ── D-pad Cima/Baixo: zapa (padrão), abre controles +
+                // histórico do canal, ou não faz nada — pela pref. Cima é o
+                // canal ANTERIOR (a seta de cima do overlay já é "Canal
+                // anterior") e a inversão da pref vale aqui também. ──
+                if (isDown && (kc == KeyEvent.KEYCODE_DPAD_UP || kc == KeyEvent.KEYCODE_DPAD_DOWN)) {
+                    when (dpadMode) {
+                        0 -> {
+                            if (ev.nativeKeyEvent.repeatCount > 0) return@onPreviewKeyEvent true
+                            var dir = if (kc == KeyEvent.KEYCODE_DPAD_UP) -1 else 1
+                            if (chSwap) dir = -dir
+                            step(dir)
+                        }
+                        1 -> if (ev.nativeKeyEvent.repeatCount == 0) { overlay = true; showEpg = true }
+                    }
+                    return@onPreviewKeyEvent true // desligado (2) também consome: nada de foco fugir
+                }
+                // ── OK curto/longo (só com o overlay fechado; com o overlay
+                // aberto o OK é do foco). Longo configurado: DOWN arma, a
+                // repetição dispara o longo e o UP dispara o curto; longo
+                // desligado: o curto sai no próprio DOWN, como antes. ──
+                if (kc == KeyEvent.KEYCODE_DPAD_CENTER || kc == KeyEvent.KEYCODE_ENTER) {
+                    if (isDown) {
+                        if (ev.nativeKeyEvent.repeatCount == 0) {
+                            if (okLongMode == 0) {
+                                okArmed = false; okLongDone = false
+                                when (okShortMode) {
+                                    0 -> { panel = true; overlay = true }
+                                    1 -> channel?.let { onOpenGuide(it.id) }
+                                    else -> overlay = true
+                                }
+                            } else {
+                                okArmed = true; okLongDone = false
+                            }
+                        } else if (okArmed && !okLongDone) {
+                            okLongDone = true; okArmed = false
+                            when (okLongMode) {
+                                1 -> { panel = true; overlay = true }
+                                2 -> channel?.let { onOpenGuide(it.id) }
+                                3 -> { overlay = true; showEpg = true }
+                            }
+                        }
+                    } else {
+                        val era = okArmed
+                        okArmed = false
+                        if (era && okLongMode != 0) {
+                            when (okShortMode) {
+                                0 -> { panel = true; overlay = true }
+                                1 -> channel?.let { onOpenGuide(it.id) }
+                                else -> overlay = true
+                            }
+                        }
+                    }
+                    return@onPreviewKeyEvent true
+                }
+                false
+            }
             .pointerInput(Unit) {
                 var total = 0f
                 detectVerticalDragGestures(
@@ -731,6 +888,28 @@ fun LivePlayerScreen(
             ) {
                 Text(pinned.first, color = Color.White, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text("Placar: ${pinned.second}", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
+            }
+        }
+
+        // OwnTV item 26 (lote v1.54.0): SINTONIA POR NÚMERO — os dígitos do
+        // controle acumulam no canto; OK sintoniza o canal com esse número,
+        // Voltar cancela (a digitação é cancelada antes do Voltar sair do
+        // player — ver onPreviewKeyEvent acima).
+        if (channelEntry.isNotEmpty() || channelEntryError.isNotEmpty()) {
+            Column(
+                Modifier.align(Alignment.TopEnd)
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
+                    .padding(top = 72.dp, end = 16.dp)
+                    .clip(RoundedCornerShape(12.dp)).background(Color(0xCC000000))
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(
+                    if (channelEntry.isNotEmpty()) channelEntry else channelEntryError,
+                    color = if (channelEntryError.isNotEmpty()) Color(0xFFFF6B6B) else Color.White,
+                    fontSize = 26.sp, fontWeight = FontWeight.ExtraBold,
+                )
+                Text("OK sintoniza · Voltar cancela", color = TextSecondary, fontSize = 11.sp)
             }
         }
 

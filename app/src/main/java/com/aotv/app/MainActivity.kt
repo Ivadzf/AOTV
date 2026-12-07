@@ -218,6 +218,25 @@ class MainActivity : ComponentActivity() {
         com.aotv.app.data.local.GamepadManager(platformPrefs)
     }
 
+    // ── Atalhos do controle remoto (OwnTV item 26, lote v1.54.0) ──
+    // Botões LIVRES do controle (as teclas de navegação/_volume/numéricas
+    // ficam de fora — ver RemoteShortcuts.reservedReason) podem executar
+    // ações: toque curto ou segurar. A decisão de curto/longo:
+    //   • tecla SÓ com atalho curto: dispara no próprio DOWN (imediato);
+    //   • tecla com atalho longo: DOWN espera — a REPETIÇÃO do sistema
+    //     (segurar) dispara o longo uma vez; se soltar sem repetição,
+    //     o UP dispara o curto.
+    // A ação vai pelo [RemoteShortcutBus]; MoviesNavigation executa as
+    // globais e o LivePlayerScreen as do player. Teclas sem atalho passam
+    // reto (o Compose/ MediaSession fazem o de sempre).
+    private var remoteDownKeyCode = 0
+    private var remoteShortFired = false
+    private var remoteLongFired = false
+
+    private fun dispararAtalho(action: com.aotv.app.data.local.RemoteShortcutAction) {
+        com.aotv.app.data.local.RemoteShortcutBus.offer(action)
+    }
+
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
         if (gamepadManager.isGamepadEvent(event)) {
             if (com.aotv.app.data.local.GamepadCapture.capturing) {
@@ -234,6 +253,57 @@ class MainActivity : ComponentActivity() {
                         event.flags, event.source,
                     )
                     return super.dispatchKeyEvent(translated)
+                }
+            }
+        }
+        // Captura de atalho do controle remoto: consome a tecla e mede o toque.
+        val rs = com.aotv.app.data.local.RemoteShortcuts
+        if (com.aotv.app.data.local.RemoteShortcuts.Capture.capturing) {
+            when (event.action) {
+                android.view.KeyEvent.ACTION_DOWN -> if (event.repeatCount == 0) com.aotv.app.data.local.RemoteShortcuts.Capture.noteDown(event.keyCode, event.eventTime)
+                android.view.KeyEvent.ACTION_UP -> com.aotv.app.data.local.RemoteShortcuts.Capture.noteUp(event.keyCode, event.eventTime, event.repeatCount > 0)
+            }
+            return true
+        }
+        // Despacho dos atalhos salvos (lista pequena; parse por evento).
+        val shortcuts = rs.parse(platformPrefs.remoteShortcutsJson)
+        if (shortcuts.isNotEmpty()) {
+            val kc = event.keyCode
+            val shortAction = rs.actionFor(shortcuts, kc, com.aotv.app.data.local.RemoteShortcutPress.SHORT)
+            val longAction = rs.actionFor(shortcuts, kc, com.aotv.app.data.local.RemoteShortcutPress.LONG)
+            when (event.action) {
+                android.view.KeyEvent.ACTION_DOWN -> when {
+                    event.repeatCount == 0 -> {
+                        remoteDownKeyCode = kc; remoteShortFired = false; remoteLongFired = false
+                        when (rs.downStep(shortAction != null, longAction != null)) {
+                            com.aotv.app.data.local.RemoteKeyStep.FIRE_SHORT_NOW -> {
+                                remoteShortFired = true
+                                shortAction?.let { dispararAtalho(it) }
+                                return true
+                            }
+                            com.aotv.app.data.local.RemoteKeyStep.WAIT -> return true
+                            else -> {}
+                        }
+                    }
+                    kc == remoteDownKeyCode -> when (rs.repeatStep(longAction != null, remoteLongFired)) {
+                        com.aotv.app.data.local.RemoteKeyStep.FIRE_LONG -> {
+                            remoteLongFired = true
+                            longAction?.let { dispararAtalho(it) }
+                            return true
+                        }
+                        else -> return true
+                    }
+                }
+                android.view.KeyEvent.ACTION_UP -> if (kc == remoteDownKeyCode) {
+                    remoteDownKeyCode = 0
+                    when (rs.upStep(shortAction != null, longAction != null, remoteShortFired, remoteLongFired)) {
+                        com.aotv.app.data.local.RemoteKeyStep.FIRE_SHORT_NOW -> {
+                            shortAction?.let { dispararAtalho(it) }
+                            return true
+                        }
+                        com.aotv.app.data.local.RemoteKeyStep.CONSUMED -> return true
+                        else -> {}
+                    }
                 }
             }
         }
