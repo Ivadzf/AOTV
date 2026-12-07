@@ -155,9 +155,10 @@ fun WatchPartyScreen(
     var turnUserField by remember(turnUsername) { mutableStateOf(turnUsername) }
     var turnPassField by remember(turnPassword) { mutableStateOf(turnPassword) }
     // Pela internet (CinemaOS 18): endereço do servidor do usuário + código
-    // da sala (pré-preenchido com o código da sessão local, que é o mesmo).
+    // da sala (pré-preenchido com o convite recebido — o código da sala do
+    // anfitrião —, como o da LAN; a sessão local só como fallback).
     var internetServerField by remember(internetServer) { mutableStateOf(internetServer) }
-    var internetCode by remember(session?.code) { mutableStateOf(session?.code.orEmpty()) }
+    var internetCode by remember(st.inviteCode, session?.code) { mutableStateOf((st.inviteCode ?: session?.code).orEmpty()) }
     var internetCompanion by remember { mutableStateOf(false) }
 
     val micLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->

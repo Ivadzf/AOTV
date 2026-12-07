@@ -275,8 +275,8 @@ enum class MiniSize(val key: String, val label: String, val widthDp: Int, val po
 enum class MiniCorner(val key: String, val label: String, val alignEnd: Boolean, val top: Boolean) {
     BOTTOM_LEFT("bottom_left", "Canto inferior esquerdo", alignEnd = false, top = false),
     BOTTOM_RIGHT("bottom_right", "Canto inferior direito", alignEnd = true, top = false),
-    TOP_LEFT("top_left", "Canto superior esquerdo", alignEnd = false, top = true),
     TOP_RIGHT("top_right", "Canto superior direito", alignEnd = true, top = true),
+    TOP_LEFT("top_left", "Canto superior esquerdo", alignEnd = false, top = true),
     ;
 
     companion object {

@@ -200,10 +200,14 @@ class Handler(BaseHTTPRequestHandler):
                 }
                 _ROOMS[code] = room
             else:
-                # Sala já registrada: o anfitrião reconectou — atualiza o cartaz
-                # e renova o TTL. O segredo do anfitrião NÃO muda (se mudasse,
-                # as sinalizações em voo do peer antigo morriam).
-                room["hostPeerId"] = host_peer_id
+                # Sala já registrada: só o MESMO anfitrião pode reconectar.
+                # O código da sala é compartilhado com os convidados, então
+                # um peer diferente NÃO pode tomar a sala re-registrando.
+                if room["hostPeerId"] != host_peer_id:
+                    return self._text("Sala já registrada por outro anfitrião.", status=409)
+                # O anfitrião reconectou — atualiza o cartaz e renova o TTL.
+                # O segredo do anfitrião NÃO muda (se mudasse, as sinalizações
+                # em voo do peer antigo morriam).
                 room["hostName"] = str(data.get("hostName", ""))
                 room["title"] = str(data.get("title", ""))
                 room["tmdbId"] = int(data.get("tmdbId", 0) or 0)
