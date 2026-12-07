@@ -27,13 +27,19 @@ import com.aotv.app.data.local.PlatformPrefs
 import com.aotv.app.ui.common.DeviceLayout
 import com.aotv.app.ui.common.LocalPosterQuality
 import com.aotv.app.ui.common.LocalPosterRanks
+import com.aotv.app.ui.common.setCurrentGlassOpacity
 import com.aotv.app.ui.common.currentDeviceLayout
 import com.aotv.app.ui.navigation.MoviesNavigation
 import com.aotv.app.ui.lote24.withAmoled
+import com.aotv.app.ui.settings.AmbientGlow
+import com.aotv.app.ui.settings.UiFontChoice
 import com.aotv.app.ui.theme.AotvPalette
 import com.aotv.app.ui.theme.AotvTheme
 import com.aotv.app.ui.theme.currentPalette
+import com.aotv.app.ui.theme.setCurrentAmbientGlow
+import com.aotv.app.ui.theme.setCurrentFocusRing
 import com.aotv.app.ui.theme.setCurrentPalette
+import com.aotv.app.ui.theme.setCurrentUiFont
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
 
@@ -73,16 +79,40 @@ class MainActivity : ComponentActivity() {
             val basePalette = AotvPalette.fromId(paletteId, customColors)
             val palette = if (amoled) basePalette.withAmoled() else basePalette
             LaunchedEffect(palette) { if (currentPalette != palette) setCurrentPalette(palette) }
+            // Lote 18 (v1.54.1) — Aparência (OwnTV itens 30/34): publica a
+            // fonte e o brilho ambiente nos holders que o AotvTheme lê, com o
+            // MESMO desenho da paleta (efeito fora da composição p/ a escrita
+            // não invalidar a árvore antes da hora).
+            val uiFontId by platformPrefs.uiFontIdFlow.collectAsStateWithLifecycle()
+            LaunchedEffect(uiFontId) { setCurrentUiFont(UiFontChoice.fromId(uiFontId)) }
+            val ambientGlow by platformPrefs.ambientGlowFlow.collectAsStateWithLifecycle()
+            LaunchedEffect(ambientGlow) { setCurrentAmbientGlow(AmbientGlow.fromKey(ambientGlow)) }
+            // Opacidade do vidro fosco (item 34): publica no holder que o
+            // frostedColor (PanelBlur) lê como padrão — todos os call sites
+            // existentes passam a respeitar a pref sem serem editados.
+            val glassOpacity by platformPrefs.glassOpacityFlow.collectAsStateWithLifecycle()
+            LaunchedEffect(glassOpacity) { setCurrentGlassOpacity(glassOpacity) }
+            // Anel de foco do D-pad (item 33): publica no holder que o
+            // liveControlFocus (LivePlayerScreen) lê no composed.
+            val focusRingHex by platformPrefs.focusRingHexFlow.collectAsStateWithLifecycle()
+            val focusRingDp by platformPrefs.focusRingDpFlow.collectAsStateWithLifecycle()
+            LaunchedEffect(focusRingHex, focusRingDp) { setCurrentFocusRing(focusRingHex, focusRingDp) }
             AotvTheme {
                 // Escala global da interface (Lote 19, item 5): o fator do
                 // usuário multiplica a densidade — tudo que mede em dp/sp
                 // (controles do player, botões, painéis, listas, textos)
                 // cresce/encolhe junto, como o TV_REM_SCALE fixo da TV
                 // generalizado p/ escolha do usuário.
+                // Lote 18 (item 30): o tamanho da fonte da interface (em %)
+                // entra no MESMO fator de densidade — 100% = o fator de antes.
                 val uiScale by platformPrefs.uiScaleFlow.collectAsStateWithLifecycle()
+                val uiFontPercent by platformPrefs.uiFontPercentFlow.collectAsStateWithLifecycle()
                 val baseDensity = LocalDensity.current
                 CompositionLocalProvider(
-                    LocalDensity provides Density(baseDensity.density * uiScale, baseDensity.fontScale),
+                    LocalDensity provides Density(
+                        baseDensity.density * uiScale * (uiFontPercent / 100f),
+                        baseDensity.fontScale,
+                    ),
                 ) {
                 val deviceLayout = currentDeviceLayout(platformPrefs.platformMode)
                 // Estável entre recomposições: sem ele, o lambda novo a cada vez
@@ -379,3 +409,4 @@ class MainActivity : ComponentActivity() {
         const val EXTRA_WATCH_NEXT_TYPE = "watch_next_type"
     }
 }
+

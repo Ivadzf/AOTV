@@ -102,11 +102,17 @@ private fun Modifier.liveControlFocus(onInOverlay: (Boolean) -> Unit = {}): Modi
     if (!isTv) return@composed this
     var focused by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(10.dp)
+    // Lote 18 (v1.54.1, OwnTV item 33): cor e espessura vêm do holder
+    // publicado pela MainActivity (prefs "Destaque de foco"). Hex vazio
+    // (ou inválido) = a cor do tema, como antes; espessura clampada 1–8dp.
+    val ring = com.aotv.app.ui.theme.currentFocusRingState.value
+    val ringColor = if (ring.hex.isBlank()) FocusRing
+    else runCatching { Color(android.graphics.Color.parseColor(ring.hex)) }.getOrDefault(FocusRing)
     this
         .onFocusChanged { focused = it.isFocused; onInOverlay(it.isFocused) }
         .clip(shape)
         .background(if (focused) Color.White.copy(alpha = 0.14f) else Color.Transparent)
-        .border(if (focused) 2.dp else 0.dp, FocusRing, shape)
+        .border(if (focused) ring.dp.dp else 0.dp, ringColor, shape)
 }
 
 /**
@@ -1314,3 +1320,4 @@ private fun formatCatchupTime(seconds: Long): String {
     val s = seconds % 60
     return "%d:%02d".format(m, s)
 }
+

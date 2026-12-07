@@ -457,6 +457,52 @@ class SettingsViewModel @Inject constructor(
     val uiScale: StateFlow<Float> = platformPrefs.uiScaleFlow
     fun setUiScale(v: Float) { platformPrefs.uiScale = v }
 
+    // ── Lote 18 (v1.54.1) — Aparência (OwnTV itens 30/31/33/34/35) ────
+    // Do aparelho, como o uiScale: mesmos flows do PlatformPrefs. O que a
+    // linha salva é tolerado de novo na leitura (fromKey/fromId/clamp) —
+    // chave desconhecida volta ao comportamento de sempre.
+    val uiFontId: StateFlow<String> = platformPrefs.uiFontIdFlow
+    fun setUiFontId(v: String) { platformPrefs.uiFontId = v }
+
+    val uiFontPercent: StateFlow<Int> = platformPrefs.uiFontPercentFlow
+    fun setUiFontPercent(v: Int) { platformPrefs.uiFontPercent = v }
+
+    val navStyle: StateFlow<String> = platformPrefs.navStyleFlow
+    fun setNavStyle(v: String) { platformPrefs.navStyle = v }
+
+    val navSize: StateFlow<String> = platformPrefs.navSizeFlow
+    fun setNavSize(v: String) { platformPrefs.navSize = v }
+
+    val navLength: StateFlow<String> = platformPrefs.navLengthFlow
+    fun setNavLength(v: String) { platformPrefs.navLength = v }
+
+    val navMenuMode: StateFlow<String> = platformPrefs.navMenuModeFlow
+    fun setNavMenuMode(v: String) { platformPrefs.navMenuMode = v }
+
+    val focusRingHex: StateFlow<String> = platformPrefs.focusRingHexFlow
+    fun setFocusRingHex(v: String) { platformPrefs.focusRingHex = v }
+
+    val focusRingDp: StateFlow<Int> = platformPrefs.focusRingDpFlow
+    fun setFocusRingDp(v: Int) { platformPrefs.focusRingDp = v }
+
+    val glassOpacity: StateFlow<Float> = platformPrefs.glassOpacityFlow
+    fun setGlassOpacity(v: Float) { platformPrefs.glassOpacity = v }
+
+    val ambientGlow: StateFlow<String> = platformPrefs.ambientGlowFlow
+    fun setAmbientGlow(v: String) { platformPrefs.ambientGlow = v }
+
+    val miniStyle: StateFlow<String> = platformPrefs.miniStyleFlow
+    fun setMiniStyle(v: String) { platformPrefs.miniStyle = v }
+
+    val miniSize: StateFlow<String> = platformPrefs.miniSizeFlow
+    fun setMiniSize(v: String) { platformPrefs.miniSize = v }
+
+    val miniCorner: StateFlow<String> = platformPrefs.miniCornerFlow
+    fun setMiniCorner(v: String) { platformPrefs.miniCorner = v }
+
+    val pipSize: StateFlow<String> = platformPrefs.pipSizeFlow
+    fun setPipSize(v: String) { platformPrefs.pipSize = v }
+
     // ── Atualizador dentro do app (Lote 12 — Frente 3, v1.22.0; Lote 18, v1.28.0) ──
     // Consulta a release mais recente do repo público no GitHub (sem login).
     // Sem releases publicadas, o estado é NoReleases — nunca "atualizado".
@@ -821,3 +867,4 @@ class SettingsViewModel @Inject constructor(
         return items.size
     }
 }
+
