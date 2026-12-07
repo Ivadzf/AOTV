@@ -277,6 +277,18 @@ fun MoviesNavigation(
         com.aotv.app.data.remote.WatchNextDeepLink.consume()
     }
 
+    // Deep link "tocar canal" (OwnTV item 15, lote v1.54.0): o lembrete com
+    // modo "Perguntar antes de mudar"/"Mudar" ofereceu o canal (MainActivity
+    // leu o extra) — aqui navega p/ o player do canal e consome. De qualquer
+    // rota (o toque na notificação pode acontecer com o app aberto em qual-
+    // quer tela; com o app fechado, o toque abre o app direto no canal).
+    val playChannelId by com.aotv.app.data.live.PlayChannelDeepLink.channelId.collectAsStateWithLifecycle()
+    LaunchedEffect(playChannelId) {
+        val id = playChannelId ?: return@LaunchedEffect
+        navController.navigate(MoviesRoute.LivePlayer.create(id)) { launchSingleTop = true }
+        com.aotv.app.data.live.PlayChannelDeepLink.consume()
+    }
+
     // Navegação da barra inferior (mantém único topo e restaura estado).
     // Declarada AQUI (antes dos LaunchedEffect abaixo): função local só é
     // visível depois da declaração, e os registros do controle remoto a usam.

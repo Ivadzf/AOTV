@@ -752,6 +752,10 @@ private fun DownloadsPage(
     val recStore = remember { RecordingStore(context) }
     val moveScope = rememberCoroutineScope()
     val seenRecordings by recPrefs.recordingsSeenFlow.collectAsStateWithLifecycle()
+    // OwnTV item 14 (lote v1.54.0): reserva de conexão + regras de série
+    // (o recStore já observa a lista; o flow das regras vem do mesmo store).
+    val recReserve by viewModel.recordingReserveConnection.collectAsStateWithLifecycle()
+    val recRules by recStore.rulesFlow.collectAsStateWithLifecycle()
     var recFreeMb by remember { mutableStateOf(0L) }
     LaunchedEffect(Unit) { viewModel.refreshMobileData(); viewModel.refreshRecordings(); recFreeMb = viewModel.recordingsFreeMb() }
 
@@ -933,6 +937,19 @@ private fun DownloadsPage(
                 grouped = true,
                 divider = true,
             )
+            // OwnTV item 14 (lote v1.54.0): reserva de conexão — a gravação
+            // não toma a última conexão do provedor Xtream. Erro de rede
+            // NÃO trava a gravação (fail-open, documentado no código).
+            com.aotv.app.ui.common.SettingsRow(
+                icon = Icons.Default.Link,
+                title = "Manter uma conexão livre para assistir",
+                sub = if (recReserve) "As gravações deixam uma das conexões do seu provedor livre, para que sempre haja uma para assistir"
+                    else "Desligado: as gravações usam todas as conexões do provedor",
+                trailing = { Switch(checked = recReserve, onCheckedChange = { viewModel.setRecordingReserveConnection(it) }, modifier = Modifier.focusProperties { canFocus = false }) },
+                onClick = { viewModel.setRecordingReserveConnection(!recReserve) },
+                grouped = true,
+                divider = true,
+            )
         }
         if (recFolderUri.isNotBlank()) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
@@ -969,6 +986,37 @@ private fun DownloadsPage(
                 "Acima do nº a manter, a gravação mais antiga é apagada. Com o app fechado, a gravação só começa quando o app abre — não há agendador em segundo plano.",
                 fontSize = 14.sp, color = TextSecondary, lineHeight = 20.sp, modifier = Modifier.padding(top = 8.dp),
             )
+        }
+        // OwnTV item 14 (lote v1.54.0): regras de série — gravam sozinhas os
+        // episódios futuros da série no guia (a regra nasce no diálogo de
+        // gravação, "Gravar todos os episódios desta série"). A lista cobre
+        // a janela do guia (~3 dias); o episódio entra quando o guia o trouxer.
+        if (recRules.isNotEmpty()) {
+            SettingsCard {
+                Text("Regras de série", color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold)
+                Text(
+                    "Criadas no diálogo de gravação (\"Gravar todos os episódios desta série\"). Cada episódio futuro da série no guia deste canal é agendado sozinho.",
+                    fontSize = 14.sp, color = TextSecondary, lineHeight = 20.sp, modifier = Modifier.padding(top = 4.dp),
+                )
+                recRules.forEachIndexed { index, rule ->
+                    if (index > 0) Spacer(Modifier.height(12.dp))
+                    Column(Modifier.padding(top = 8.dp)) {
+                        Text(rule.title, color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            if (rule.channelName.isNotBlank()) rule.channelName else "Canal ${rule.channelId}",
+                            color = TextSecondary, fontSize = 14.sp,
+                        )
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                            TextButton(onClick = { recStore.setRuleEnabled(rule.id, !rule.enabled) }) {
+                                Text(if (rule.enabled) "Pausar" else "Ativar", color = Accent)
+                            }
+                            TextButton(onClick = { recStore.removeRule(rule.id) }) {
+                                Text("Apagar", color = Accent)
+                            }
+                        }
+                    }
+                }
+            }
         }
         if (recordings.isEmpty()) {
             SettingsCard {
@@ -1426,6 +1474,13 @@ private fun LayoutPage(
         val sportsHideScores by viewModel.sportsHideScores.collectAsStateWithLifecycle()
         val sportsScoreDelay by viewModel.sportsScoreDelaySec.collectAsStateWithLifecycle()
         val sportsAlerts by viewModel.sportsGameAlerts.collectAsStateWithLifecycle()
+        // OwnTV item 16 (lote v1.54.0): tipo de evento do alerta de jogo.
+        val sportsGoals by viewModel.sportsAlertGoals.collectAsStateWithLifecycle()
+        val sportsHalftime by viewModel.sportsAlertHalftime.collectAsStateWithLifecycle()
+        val sportsFulltime by viewModel.sportsAlertFulltime.collectAsStateWithLifecycle()
+        // OwnTV item 15 (lote v1.54.0): lembretes de programa.
+        val reminderLead by viewModel.reminderLeadMin.collectAsStateWithLifecycle()
+        val reminderMode by viewModel.reminderMode.collectAsStateWithLifecycle()
         val hideSpoilers by viewModel.calendarHideSpoilers.collectAsStateWithLifecycle()
         val autoAddTrackers by viewModel.calendarAutoAddTrackers.collectAsStateWithLifecycle()
         com.aotv.app.ui.common.SettingsGroup {
@@ -1468,6 +1523,39 @@ private fun LayoutPage(
                 grouped = true,
                 divider = true,
             )
+            // OwnTV item 16 (lote v1.54.0): o alerta de jogo por TIPO de evento
+            // — gol, intervalo e fim. Só valem com o master ligado. Cartão
+            // vermelho NÃO existe (nenhuma fonte do app traz cartões).
+            com.aotv.app.ui.common.SettingsRow(
+                icon = Icons.Default.SportsSoccer,
+                title = "Avisar gol (placar mudou)",
+                sub = if (sportsGoals) "Avisa quando o placar muda nos jogos que você acompanha"
+                    else "Sem aviso de placar",
+                trailing = { Switch(checked = sportsGoals, onCheckedChange = { viewModel.setSportsAlertGoals(it) }, modifier = Modifier.focusProperties { canFocus = false }) },
+                onClick = { viewModel.setSportsAlertGoals(!sportsGoals) },
+                grouped = true,
+                divider = true,
+            )
+            com.aotv.app.ui.common.SettingsRow(
+                icon = Icons.Default.Notifications,
+                title = "Avisar intervalo",
+                sub = if (sportsHalftime) "Avisa no intervalo (só a ESPN declara; 1x por jogo)"
+                    else "Sem aviso de intervalo",
+                trailing = { Switch(checked = sportsHalftime, onCheckedChange = { viewModel.setSportsAlertHalftime(it) }, modifier = Modifier.focusProperties { canFocus = false }) },
+                onClick = { viewModel.setSportsAlertHalftime(!sportsHalftime) },
+                grouped = true,
+                divider = true,
+            )
+            com.aotv.app.ui.common.SettingsRow(
+                icon = Icons.Default.Notifications,
+                title = "Avisar fim de jogo",
+                sub = if (sportsFulltime) "Avisa quando o jogo que estava no ar termina"
+                    else "Sem aviso de fim de jogo",
+                trailing = { Switch(checked = sportsFulltime, onCheckedChange = { viewModel.setSportsAlertFulltime(it) }, modifier = Modifier.focusProperties { canFocus = false }) },
+                onClick = { viewModel.setSportsAlertFulltime(!sportsFulltime) },
+                grouped = true,
+                divider = true,
+            )
             com.aotv.app.ui.common.SettingsRow(
                 icon = Icons.Default.CalendarMonth,
                 title = "Esconder spoilers do calendário",
@@ -1499,6 +1587,25 @@ private fun LayoutPage(
             )
             Text(
                 "O placar só aparece esse tempo depois do início do jogo — e só quando o guia traz o placar no texto. Sem placar no texto, o jogo aparece sem resultado.",
+                fontSize = 14.sp, color = TextSecondary, lineHeight = 20.sp, modifier = Modifier.padding(top = 8.dp),
+            )
+        }
+        // OwnTV item 15 (lote v1.54.0): lembretes de programa — antecedência
+        // configurável (era fixo 1 min) e o que acontece na hora.
+        SettingsCard {
+            PrefRow(
+                "Momento do lembrete",
+                listOf(1 to "1 min antes", 2 to "2 min antes", 5 to "5 min antes", 10 to "10 min antes", 15 to "15 min antes", 30 to "30 min antes", 60 to "1 h antes"),
+                reminderLead, viewModel::setReminderLeadMin,
+            )
+            Spacer(Modifier.height(14.dp))
+            PrefRow(
+                "Quando o programa começa",
+                listOf("notify" to "Só avisar", "ask" to "Perguntar antes de mudar", "switch" to "Mudar"),
+                reminderMode, viewModel::setReminderMode,
+            )
+            Text(
+                "Vale para o lembrete do episódio, do jogo e do \"Lembrar\" no guia. \"Perguntar antes de mudar\" e \"Mudar\" abrem o canal quando você toca no lembrete — o Android não deixa o app trocar de canal sozinho com o app em segundo plano.",
                 fontSize = 14.sp, color = TextSecondary, lineHeight = 20.sp, modifier = Modifier.padding(top = 8.dp),
             )
         }

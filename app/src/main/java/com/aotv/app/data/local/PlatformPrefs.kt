@@ -2207,6 +2207,34 @@ class PlatformPrefs @Inject constructor(
         get() = _sportsGameAlerts.value
         set(value) { prefs.edit().putBoolean(sk("sports_game_alerts"), value).apply(); _sportsGameAlerts.value = value }
 
+    // OwnTV item 16 (lote v1.54.0) — o alerta de jogo ganhou tipo de evento:
+    // o master [sportsGameAlerts] continua mandando (o GameScoreWorker nem
+    // roda sem ele); estes três filtram DENTRO dele o que é avisado. Placar
+    // (gol) e fim vêm ligados — são o ponto do jogo; intervalo vem desligado
+    // porque só a ESPN o declara (o texto do EPG não marca intervalo). Cartão
+    // vermelho NÃO existe (o modelo ESPN não traz cartões — limite documentado
+    // no GameScoreWorker).
+    private val _sportsAlertGoals = MutableStateFlow(prefs.getBoolean(sk("sports_alert_goals"), true))
+    /** Avisar quando o placar muda (gol) nos jogos seguidos. */
+    val sportsAlertGoalsFlow: StateFlow<Boolean> = _sportsAlertGoals.asStateFlow()
+    var sportsAlertGoals: Boolean
+        get() = _sportsAlertGoals.value
+        set(value) { prefs.edit().putBoolean(sk("sports_alert_goals"), value).apply(); _sportsAlertGoals.value = value }
+
+    private val _sportsAlertHalftime = MutableStateFlow(prefs.getBoolean(sk("sports_alert_halftime"), false))
+    /** Avisar no intervalo (só a ESPN declara; 1x por jogo). */
+    val sportsAlertHalftimeFlow: StateFlow<Boolean> = _sportsAlertHalftime.asStateFlow()
+    var sportsAlertHalftime: Boolean
+        get() = _sportsAlertHalftime.value
+        set(value) { prefs.edit().putBoolean(sk("sports_alert_halftime"), value).apply(); _sportsAlertHalftime.value = value }
+
+    private val _sportsAlertFulltime = MutableStateFlow(prefs.getBoolean(sk("sports_alert_fulltime"), true))
+    /** Avisar o fim de jogo. */
+    val sportsAlertFulltimeFlow: StateFlow<Boolean> = _sportsAlertFulltime.asStateFlow()
+    var sportsAlertFulltime: Boolean
+        get() = _sportsAlertFulltime.value
+        set(value) { prefs.edit().putBoolean(sk("sports_alert_fulltime"), value).apply(); _sportsAlertFulltime.value = value }
+
     // Lote 2 item 8 (v1.47.0) — ids de jogos já avisados do lembrete "vai
     // jogar" (kickoff), p/ o GameScoreWorker não notificar 2x. Do aparelho
     // (não é dado de perfil) e NÃO entra em SCOPED_KEYS. Sem fluxo: só o
@@ -2401,6 +2429,43 @@ class PlatformPrefs @Inject constructor(
     var recordRunLateMin: Int
         get() = _recordRunLateMin.value
         set(value) { prefs.edit().putInt(sk("record_run_late_min"), value.coerceIn(0, 60)).apply(); _recordRunLateMin.value = value.coerceIn(0, 60) }
+
+    // OwnTV item 14 (lote v1.54.0) — reserva de conexão: quando o provedor
+    // Xtream declara limite de conexões, uma gravação não pode tomar a última
+    // conexão livre (o usuário fica sem assistir). Antes de gravar, o serviço
+    // pergunta ao player_api quantas conexões estão em uso; acima do limite,
+    // a gravação falha com o motivo. Fail-open: se o provedor não responder,
+    // grava do mesmo jeito (gravar errado é melhor que não gravar — e a
+    // gravação é re-agendável). Desligado = gravar em todas as conexões.
+    private val _recordingReserveConnection = MutableStateFlow(prefs.getBoolean(sk("recording_reserve_connection"), true))
+    /** Manter uma conexão livre para assistir (gravações não tomam a última conexão do provedor). */
+    val recordingReserveConnectionFlow: StateFlow<Boolean> = _recordingReserveConnection.asStateFlow()
+    var recordingReserveConnection: Boolean
+        get() = _recordingReserveConnection.value
+        set(value) { prefs.edit().putBoolean(sk("recording_reserve_connection"), value).apply(); _recordingReserveConnection.value = value }
+
+    // OwnTV item 15 (lote v1.54.0) — lembretes de programa: antecedência
+    // configurável (antes era fixo 1 min, REMINDER_MS) e o que acontece na
+    // hora: só avisar (notificação), perguntar/mudar (notificação que abre o
+    // canal — o Android não deixa o app tocar sozinho em 2º plano, então o
+    // "mudar" vale quando o usuário toca no lembrete). O modo é lido NA HORA
+    // do disparo — mudar de ideia não exige recriar o lembrete.
+    private val _reminderLeadMin = MutableStateFlow(prefs.getInt(sk("reminder_lead_min"), 1))
+    /** Quanto tempo antes do início do programa o lembrete aparece, em minutos. */
+    val reminderLeadMinFlow: StateFlow<Int> = _reminderLeadMin.asStateFlow()
+    var reminderLeadMin: Int
+        get() = _reminderLeadMin.value
+        set(value) { prefs.edit().putInt(sk("reminder_lead_min"), value.coerceIn(1, 60)).apply(); _reminderLeadMin.value = value.coerceIn(1, 60) }
+
+    private val _reminderMode = MutableStateFlow(prefs.getString(sk("reminder_mode"), "notify") ?: "notify")
+    /** O que o lembrete faz na hora: "notify" (só avisar), "ask" (abre o canal ao tocar — pergunta antes de mudar) ou "switch" (abre o canal ao tocar). */
+    val reminderModeFlow: StateFlow<String> = _reminderMode.asStateFlow()
+    var reminderMode: String
+        get() = _reminderMode.value
+        set(value) {
+            val v = if (value in setOf("notify", "ask", "switch")) value else "notify"
+            prefs.edit().putString(sk("reminder_mode"), v).apply(); _reminderMode.value = v
+        }
 
     private val _recordKeepEpisodes = MutableStateFlow(prefs.getInt(sk("record_keep_episodes"), 5))
     /** Nº de gravações a manter; acima disso apaga a mais antiga. */

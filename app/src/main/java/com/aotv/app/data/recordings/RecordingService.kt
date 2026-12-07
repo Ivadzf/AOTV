@@ -4,6 +4,8 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.IBinder
@@ -33,6 +35,9 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.OutputStream
+import java.net.ConnectException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
 import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
@@ -140,6 +145,14 @@ class RecordingService : Service() {
                 if (current?.status == ScheduledRecording.STATUS_CANCELLED) return
                 remaining = rec.windowStart(prefs.recordStartEarlyMin) - System.currentTimeMillis()
             }
+            // OwnTV item 14 (lote v1.54.0) — os motivos de falha que NÃO são
+            // da rede do stream: conflito (outra gravação no mesmo horário),
+            // rede medida (dados móveis) e reserva de conexão (o provedor no
+            // limite). Todos falham ANTES de abrir o arquivo — sem arquivo
+            // parcial, sem download perdido.
+            checarConflito(rec)
+            checarRedeMedida()
+            checarReservaDeConexao(rec)
             val opened = openOutput(rec, fileName)
             out = opened.first
             localFile = opened.second
@@ -170,7 +183,7 @@ class RecordingService : Service() {
             store.update(rec.id) { it.copy(status = ScheduledRecording.STATUS_FAILED, error = "Gravação interrompida (o app foi fechado)") }
         } catch (e: Exception) {
             // Erro REAL na tela e na notificação — nunca genérico.
-            val msg = e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
+            val msg = motivoLegivel(e)
             runCatching { out?.close() }
             deletePartial(localFile, safDocUri)
             store.update(rec.id) { it.copy(status = ScheduledRecording.STATUS_FAILED, error = msg) }
@@ -183,6 +196,82 @@ class RecordingService : Service() {
         } finally {
             runCatching { out?.close() }
             stopSelf()
+        }
+    }
+
+    /**
+     * CONFLITO (OwnTV item 14): outra gravação já está no ar com janela que
+     * cruza esta. O serviço só grava uma por vez (o restante fica "Agendada"),
+     * mas o disparo duplicado (worker + checkDue) pode chegar aqui com outra
+     * gravação gravando — falha com o motivo em vez de gravar por cima.
+     */
+    private fun checarConflito(rec: ScheduledRecording) {
+        val myEnd = rec.windowEnd(prefs.recordRunLateMin)
+        val outra = store.list().firstOrNull {
+            it.id != rec.id &&
+                it.status == ScheduledRecording.STATUS_RECORDING &&
+                it.startMs < myEnd && rec.startMs < it.windowEnd(prefs.recordRunLateMin)
+        } ?: return
+        throw IOException("Conflito: outra gravação (\"${outra.programTitle}\") está no mesmo horário")
+    }
+
+    /**
+     * REDE MEDIDA (OwnTV item 14): gravar consome ~1–3 GB/h — com o aparelho
+     * em dados móveis a gravação não começa, com o motivo claro. Sem rede
+     * nenhuma o check passa (a rede volta? o download falha com o motivo
+     * próprio de conexão, como sempre).
+     */
+    private fun checarRedeMedida() {
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return
+        val net = cm.activeNetwork ?: return
+        val caps = cm.getNetworkCapabilities(net) ?: return
+        if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)) {
+            throw IOException("Rede medida (dados móveis) — a gravação não começa para não consumir dados sem Wi-Fi")
+        }
+    }
+
+    /**
+     * RESERVA DE CONEXÃO (OwnTV item 14, pref `recording_reserve_connection`,
+     * default ligada): se o canal vem de uma conta Xtream declarada nas fontes
+     * (prefs "aotv_live"), pergunta ao player_api quantas conexões estão em
+     * uso ([ConnectionReserve]); no limite, falha com o motivo — a última
+     * conexão fica livre para assistir. Fail-open: sem resposta/ilegível,
+     * grava do mesmo jeito (documentado no [ConnectionReserve]).
+     */
+    private suspend fun checarReservaDeConexao(rec: ScheduledRecording) {
+        if (!prefs.recordingReserveConnection) return
+        val fontes = runCatching {
+            ConnectionReserve.fontesDe(
+                getSharedPreferences("aotv_live", Context.MODE_PRIVATE)
+                    .getString("sources", "[]").orEmpty(),
+            )
+        }.getOrDefault(emptyList())
+        val fonte = ConnectionReserve.casaFonte(rec.channelUrl, fontes) ?: return
+        val url = fonte.server.trimEnd('/') +
+            "/player_api.php?username=" + java.net.URLEncoder.encode(fonte.user, "UTF-8") +
+            "&password=" + java.net.URLEncoder.encode(fonte.pass, "UTF-8")
+        val json = runCatching { fetchText(url, emptyMap()) }.getOrNull() ?: return
+        val acc = com.aotv.app.data.live.XtreamParser.account(json) ?: return
+        ConnectionReserve.avaliar(acc.maxConnections, acc.activeConnections)?.let { throw IOException(it) }
+    }
+
+    /**
+     * Motivo legível da falha (OwnTV item 14): os motivos JÁ declarados (DRM
+     * do HLS, espaço, reserva, conflito, rede medida) chegam com a própria
+     * mensagem; os erros de CONEXÃO ganham o prefixo "Sem conexão com o
+     * provedor" — a mensagem técnica vai depois, como detalhe.
+     */
+    private fun motivoLegivel(e: Exception): String {
+        val m = e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
+        return when {
+            e is UnknownHostException -> "Sem conexão com o provedor ($m)"
+            e is SocketTimeoutException -> "Sem conexão com o provedor (tempo esgotado: $m)"
+            e is ConnectException -> "Sem conexão com o provedor: $m"
+            m.contains("Playlist inacessível") ||
+                m.contains("Stream inacessível") ||
+                m.contains("Segmento inacessível") ||
+                m.contains("Playlist HLS inacessível") -> "Sem conexão com o provedor: $m"
+            else -> m
         }
     }
 

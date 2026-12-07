@@ -48,6 +48,7 @@ import com.aotv.app.data.live.LiveProgram
 import com.aotv.app.data.live.guideSortFrom
 import com.aotv.app.data.live.sortGuide
 import com.aotv.app.ui.movies.RecordProgramDialog
+import android.widget.Toast
 import com.aotv.app.ui.theme.*
 import kotlinx.coroutines.launch
 
@@ -502,6 +503,42 @@ fun LiveGuideScreen(
                         // Lote 8 (v1.18.0): gravar programa futuro ou atual (passado não grava).
                         program.stop > now -> TextButton(onClick = { record = channel to program; detail = null }) { Text("Gravar", color = Accent, fontWeight = FontWeight.ExtraBold) }
                         else -> TextButton(onClick = { detail = null }) { Text("Fechar", color = TextSecondary) }
+                    }
+                    // OwnTV item 15 (lote v1.54.0): "Lembrar" p/ programa futuro
+                    // — o lembrete manual usa a antecedência e o modo das prefs
+                    // ("Momento do lembrete"/avisar-mudar, em Configurações →
+                    // Conteúdo). Ao avisar, o lembrete sai da lista (Esquecer
+                    // depois não faz nada).
+                    if (program.start > now) {
+                        val remStore = remember { com.aotv.app.data.recordings.RecordingStore(guideCtx) }
+                        val existente = remStore.manualReminderKey(channel.id, program.start)
+                        TextButton(onClick = {
+                            if (existente == null) {
+                                remStore.addManualReminder(
+                                    com.aotv.app.data.recordings.ManualReminder(
+                                        id = java.util.UUID.randomUUID().toString(),
+                                        channelId = channel.id,
+                                        channelName = channel.name,
+                                        programTitle = program.title,
+                                        startMs = program.start,
+                                        stopMs = program.stop,
+                                        createdAt = System.currentTimeMillis(),
+                                    ),
+                                )
+                                com.aotv.app.data.recordings.WorkScheduler.scheduleProgramReminders(guideCtx)
+                                Toast.makeText(guideCtx, "Lembrete criado", Toast.LENGTH_SHORT).show()
+                            } else {
+                                remStore.removeManualReminder(existente.id)
+                                com.aotv.app.data.recordings.WorkScheduler.cancelReminder(
+                                    guideCtx,
+                                    com.aotv.app.data.recordings.WorkScheduler.programReminderName(existente.id),
+                                )
+                                Toast.makeText(guideCtx, "Lembrete removido", Toast.LENGTH_SHORT).show()
+                            }
+                            detail = null
+                        }) {
+                            Text(if (existente == null) "Lembrar" else "Esquecer", color = Accent)
+                        }
                     }
                     if (onSearchTitle != null) {
                         TextButton(onClick = { onSearchTitle(program.title); detail = null }) { Text("Buscar nos addons", color = Accent) }

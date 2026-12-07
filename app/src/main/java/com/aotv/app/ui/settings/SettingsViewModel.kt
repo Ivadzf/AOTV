@@ -176,6 +176,16 @@ class SettingsViewModel @Inject constructor(
     val sportsGameAlerts: StateFlow<Boolean> = platformPrefs.sportsGameAlertsFlow
     fun setSportsGameAlerts(v: Boolean) { platformPrefs.sportsGameAlerts = v }
 
+    // OwnTV item 16 (lote v1.54.0) — tipo de evento do alerta de jogo.
+    val sportsAlertGoals: StateFlow<Boolean> = platformPrefs.sportsAlertGoalsFlow
+    fun setSportsAlertGoals(v: Boolean) { platformPrefs.sportsAlertGoals = v }
+
+    val sportsAlertHalftime: StateFlow<Boolean> = platformPrefs.sportsAlertHalftimeFlow
+    fun setSportsAlertHalftime(v: Boolean) { platformPrefs.sportsAlertHalftime = v }
+
+    val sportsAlertFulltime: StateFlow<Boolean> = platformPrefs.sportsAlertFulltimeFlow
+    fun setSportsAlertFulltime(v: Boolean) { platformPrefs.sportsAlertFulltime = v }
+
     val calendarHideSpoilers: StateFlow<Boolean> = platformPrefs.calendarHideSpoilersFlow
     fun setCalendarHideSpoilers(v: Boolean) { platformPrefs.calendarHideSpoilers = v }
 
@@ -219,6 +229,17 @@ class SettingsViewModel @Inject constructor(
 
     val recordRunLateMin: StateFlow<Int> = platformPrefs.recordRunLateMinFlow
     fun setRecordRunLateMin(v: Int) { platformPrefs.recordRunLateMin = v }
+
+    // OwnTV item 14 (lote v1.54.0) — reserva de conexão.
+    val recordingReserveConnection: StateFlow<Boolean> = platformPrefs.recordingReserveConnectionFlow
+    fun setRecordingReserveConnection(v: Boolean) { platformPrefs.recordingReserveConnection = v }
+
+    // OwnTV item 15 (lote v1.54.0) — antecedência e modo do lembrete.
+    val reminderLeadMin: StateFlow<Int> = platformPrefs.reminderLeadMinFlow
+    fun setReminderLeadMin(v: Int) { platformPrefs.reminderLeadMin = v }
+
+    val reminderMode: StateFlow<String> = platformPrefs.reminderModeFlow
+    fun setReminderMode(v: String) { platformPrefs.reminderMode = v }
 
     val recordKeepEpisodes: StateFlow<Int> = platformPrefs.recordKeepEpisodesFlow
     fun setRecordKeepEpisodes(v: Int) { platformPrefs.recordKeepEpisodes = v }

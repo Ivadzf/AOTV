@@ -52,6 +52,7 @@ class MainActivity : ComponentActivity() {
         offerAddonDeepLink(intent)
         offerWatchNextDeepLink(intent)
         offerAniListDeepLink(intent)
+        offerPlayChannelDeepLink(intent)
         enableEdgeToEdge()
         hideSystemBars()
 
@@ -155,6 +156,17 @@ class MainActivity : ComponentActivity() {
         offerAddonDeepLink(intent)
         offerWatchNextDeepLink(intent)
         offerAniListDeepLink(intent)
+        offerPlayChannelDeepLink(intent)
+    }
+
+    // Deep link "tocar canal" (OwnTV item 15, lote v1.54.0): o lembrete com
+    // modo "Perguntar antes de mudar"/"Mudar" abre a MainActivity com o id do
+    // canal — MoviesNavigation consome e navega p/ o player (o "mudar" acontece
+    // no toque na notificação, não sozinho em 2º plano — limite documentado).
+    private fun offerPlayChannelDeepLink(intent: Intent?) {
+        val channelId = intent?.getStringExtra(com.aotv.app.data.live.PlayChannelDeepLink.EXTRA_PLAY_CHANNEL_ID).orEmpty()
+        if (channelId.isBlank()) return
+        com.aotv.app.data.live.PlayChannelDeepLink.offer(channelId)
     }
 
     // Extrai o código de `aotv://party/?code=XXXXXX` e oferece p/ navegação

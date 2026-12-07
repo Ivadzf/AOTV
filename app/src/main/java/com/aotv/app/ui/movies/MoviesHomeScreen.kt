@@ -704,6 +704,12 @@ private fun HomeSectionsTab(
         com.aotv.app.data.recordings.WorkScheduler.scheduleAllRecordings(context)
         com.aotv.app.data.recordings.WorkScheduler.syncGameScoreWatch(context, state.sportsGameAlerts)
         com.aotv.app.data.recordings.WorkScheduler.noteLiveGames(context, state.upcomingGames)
+        // OwnTV itens 14/15 (lote v1.54.0): regras de série aplicam de novo
+        // (episódio novo no guia entra sozinho) e os lembretes manuais do
+        // guia ("Lembrar") vão p/ o WorkManager. Idempotentes — agendar 2x
+        // não duplica.
+        com.aotv.app.data.recordings.WorkScheduler.scheduleProgramReminders(context)
+        com.aotv.app.data.recordings.RecordingRules.aplicar(context)
     }
     LaunchedEffect(Unit) {
         while (true) {
@@ -720,6 +726,9 @@ private fun HomeSectionsTab(
             com.aotv.app.data.recordings.WorkScheduler.scheduleAllRecordings(context)
             com.aotv.app.data.recordings.WorkScheduler.syncGameScoreWatch(context, currentState.sportsGameAlerts)
             com.aotv.app.data.recordings.WorkScheduler.noteLiveGames(context, currentState.upcomingGames)
+            // OwnTV itens 14/15 (lote v1.54.0), mesmo par do bloco acima.
+            com.aotv.app.data.recordings.WorkScheduler.scheduleProgramReminders(context)
+            com.aotv.app.data.recordings.RecordingRules.aplicar(context)
         }
     }
     // On Demand do Xtream (acréscimo v1.26.0): 1x por sessão; sem fonte
