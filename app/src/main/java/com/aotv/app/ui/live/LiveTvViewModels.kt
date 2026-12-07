@@ -174,10 +174,25 @@ class LiveTvViewModel @Inject constructor(
         // OwnTV item 22: nome custom, ocultos fora e a ordem manual da tela
         // Personalizar (quem não está na ordem gravada segue a natural).
         val counts = LinkedHashMap<String, Int>()
-        display.forEach { c -> nomesExibidos(c).forEach { g -> counts[g] = (counts[g] ?: 0) + 1 } }
-        val groups = BulkRename.ordenarGrupos(counts.keys.toList(), prefs.liveGroupOrder)
+        // OwnTV item 22 (correção do review): a ordem manual (liveGroupOrder)
+        // guarda nomes ORIGINAIS (o ▲▼ da Personalizar grava o `name` da linha),
+        // então ordena pelos originais e SÓ DEPOIS mapeia p/ o exibido — grupo
+        // renomeado (ou com limpeza de prefixo) casa na ordem igual, e as duas
+        // telas (Personalizar e aba) concordam.
+        val exibidoDe = LinkedHashMap<String, String>() // original -> exibido
+        display.forEach { c ->
+            groupNames(c, clean).forEach { orig ->
+                val g = BulkRename.nomeExibido(orig, customNames)
+                counts[g] = (counts[g] ?: 0) + 1
+                if (orig !in exibidoDe) exibidoDe[orig] = g
+            }
+        }
+        val groups = BulkRename.ordenarGrupos(exibidoDe.keys.toList(), prefs.liveGroupOrder)
+            // Ocultar guarda o ORIGINAL (a Personalizar usa o nome original).
             .filter { it !in hiddenGroups }
-            .map { it to (counts[it] ?: 0) }
+            .map { exibidoDe[it] ?: it }
+            .distinct()
+            .map { g -> g to (counts[g] ?: 0) }
         // Lote 9 (v1.19.0): canais por grupo p/ os cartões do hub — a lista
         // inteira, sem o filtro nem a busca (o hub só aparece sem filtro e
         // sem busca; com filtro/busca a tela segue com a grade plana).
@@ -185,10 +200,16 @@ class LiveTvViewModel @Inject constructor(
             val (n, nx) = nowNext(epgById[c.id], now)
             LiveRow(c, n, nx, c.id in favs)
         }
+        // (correção do review): na ORDEM de `groups` — a lista já ordenada pela
+        // ordem manual e sem os ocultos. O hub (LiveGroupCards) só ordena
+        // favoritos primeiro (estável), então a ordem manual chega aos cartões
+        // do hub, aos chips de filtro e à grade BestCine. Grupo oculto não é
+        // chave aqui, então os canais dele não entram.
         val groupedRows = LinkedHashMap<String, MutableList<LiveRow>>()
+        groups.forEach { (g, _) -> groupedRows[g] = mutableListOf() }
         allRows.forEach { row ->
             nomesExibidos(row.channel).forEach { g ->
-                if (g !in hiddenGroups) groupedRows.getOrPut(g) { mutableListOf() }.add(row)
+                groupedRows[g]?.add(row)
             }
         }
         View(

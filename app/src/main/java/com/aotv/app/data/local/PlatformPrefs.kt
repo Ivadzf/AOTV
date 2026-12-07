@@ -1086,6 +1086,22 @@ class PlatformPrefs @Inject constructor(
         liveLockedGroups = liveLockedGroups - clean
     }
 
+    // OwnTV item 22 (lote v1.54.0, correção do review) — identidade ÚNICA do
+    // cadeado: a lista pode ter o nome ORIGINAL (cadeado criado na tela
+    // Personalizar) ou o EXIBIDO (cadeado criado no cartão da aba, ou grupo
+    // renomeado DEPOIS de trancado — com a limpeza de prefixo, "BR | Sports"
+    // exibe "Sports"). Quem consulta casa os dois; quem destranca tira os dois.
+
+    /** O grupo está trancado por QUALQUER um dos nomes (original ou exibido)? */
+    fun isLiveGroupLockedQualquer(original: String, display: String): Boolean =
+        isLiveGroupLocked(original) || (display != original && isLiveGroupLocked(display))
+
+    /** Destranca o grupo pelos DOIS nomes (original e exibido) — destrancar por um lado não deixa o outro na lista. */
+    fun unlockLiveGroupQualquer(original: String, display: String) {
+        unlockLiveGroup(original)
+        if (display.trim().isNotBlank() && display.trim() != original.trim()) unlockLiveGroup(display)
+    }
+
     // ── OwnTV itens 21 e 22 (lote v1.54.0) — PINs separados + categorias ─────
     // Três PINs, não um (evidência OwnTV: "cada bloqueio tem o seu próprio
     // PIN, e nenhum abre outro"): PIN do perfil (pinHash, Lote 3), PIN das

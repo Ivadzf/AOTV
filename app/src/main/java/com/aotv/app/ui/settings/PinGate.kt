@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dagger.hilt.android.lifecycle.HiltViewModel
 import com.aotv.app.data.local.PlatformPrefs
 import com.aotv.app.ui.theme.Accent
 import com.aotv.app.ui.theme.BackgroundCard
@@ -51,6 +52,7 @@ import javax.inject.Inject
  * `PlatformPrefs(context)` na mão (como o Gerenciar canais faz p/ prefs sem
  * fluxo) traria um flag de sessão próprio, desconectado.
  */
+@HiltViewModel
 class PinGateViewModel @Inject constructor(val prefs: PlatformPrefs) : ViewModel()
 
 /**
@@ -106,6 +108,30 @@ fun CategoryEditPinGate(onBack: () -> Unit, content: @Composable () -> Unit) {
         )
         else -> content()
     }
+}
+
+/**
+ * Gate das DEMAIS telas de personalização (Gerenciar canais, Personalizar
+ * Início): só o PIN das Configurações QUANDO o toggle "Pedir o PIN nas
+ * alterações do toque longo" está ligado (`menusPedemPin`) — estas telas não
+ * são de categorias, então NÃO pedem o PIN delas (o gate das categorias fica
+ * só na Personalizar e no destranco de grupo).
+ */
+@Composable
+fun SettingsMenusPinGate(onBack: () -> Unit, content: @Composable () -> Unit) {
+    val vm: PinGateViewModel = hiltViewModel()
+    val unlocked by vm.prefs.settingsPinUnlockedFlow.collectAsStateWithLifecycle()
+    if (!vm.prefs.menusPedemPin()) {
+        content()
+        return
+    }
+    PinEntryPage(
+        title = "PIN das Configurações",
+        sub = "\"Pedir o PIN nas alterações do toque longo\" está ligado — as alterações de personalização pedem o PIN das Configurações primeiro. Um PIN correto libera até você sair do aplicativo ou trocar de perfil.",
+        check = { vm.prefs.checkSettingsPin(it) },
+        onOk = { vm.prefs.unlockSettingsForSession() },
+        onBack = onBack,
+    )
 }
 
 /** Tela de entrada do PIN (não é diálogo — é a tela inteira no lugar do conteúdo). */

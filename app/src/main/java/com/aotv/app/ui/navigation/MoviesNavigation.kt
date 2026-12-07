@@ -993,9 +993,17 @@ fun MoviesNavigation(
             }
             composable(MoviesRoute.LiveChannelsManage.route) {
                 tvScale(isTV) {
-                    com.aotv.app.ui.live.LiveChannelManagerScreen(
+                    // OwnTV item 21 (correção do review): com o toggle "Pedir o
+                    // PIN nas alterações do toque longo" ligado, o Gerenciar
+                    // canais também pede o PIN das Configurações (só ele — a
+                    // tela não é de categorias).
+                    com.aotv.app.ui.settings.SettingsMenusPinGate(
                         onBack = { navController.popBackStack() },
-                    )
+                    ) {
+                        com.aotv.app.ui.live.LiveChannelManagerScreen(
+                            onBack = { navController.popBackStack() },
+                        )
+                    }
                 }
             }
             // Busca com query pronta (Lote 12, v1.22.0 — Frente 1): o painel
@@ -1111,10 +1119,17 @@ fun MoviesNavigation(
             // Personalizar Início (fileiras, ordem, nomes, destaque e catálogo AOTV).
             composable(MoviesRoute.HomeCustomize.route) {
                 tvScale(isTV) {
-                    com.aotv.app.ui.settings.HomeCustomizeScreen(
+                    // OwnTV item 21 (correção do review): mesmo gate do toque
+                    // longo — o toggle promete as telas de personalização, e
+                    // esta é uma delas (só o PIN das Configurações).
+                    com.aotv.app.ui.settings.SettingsMenusPinGate(
                         onBack = { navController.popBackStack() },
-                        onOpenAddons = { navController.navigate(MoviesRoute.Addons.route) },
-                    )
+                    ) {
+                        com.aotv.app.ui.settings.HomeCustomizeScreen(
+                            onBack = { navController.popBackStack() },
+                            onOpenAddons = { navController.navigate(MoviesRoute.Addons.route) },
+                        )
+                    }
                 }
             }
 

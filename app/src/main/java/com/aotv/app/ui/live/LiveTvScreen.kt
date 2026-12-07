@@ -180,16 +180,31 @@ fun LiveTvScreen(
     /** Tocar um canal respeitando o cadeado do grupo (só no celular).
      *  OwnTV item 22 (lote v1.54.0): o cadeado casa o nome EXIBIDO do grupo
      *  (custom da tela Personalizar, limpeza de prefixo) além do cru — o
-     *  grupo trancado continua trancado mesmo renomeado. */
+     *  grupo trancado continua trancado mesmo renomeado.
+     *  (correção do review) Identidade ÚNICA em toda a tela: os nomes dos
+     *  grupos do canal são os ORIGINAIS (limpos), e a checagem/destranco casa
+     *  original E exibido ([PlatformPrefs.isLiveGroupLockedQualquer]) — o
+     *  mesmo helper do cartão do hub e da tela Personalizar. */
     val customNamesNow = prefs.liveGroupCustomNames
+    fun displayDe(nome: String): String = BulkRename.nomeExibido(nome, customNamesNow)
+    fun originalDe(exibido: String): String = customNamesNow.entries.firstOrNull { it.value == exibido }?.key ?: exibido
     fun gruposDoCanal(c: com.aotv.app.data.live.LiveChannel): List<String> =
-        (LiveTvViewModel.groupNames(c, v.cleanGroupNames).map { BulkRename.nomeExibido(it, customNamesNow) } + c.group).distinct()
-    fun canalTrancado(c: com.aotv.app.data.live.LiveChannel): Boolean = gruposDoCanal(c).any { prefs.isLiveGroupLocked(it) }
-    fun canalLiberado(c: com.aotv.app.data.live.LiveChannel): Boolean = gruposDoCanal(c).any { it in unlockedGroups }
+        (LiveTvViewModel.groupNames(c, v.cleanGroupNames) + c.group).distinct()
+    fun canalTrancado(c: com.aotv.app.data.live.LiveChannel): Boolean =
+        gruposDoCanal(c).any { prefs.isLiveGroupLockedQualquer(it, displayDe(it)) }
+    fun canalLiberado(c: com.aotv.app.data.live.LiveChannel): Boolean =
+        gruposDoCanal(c).any { it in unlockedGroups || displayDe(it) in unlockedGroups }
+    // O cadeado pode estar gravado sob o nome ORIGINAL (Personalizar) ou o
+    // EXIBIDO (cartão da aba, ou grupo renomeado DEPOIS de trancado) — a lista
+    // do hub leva os dois, p/ o cartão mostrar trancado de qualquer jeito.
+    val lockedGroupsExibidos = lockedGroups.flatMap { listOf(it, displayDe(it)) }.distinct()
 
     fun playChannel(channel: com.aotv.app.data.live.LiveChannel) {
         if (!isTv && canalTrancado(channel) && !canalLiberado(channel)) {
-            pendingUnlockGroup = gruposDoCanal(channel).firstOrNull { prefs.isLiveGroupLocked(it) } ?: channel.group
+            val nomes = gruposDoCanal(channel)
+            pendingUnlockGroup = nomes.firstOrNull { prefs.isLiveGroupLocked(it) }
+                ?: nomes.firstOrNull { prefs.isLiveGroupLocked(displayDe(it)) }?.let { displayDe(it) }
+                ?: channel.group
             pendingUnlockRemovesLock = false
             pendingPlayChannel = channel.id
         } else if (com.aotv.app.data.remote.AddonTvCatalogs.isAddonTvChannelId(channel.id)) {
@@ -251,7 +266,8 @@ fun LiveTvScreen(
                         false
                     } else if (prefs.checkCategoryAccessPin(pin)) {
                         prefs.unlockCategoryForSession()
-                        if (pendingUnlockRemovesLock) prefs.unlockLiveGroup(group)
+                        // (correção do review) destrancar tira os DOIS nomes da lista.
+                        if (pendingUnlockRemovesLock) prefs.unlockLiveGroupQualquer(originalDe(group), group)
                         else unlockedGroups = unlockedGroups + group
                         pendingPlayChannel?.let { playChannelById(it) }
                         pendingPlayChannel = null
@@ -276,7 +292,9 @@ fun LiveTvScreen(
             onSet = { pin ->
                 prefs.setCategoryPin(pin)
                 prefs.unlockCategoryForSession()
-                pendingLockGroup?.let { prefs.toggleLiveGroupLocked(it) }
+                // (correção do review) o grupo pendente é tranca de verdade — e pelo
+                // nome ORIGINAL, a mesma chave que a tela Personalizar usa.
+                pendingLockGroup?.let { prefs.toggleLiveGroupLocked(originalDe(it)) }
                 pendingLockGroup = null
                 showSetPinForLock = false
             },
@@ -563,18 +581,20 @@ fun LiveTvScreen(
                 // PIN por grupo (Lote 11): cadeado no cartão + PIN ao abrir
                 // um grupo trancado. Trancar sem PIN pede p/ criar o PIN
                 // primeiro; destrancar pede o PIN.
-                lockedGroups = lockedGroups,
+                lockedGroups = lockedGroupsExibidos,
                 unlockedGroups = unlockedGroups,
                 onToggleGroupLock = { group ->
                     fun fazer() {
-                        if (prefs.isLiveGroupLocked(group)) {
-                            pendingUnlockGroup = group
+                        val orig = originalDe(group)
+                        if (prefs.isLiveGroupLockedQualquer(orig, group)) {
+                            pendingUnlockGroup = if (prefs.isLiveGroupLocked(group)) group else orig
                             pendingUnlockRemovesLock = true
                         } else if (!prefs.hasCategoryAccessPin) {
                             pendingLockGroup = group
                             showSetPinForLock = true
                         } else {
-                            prefs.toggleLiveGroupLocked(group)
+                            // Tranca pelo ORIGINAL — a mesma chave da Personalizar.
+                            prefs.toggleLiveGroupLocked(orig)
                         }
                     }
                     if (prefs.menusPedemPin()) pendingMenusAction = { fazer() } else fazer()

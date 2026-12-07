@@ -81,7 +81,10 @@ class GroupsCustomizeViewModel @Inject constructor(
                 display = display,
                 channels = counts[original] ?: 0,
                 hidden = original in prefs.liveHiddenGroups,
-                locked = prefs.isLiveGroupLocked(original),
+                // (correção do review) identidade única do cadeado: casa o nome
+                // ORIGINAL e o EXIBIDO — cadeado criado no cartão da aba (exibido)
+                // aparece aqui, e o daqui (original) aparece lá.
+                locked = prefs.isLiveGroupLockedQualquer(original, display),
                 renamed = custom[original]?.let { it.isNotBlank() && it != original } == true,
             )
         }

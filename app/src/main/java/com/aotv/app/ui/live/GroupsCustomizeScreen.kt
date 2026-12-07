@@ -57,6 +57,8 @@ fun GroupsCustomizeScreen(
     var renameText by remember { mutableStateOf("") }
     var lockPending by remember { mutableStateOf<String?>(null) }
     var createCategoryPin by remember { mutableStateOf(false) }
+    // (correção do review) grupo que pediu a CRIAÇÃO do PIN — é trancado no onSet.
+    var pendingCreatePinGroup by remember { mutableStateOf<String?>(null) }
     var confirmReset by remember { mutableStateOf(false) }
     var novoValor by remember { mutableStateOf("") }
     var acaoAdd by remember { mutableStateOf(true) }
@@ -125,7 +127,9 @@ fun GroupsCustomizeScreen(
                             // Destrancar pede o PIN das categorias (ou o dos pais, sem PIN de categoria).
                             lockPending = g.name
                         } else if (!viewModel.prefs.hasCategoryAccessPin) {
-                            // Trancar sem PIN nenhum: cria o PIN das categorias primeiro.
+                            // Trancar sem PIN nenhum: cria o PIN das categorias primeiro
+                            // (e, no onSet, TRANCA o grupo — correção do review).
+                            pendingCreatePinGroup = g.name
                             createCategoryPin = true
                         } else {
                             viewModel.prefs.toggleLiveGroupLocked(g.name)
@@ -189,12 +193,15 @@ fun GroupsCustomizeScreen(
     }
     lockPending?.let { group ->
         VerifyPinDialog(
-            title = "PIN das categorias",
+            // (R3 da rodada) o título conta qual PIN é aceito de verdade —
+            // sem PIN de categoria, o aceito é o dos pais.
+            title = if (viewModel.prefs.hasCategoryPin) "PIN das categorias" else "PIN dos pais",
             onConfirm = { pin ->
                 viewModel.prefs.checkCategoryAccessPin(pin).also { ok ->
                     if (ok) {
                         viewModel.prefs.unlockCategoryForSession()
-                        viewModel.prefs.unlockLiveGroup(group)
+                        // (correção do review) destrancar tira os DOIS nomes.
+                        viewModel.prefs.unlockLiveGroupQualquer(group, BulkRename.nomeExibido(group, viewModel.prefs.liveGroupCustomNames))
                         viewModel.recarregarSync()
                     }
                 }
@@ -208,10 +215,14 @@ fun GroupsCustomizeScreen(
             onSet = { pin ->
                 viewModel.prefs.setCategoryPin(pin)
                 viewModel.prefs.unlockCategoryForSession()
+                // (correção do review) o grupo que pediu a criação do PIN é
+                // TRANcado de verdade — o toque no cadeado não precisa ser repetido.
+                pendingCreatePinGroup?.let { viewModel.prefs.toggleLiveGroupLocked(it) }
+                pendingCreatePinGroup = null
                 createCategoryPin = false
                 viewModel.recarregarSync()
             },
-            onDismiss = { createCategoryPin = false },
+            onDismiss = { pendingCreatePinGroup = null; createCategoryPin = false },
         )
     }
     if (confirmReset) {
