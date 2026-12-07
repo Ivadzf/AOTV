@@ -275,10 +275,11 @@ object StalkerPortal {
 
     /**
      * URL direta de um canal: `create_link` com o token. Quando o portal
-     * falha (HTTP, corpo estranho ou erro declarado no corpo) mas o `cmd`
-     * já traz uma URL http (portais que não usam token para links), devolve
-     * o `cmd` sem o prefixo — o fallback é honesto (a URL veio do próprio
-     * portal, não foi inventada).
+     * falha SEM declarar erro (HTTP, corpo estranho, sem `js.cmd`) mas o
+     * `cmd` já traz uma URL http, devolve o `cmd` sem o prefixo — o fallback
+     * é honesto (a URL veio do próprio portal, não foi inventada). Com erro
+     * DECLARADO no corpo, lança com o motivo (recusa real de conta/canal —
+     * o handshake acabou de aceitar o token).
      */
     fun createLinkBlocking(client: OkHttpClient, c: StalkerCredentials, token: String, cmd: String): String {
         val cmdEncoded = java.net.URLEncoder.encode(cmd, "UTF-8").replace("+", "%20")
@@ -287,11 +288,19 @@ object StalkerPortal {
         }.getOrNull()
         val link = body?.let { runCatching { parseLink(it) }.getOrNull() }
         if (link != null) return link
+        // Correção do review do lote 13: o portal ACABOU de aceitar o handshake
+        // (o token é válido) — um erro DECLARADO no create_link é recusa real
+        // (conta/canal), não "portal que não usa token para links". Nesse caso
+        // o motivo chega ao usuário; devolver o cmd cru silenciava a recusa e
+        // o player mostrava um erro sem contexto. O fallback fica SÓ para
+        // falha SEM erro declarado (HTTP, corpo estranho, sem js.cmd).
+        body?.let { portalError(it) }?.takeIf { it.isNotBlank() }?.let { e ->
+            throw IllegalStateException("O portal não entregou o link do canal — o portal diz: \"$e\"")
+        }
         // Fallback: o cmd cru do portal, sem o prefixo de player.
         val fallback = stripCmdPrefix(cmd)
         if (fallback.startsWith("http", true)) return fallback
-        val motivo = body?.let { portalError(it)?.let { e -> " — o portal diz: \"$e\"" } }.orEmpty()
-        throw IllegalStateException("O portal não entregou o link do canal$motivo")
+        throw IllegalStateException("O portal não entregou o link do canal")
     }
 
     /** Versão suspend de [createLinkBlocking]. */

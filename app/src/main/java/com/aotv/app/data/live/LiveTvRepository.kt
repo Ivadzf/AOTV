@@ -635,7 +635,7 @@ class LiveTvRepository @Inject constructor(
         }
     }
 
-    /** Edita um portal Stalker (revalida o handshake; trocar o portal zera o cache de canais). */
+    /** Edita um portal Stalker (revalida o handshake; trocar o portal recarrega os canais). */
     suspend fun updateStalker(
         id: String,
         name: String,
@@ -675,6 +675,15 @@ class LiveTvRepository @Inject constructor(
             )
             if (atual.server != base) deleteChannelsBySource(id)
             writeSources(_state.value.sources.map { if (it.id == id) updated else it })
+            // Correção do review do lote 13: trocar o portal APAGAVA os canais
+            // do cache e da lista e nada os buscava de volta até o próximo
+            // refresh — a mensagem do ViewModel contava "0 canais" logo depois
+            // de uma edição que o portal acabou de validar. Mesmo padrão do
+            // updateM3u (recarrega quando a URL muda): refresh(true) traz os
+            // canais do portal novo na hora. O updateStalker já roda em
+            // withContext(IO); o precedente do updateXtream prova que não há
+            // deadlock com o lock do refresh.
+            if (atual.server != base) refresh(true)
             Result.success(updated)
         } catch (e: Exception) {
             Result.failure(e)

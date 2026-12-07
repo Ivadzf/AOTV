@@ -70,7 +70,7 @@ class StalkerPortalTest {
         val cookie = fake.cookies[0]!!
         assertTrue(cookie.contains("sn=SN123"))
         assertTrue(cookie.contains("device_id=DEV1"))
-        assertTrue(cookie.contains("device_id=DEV2;") || cookie.contains("device_id2=DEV2"))
+        assertTrue(cookie.contains("device_id2=DEV2"))
         assertTrue(cookie.contains("signature=SIG"))
         // O token NÃO vai no handshake (ainda não existe).
         assertFalse(cookie.contains("token="))
@@ -110,8 +110,8 @@ class StalkerPortalTest {
                 "action=handshake" to { 200 to """{"js":{"token":"tok"}}""".toByteArray() },
                 "action=get_genres" to { 200 to """{"js":[{"id":"1","title":"Notícias"},{"id":"2","title":"Esportes"}]}""".toByteArray() },
                 "action=get_all_channels" to { 200 to """{"js":{"data":[
-                    {"id":"10","name":"Canal A","num":1,"tv_genre_id":"1","logo":"http://l/a.png","cmd":"ffmpeg http://s/a.m3u8"},
-                    {"id":"11","name":"Canal B","num":2,"tv_genre_id":"2","cmd":"auto http://s/b.m3u8"}
+                    {"id":"10","name":"Canal A","number":"101","tv_genre_id":"1","logo":"http://l/a.png","cmd":"ffmpeg http://s/a.m3u8"},
+                    {"id":"11","name":"Canal B","number":"205","tv_genre_id":"2","cmd":"auto http://s/b.m3u8"}
                 ]}}""".toByteArray() },
             ),
         )
@@ -119,7 +119,12 @@ class StalkerPortalTest {
         assertEquals(2, lista.size)
         assertEquals("Canal A", lista[0].name)
         assertEquals("Notícias", lista[0].genre)
-        assertEquals(1, lista[0].number)
+        // Correção do review do lote 13: o protocolo usa "number" (não "num")
+        // e o portal devolve em STRING — os valores NÃO coincidem com a
+        // posição, então o teste prova o mapeamento de verdade (antes, com
+        // "num", o default i+1 mascarava o campo errado).
+        assertEquals(101, lista[0].number)
+        assertEquals(205, lista[1].number)
         assertEquals("ffmpeg http://s/a.m3u8", lista[0].cmd)
         assertEquals("Esportes", lista[1].genre)
         assertEquals(3, fake.urls.size)
@@ -168,10 +173,14 @@ class StalkerPortalTest {
     }
 
     @Test
-    fun `createLink com erro declarado no corpo também cai no cmd cru`() = runBlocking {
+    fun `createLink com erro declarado no corpo lança com o motivo - não cai no cmd cru`() = runBlocking {
+        // Correção do review do lote 13: o handshake acabou de aceitar o token,
+        // então erro DECLARADO no create_link é recusa real (conta/canal) — o
+        // motivo tem que chegar ao usuário; o cmd cru silenciaria a recusa.
         val fake = FakeApi(listOf("action=create_link" to { 200 to """{"error":"no such channel"}""".toByteArray() }))
-        val url = StalkerPortal.createLink(cliente(fake), creds(), "tok", "http://s/ja-direto.m3u8")
-        assertEquals("http://s/ja-direto.m3u8", url)
+        val e = runCatching { StalkerPortal.createLink(cliente(fake), creds(), "tok", "http://s/ja-direto.m3u8") }.exceptionOrNull()
+        assertTrue(e!!.message!!.contains("não entregou o link"))
+        assertTrue(e.message!!.contains("no such channel"))
     }
 
     @Test
@@ -215,7 +224,8 @@ class StalkerPortalTest {
         val mac = StalkerPortal.newMac()
         assertTrue(StalkerPortal.macValida(mac))
         assertTrue(mac.startsWith("00:1A:79:"))
-        // Gerados em sequência não colidem (64 bits de espaço — praxe do teste).
+        // Gerados em sequência não colidem (24 bits de espaço — 3 bytes
+        // aleatórios; colisão desprezível para o número de fontes de um app).
         assertFalse(StalkerPortal.newMac() == mac && StalkerPortal.newMac() == mac && StalkerPortal.newMac() == mac)
     }
 
