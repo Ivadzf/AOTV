@@ -512,14 +512,18 @@ private fun HomeRowCard(
                     isGenres -> Text("Sempre por último", color = TextTertiary, fontSize = 12.sp, maxLines = 1)
                 }
             }
-            IconButton(onClick = onPin, modifier = Modifier.size(48.dp)) {
-                // Fixar no TOPO da Início (item 27) — antes só coleção fixava.
-                Icon(
-                    if (p.pinned) Icons.Default.PushPin else Icons.Outlined.PushPin,
-                    if (p.pinned) "Soltar ${p.displayTitle} do topo" else "Fixar ${p.displayTitle} no topo",
-                    tint = if (p.pinned) Accent else TextSecondary,
-                    modifier = Modifier.size(19.dp),
-                )
+            // Gêneros não fixa (item 27): carrega sem fim — com ela no topo as
+            // fileiras de baixo nunca apareceriam (o ▲▼ já a trata igual).
+            if (!isGenres) {
+                IconButton(onClick = onPin, modifier = Modifier.size(48.dp)) {
+                    // Fixar no TOPO da Início (item 27) — antes só coleção fixava.
+                    Icon(
+                        if (p.pinned) Icons.Default.PushPin else Icons.Outlined.PushPin,
+                        if (p.pinned) "Soltar ${p.displayTitle} do topo" else "Fixar ${p.displayTitle} no topo",
+                        tint = if (p.pinned) Accent else TextSecondary,
+                        modifier = Modifier.size(19.dp),
+                    )
+                }
             }
             IconButton(onClick = onRename, modifier = Modifier.size(48.dp)) {
                 Icon(Icons.Default.Edit, "Renomear ${p.displayTitle}", tint = TextSecondary, modifier = Modifier.size(19.dp))

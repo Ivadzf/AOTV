@@ -4902,6 +4902,9 @@ class PlatformPrefs @Inject constructor(
 
     /** Fixa (ou solta) a fileira no TOPO da Início (OwnTV/CinemaOS item 27, lote v1.54.0). */
     fun setHomeRowPinned(key: String, pinned: Boolean) {
+        // Gêneros nunca fixa (item 27): carrega sem fim, com ela no topo as
+        // fileiras de baixo nunca apareceriam (a tela nem mostra o botão nela).
+        if (key == SystemRow.GENRES.key) return
         val cur = homeLayout
         if (cur.none { it.key == key }) return
         saveLayout(cur.map { if (it.key == key) it.copy(pinned = pinned) else it })

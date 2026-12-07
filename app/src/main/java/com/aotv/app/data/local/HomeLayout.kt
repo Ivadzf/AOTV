@@ -122,7 +122,13 @@ object HomeLayout {
         collections.filter { seen.add(COL_PREFIX + it.id) }.forEach { out += HomeRowPref(COL_PREFIX + it.id, true, "", null, it.title) }
         val pinned = collections.filter { it.pinToTop }.mapTo(HashSet()) { COL_PREFIX + it.id }
         // Fixar QUALQUER fileira (item 27): a marca vive na própria fileira.
-        out.filter { it.pinned }.forEach { pinned += it.key }
+        // Gêneros NUNCA fixa: carrega sem fim (ver genresLast) — com ela no topo
+        // as fileiras de baixo nunca apareceriam. A marca é ignorada e limpa
+        // aqui por defesa (o botão de fixar nem aparece nela).
+        out.filter { it.pinned && it.key != SystemRow.GENRES.key }.forEach { pinned += it.key }
+        for (i in out.indices) {
+            if (out[i].key == SystemRow.GENRES.key && out[i].pinned) out[i] = out[i].copy(pinned = false)
+        }
         val ordered = genresLast(out)
         // Fixada no topo vem antes de tudo, como no Nuvio.
         return if (pinned.isEmpty()) ordered else ordered.filter { it.key in pinned } + ordered.filter { it.key !in pinned }

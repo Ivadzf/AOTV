@@ -151,6 +151,11 @@ class HomeCustomizeViewModel @Inject constructor(
         r.enabled && r.key != SystemRow.TRAILERS.key && r.key != SystemRow.GENRES.key &&
             r.key != SystemRow.NEW_EPISODES.key && r.key != SystemRow.VOD_MOVIES.key &&
             r.key != SystemRow.VOD_SERIES.key && r.key != SystemRow.TRAKT_UP_NEXT.key && r.collectionId == null &&
+            // Fileiras de canal/esporte (item 32, lote v1.54.0) não têm MovieItem —
+            // escolher uma como destaque deixava o herói vazio (mesmo motivo das
+            // outras exclusões).
+            r.key != SystemRow.FAVORITE_CHANNELS.key && r.key != SystemRow.RECENT_CHANNELS.key &&
+            r.key != SystemRow.LIVE_SPORTS.key &&
             r.ref?.type != "tv" && r.ref?.type != "channel"
 
     private val onlyOn = MutableStateFlow(false)
