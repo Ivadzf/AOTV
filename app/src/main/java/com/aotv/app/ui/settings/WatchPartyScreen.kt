@@ -615,7 +615,7 @@ fun WatchPartyScreen(
             }
             pauseRequests.forEach { req ->
                 Text(
-                    "${req.name} pediu p/ pausar${if (req.reason.isNotBlank()) \": “${req.reason}”\" else \".\"}",
+                    "${req.name} pediu p/ pausar${if (req.reason.isNotBlank()) ": “${req.reason}”" else "."}",
                     color = TextPrimary, fontSize = 13.sp, lineHeight = 18.sp,
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
