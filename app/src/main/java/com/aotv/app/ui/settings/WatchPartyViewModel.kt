@@ -397,9 +397,9 @@ class WatchPartyViewModel @Inject constructor(
         viewModelScope.launch {
             val result = PartyBoxClient.ping(normalized)
             _testingServer.value = false
-            _ui.update {
+            _ui.update { state ->
                 result.fold(
-                    onSuccess = { state -> state.copy(message = "Servidor respondendo em $normalized.", error = null) },
+                    onSuccess = { state.copy(message = "Servidor respondendo em $normalized.", error = null) },
                     onFailure = { error -> state.copy(error = error.message ?: "O servidor não respondeu.", message = null) },
                 )
             }
