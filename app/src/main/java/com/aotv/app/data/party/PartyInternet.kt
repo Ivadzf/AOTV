@@ -61,11 +61,12 @@ object PartyInternetServer {
         } else {
             "http://$clean"
         }
-        val trimmed = withScheme.trimEnd('/')
-        // O host precisa existir e não pode ser só o esquema.
-        val afterScheme = trimmed.substringAfter("://")
+        // O host precisa existir e não pode ser só o esquema. O teste é feito
+        // ANTES de tirar a barra final: trimEnd('/') em "https://" deixa só
+        // "https:", e substringAfter("://") devolveria "https:" como host.
+        val afterScheme = withScheme.substringAfter("://")
         if (afterScheme.isBlank() || afterScheme.startsWith("/")) return null
-        return trimmed
+        return withScheme.trimEnd('/')
     }
 }
 
