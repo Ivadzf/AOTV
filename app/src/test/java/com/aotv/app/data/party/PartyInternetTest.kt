@@ -5,7 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.util.SecureRandom
+import java.security.SecureRandom
 
 /**
  * Testes do Lote 19 pela internet (CinemaOS 18) — só as decisões PURAS:

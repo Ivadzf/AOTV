@@ -81,7 +81,7 @@ class AppearanceStyleTest {
         assertTrue(NavSize.NORMAL.itemHeightDp < NavSize.WIDE.itemHeightDp)
         assertTrue(NavSize.COMPACT.iconDp < NavSize.WIDE.iconDp)
         var current = NavSize.NORMAL.key
-        repeat(NavSize.entries.size) { current = NavSize.next(current) }
+        repeat(NavSize.entries.size) { current = NavSize.next(current).key }
         assertEquals(NavSize.NORMAL.key, current)
     }
 
@@ -129,7 +129,7 @@ class AppearanceStyleTest {
         assertEquals(AmbientGlow.OFF, AmbientGlow.fromKey(null))
         assertEquals(AmbientGlow.OFF, AmbientGlow.fromKey("sempre"))
         var current = AmbientGlow.OFF.key
-        repeat(AmbientGlow.entries.size) { current = AmbientGlow.next(current) }
+        repeat(AmbientGlow.entries.size) { current = AmbientGlow.next(current).key }
         assertEquals(AmbientGlow.OFF.key, current)
     }
 
@@ -149,7 +149,7 @@ class AppearanceStyleTest {
         val keys = MiniStyle.entries.map { it.key }
         assertTrue(keys.contains("off"))
         var current = MiniStyle.DOCKED.key
-        repeat(MiniStyle.entries.size) { current = MiniStyle.next(current) }
+        repeat(MiniStyle.entries.size) { current = MiniStyle.next(current).key }
         assertEquals(MiniStyle.DOCKED.key, current)
     }
 
