@@ -73,9 +73,6 @@ private val googleFontsProvider = GoogleFont.Provider(
 @OptIn(androidx.compose.ui.text.ExperimentalTextApi::class)
 private fun googleFont(gf: GoogleFont, w: FontWeight) = androidx.compose.ui.text.googlefonts.Font(
     gf, googleFontsProvider, w,
-    variationSettings = androidx.compose.ui.text.font.FontVariation.Settings(
-        androidx.compose.ui.text.font.FontVariation.weight(w.weight),
-    ),
 )
 
 /** FontFamily da escolha. Padrão = a fonte local de sempre; mono = a do sistema. */
